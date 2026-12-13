@@ -36,7 +36,7 @@ or the command to select the pinned runtime.
 ## Evidence
 
 Swarmready #8 records four declarations that Dependabot can update separately.
-[Agent-orchestration PR #663](https://github.com/osnoser1/agent-orchestration/pull/663)
+[Agent-orchestration PR #663](https://github.com/swarm-ax/agent-orchestration/pull/663)
 introduced a consistency check for the same setup.
 
 ## Cost

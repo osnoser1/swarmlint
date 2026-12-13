@@ -20,7 +20,7 @@ Name the shared registry and item. Put the item in the owner's convention-discov
 
 ## Evidence
 
-A sibling repo's shared baseline caused 6 of 10 recent merge-queue conflict ejections (PR #814, commit `684199e689`). [The engine runner proposal](https://github.com/osnoser1/agent-orchestration/issues/739) applies the same lesson to checks.
+A sibling repo's shared baseline caused 6 of 10 recent merge-queue conflict ejections (PR #814, commit `684199e689`). [The engine runner proposal](https://github.com/swarm-ax/agent-orchestration/issues/739) applies the same lesson to checks.
 
 ## Cost
 

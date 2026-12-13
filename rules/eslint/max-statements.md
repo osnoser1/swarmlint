@@ -31,11 +31,11 @@ Name the function, statement count and limit. Extract a coherent step into a nam
 
 ## Evidence
 
-[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-statements). [Engine size-limit rollout](https://github.com/osnoser1/agent-orchestration/pull/730).
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-statements). [Engine size-limit rollout](https://github.com/swarm-ax/agent-orchestration/pull/730).
 
 ## Cost
 
-Oxlint 1.97.0 reported 1 diagnostic at 75 statements at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.356 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+Oxlint 1.97.0 reported 1 diagnostic at 75 statements at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.356 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
 
 ## Exceptions
 

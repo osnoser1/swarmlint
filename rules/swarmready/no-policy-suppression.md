@@ -18,7 +18,7 @@ An agent bypasses a size, boundary, or test-timing rule locally and leaves a pro
 }
 ```
 
-Load the [`@osnoser1/swarmready` JS plugin](../../packages/swarmready/src/index.ts), set `swarmready/no-policy-suppression` to `error`, and set `options.respectEslintDisableDirectives` to `false` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule rejects named policy disables and blanket directives.
+Load the [`@swarm-ax/swarmready` JS plugin](../../packages/swarmready/src/index.ts), set `swarmready/no-policy-suppression` to `error`, and set `options.respectEslintDisableDirectives` to `false` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule rejects named policy disables and blanket directives.
 
 By default it protects [boundary, size, and test-timing rules](../../packages/swarmready/src/policy/). To replace that list, configure `["error", { "rules": ["eslint/max-lines", { "rule": "import/no-relative-parent-imports", "repair": "use the public package entrypoint" }] }]`. An entry may be a rule ID or an object with an optional `repair`. Both suppression checks remain protected with any list.
 
@@ -28,7 +28,7 @@ Name the suppressed policy rule and its admissible repair. Remove the disable an
 
 ## Evidence
 
-A sibling repo protects boundary and file-size rules this way (PR #1115). The engine lists the port in [its guardrail backlog](https://github.com/osnoser1/agent-orchestration/issues/599).
+A sibling repo protects boundary and file-size rules this way (PR #1115). The engine lists the port in [its guardrail backlog](https://github.com/swarm-ax/agent-orchestration/issues/599).
 
 ## Cost
 

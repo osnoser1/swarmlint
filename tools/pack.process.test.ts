@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 
 import { repositoryRoot, runCommand, type CommandResult } from "./git.ts";
 
-const packageName = "@osnoser1/swarmready";
+const packageName = "@swarm-ax/swarmready";
 const lint = ["run", "--silent", "lint", "--"];
 
 function assertSuccess(result: CommandResult): void {

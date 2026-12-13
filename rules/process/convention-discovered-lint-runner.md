@@ -20,11 +20,11 @@ Name the check and its module. Add its implementation under `tooling/lint-checks
 
 ## Evidence
 
-[The engine lint runner proposal](https://github.com/osnoser1/agent-orchestration/issues/739) records the growth of the command chain. A sibling repo's shared baseline caused 6 of 10 recent merge-queue conflict ejections (PR #814, commit `684199e689`).
+[The engine lint runner proposal](https://github.com/swarm-ax/agent-orchestration/issues/739) records the growth of the command chain. A sibling repo's shared baseline caused 6 of 10 recent merge-queue conflict ejections (PR #814, commit `684199e689`).
 
 ## Cost
 
-The engine script reached six commands in [PR #730](https://github.com/osnoser1/agent-orchestration/pull/730). The new runner's discovery time is unmeasured. Lint runtime delta: not measured.
+The engine script reached six commands in [PR #730](https://github.com/swarm-ax/agent-orchestration/pull/730). The new runner's discovery time is unmeasured. Lint runtime delta: not measured.
 
 ## Exceptions
 

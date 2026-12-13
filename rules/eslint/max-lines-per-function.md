@@ -27,7 +27,7 @@ A single long function mixes responsibilities and forces each agent editing it t
 
 Set `"eslint/max-lines-per-function": ["error", {"max": 80, "skipBlankLines": true, "skipComments": true}]` under `rules` in `.oxlintrc.json`.
 
-80 lines is a measured candidate. [The engine policy decision](https://github.com/osnoser1/agent-orchestration/issues/729) has not selected a threshold for this rule. Choose the threshold before enabling it as a gate.
+80 lines is a measured candidate. [The engine policy decision](https://github.com/swarm-ax/agent-orchestration/issues/729) has not selected a threshold for this rule. Choose the threshold before enabling it as a gate.
 
 ## Message contract
 
@@ -35,11 +35,11 @@ Name the function, counted lines and limit. Extract a unit with a distinct respo
 
 ## Evidence
 
-[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-lines-per-function). [Engine function-limit policy](https://github.com/osnoser1/agent-orchestration/issues/729) also caps complexity and statements.
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-lines-per-function). [Engine function-limit policy](https://github.com/swarm-ax/agent-orchestration/issues/729) also caps complexity and statements.
 
 ## Cost
 
-Oxlint 1.97.0 reported 5 diagnostics at 80 lines with comments and blank lines excluded at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.145 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+Oxlint 1.97.0 reported 5 diagnostics at 80 lines with comments and blank lines excluded at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.145 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
 
 ## Exceptions
 

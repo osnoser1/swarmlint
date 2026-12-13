@@ -44,8 +44,8 @@ jobs:
       - name: Build and test npm tarball
         id: pack
         run: |
-          pnpm --filter @osnoser1/swarmready pack --pack-destination "$RUNNER_TEMP"
-          tarball="$RUNNER_TEMP/osnoser1-swarmready-${GITHUB_REF_NAME#v}.tgz"
+          pnpm --filter @swarm-ax/swarmready pack --pack-destination "$RUNNER_TEMP"
+          tarball="$RUNNER_TEMP/swarm-ax-swarmready-${GITHUB_REF_NAME#v}.tgz"
           SWARMREADY_PACK_TARBALL="$tarball" pnpm test:pack
           printf 'tarball=%s\n' "$tarball" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -72,4 +72,4 @@ jobs:
           node_bin=$(printf '%s\n' "$RUNNER_TOOL_CACHE"/node/24.*/x64/bin | sort -V | tail -n 1)
           test -x "$node_bin/npm"
           export PATH="$node_bin:$PATH"
-          npm publish "./osnoser1-swarmready-${GITHUB_REF_NAME#v}.tgz" --provenance --access public --ignore-scripts --registry https://registry.npmjs.org
+          npm publish "./swarm-ax-swarmready-${GITHUB_REF_NAME#v}.tgz" --provenance --access public --ignore-scripts --registry https://registry.npmjs.org

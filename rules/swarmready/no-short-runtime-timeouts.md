@@ -19,7 +19,7 @@ An agent uses a tiny test deadline to make a test finish quickly. An otherwise c
 }
 ```
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-short-runtime-timeouts` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Check positive explicit `node:test` timeout options, including contextual subtests and constant options. Configure the 5,000 ms default with `["error", {"minTimeoutMs": 6000}]`. Use a positive finite number of milliseconds.
+Load the `@swarm-ax/swarmready` JS plugin and set `swarmready/no-short-runtime-timeouts` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Check positive explicit `node:test` timeout options, including contextual subtests and constant options. Configure the 5,000 ms default with `["error", {"minTimeoutMs": 6000}]`. Use a positive finite number of milliseconds.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
 
@@ -29,9 +29,9 @@ Name the timeout and minimum. Set the runtime timeout to at least 5,000 ms with 
 
 ## Evidence
 
-[Reference implementation](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs). [t3code's timeout and skip policy](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-test-timeout-or-unreasoned-skip.ts) also limits test-local timeout settings. [Engine test-timing rules and follow-ups](https://github.com/osnoser1/agent-orchestration/issues/716).
+[Reference implementation](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs). [t3code's timeout and skip policy](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-test-timeout-or-unreasoned-skip.ts) also limits test-local timeout settings. [Engine test-timing rules and follow-ups](https://github.com/swarm-ax/agent-orchestration/issues/716).
 
-The adopt verdict is for Node suites. The engine regression suite exercises real `node:test` registration with 10 ms and 1,000 ms deadlines, and verifies clean results with the 5,000 ms boundary. This plugin also tests constant options and deadlines on contextual subtests. [Engine regression fixtures](https://github.com/osnoser1/agent-orchestration/blob/cc772276/engine/tooling/test-timing/rules.process.test.ts).
+The adopt verdict is for Node suites. The engine regression suite exercises real `node:test` registration with 10 ms and 1,000 ms deadlines, and verifies clean results with the 5,000 ms boundary. This plugin also tests constant options and deadlines on contextual subtests. [Engine regression fixtures](https://github.com/swarm-ax/agent-orchestration/blob/cc772276/engine/tooling/test-timing/rules.process.test.ts).
 
 ## Cost
 

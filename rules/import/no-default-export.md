@@ -24,7 +24,7 @@ Name the declaration and its importing modules. Give the export a name and updat
 
 ## Cost
 
-Oxlint 1.97.0 reported 2 findings in a probe on [the engine snapshot](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json) at `92b121a`. Both came from the two plugin entrypoints. Lint runtime delta: not measured.
+Oxlint 1.97.0 reported 2 findings in a probe on [the engine snapshot](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json) at `92b121a`. Both came from the two plugin entrypoints. Lint runtime delta: not measured.
 
 ## Exceptions
 

@@ -1,6 +1,6 @@
 {
-  "name": "@osnoser1/swarmready",
-  "version": "0.1.1",
+  "name": "@swarm-ax/swarmready",
+  "version": "0.2.0",
   "description": "Make your repo swarm-ready with an Oxlint plugin and generated presets.",
   "keywords": [
     "agents",
@@ -8,14 +8,14 @@
     "oxlint",
     "typescript"
   ],
-  "homepage": "https://github.com/osnoser1/swarmready#readme",
+  "homepage": "https://github.com/swarm-ax/swarmready#readme",
   "bugs": {
-    "url": "https://github.com/osnoser1/swarmready/issues"
+    "url": "https://github.com/swarm-ax/swarmready/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/osnoser1/swarmready.git",
+    "url": "git+https://github.com/swarm-ax/swarmready.git",
     "directory": "packages/swarmready"
   },
   "files": [

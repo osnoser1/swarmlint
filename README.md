@@ -12,7 +12,7 @@ When many coding agents edit one repository in parallel, the code fails in new w
 
 swarmready collects guardrails for lint rules, repo checks, test determinism, CI and landing templates, and agent-facing repo files. Each entry must be enforceable by a tool and backed by evidence and measured cost.
 
-If it runs in the consumer's CI, hooks, or tooling, it belongs here; runtime agent coordination stays in the [agent-orchestration skill](https://github.com/osnoser1/agent-orchestration).
+If it runs in the consumer's CI, hooks, or tooling, it belongs here; runtime agent coordination stays in the [agent-orchestration skill](https://github.com/swarm-ax/agent-orchestration).
 
 ## Goals
 
@@ -42,7 +42,7 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
 
   See [`rules/_template.md`](rules/_template.md) for the format.
 
-- [`packages/swarmready/`](packages/swarmready/): the `@osnoser1/swarmready` Oxlint plugin.
+- [`packages/swarmready/`](packages/swarmready/): the `@swarm-ax/swarmready` Oxlint plugin.
   Every non-test `.ts` file in `src/rules/` must default-export a rule.
   Put tests beside their rules and helpers outside `src/rules/`.
   To protect a rule by default, add its repair text in `src/policy/<plugin>/<rule-name>.txt`.
@@ -51,11 +51,11 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
 
 ## Oxlint presets
 
-Install `@osnoser1/swarmready`, `oxlint@~1.97.0`, `@oxlint/plugins@~1.97.0`, and `tsrs@7.1.0-rc.3` as dev dependencies. Use Node.js 22.17 or later and a project `tsconfig.json`. Extend the installed preset in `.oxlintrc.json`:
+Install `@swarm-ax/swarmready`, `oxlint@~1.97.0`, `@oxlint/plugins@~1.97.0`, and `tsrs@7.1.0-rc.3` as dev dependencies. Use Node.js 22.17 or later and a project `tsconfig.json`. Extend the installed preset in `.oxlintrc.json`:
 
 ```json
 {
-  "extends": ["./node_modules/@osnoser1/swarmready/presets/base.json"],
+  "extends": ["./node_modules/@swarm-ax/swarmready/presets/base.json"],
   "ignorePatterns": ["**/node_modules/**"]
 }
 ```

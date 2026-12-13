@@ -26,7 +26,7 @@ A sibling repo reports files with more than one class as advisory findings. The 
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics at the default limit of 1 at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
+Oxlint 1.97.0 reported 0 diagnostics at the default limit of 1 at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
 Enabling only this rule gave a 131 ms median versus 134 ms for the base config over 11 interleaved runs. The engine emitted no per-rule timing row for it. On a separate fixture with two classes, `--debug timings` reported 0.523 ms for the rule. Measurements used Oxlint 1.97.0 with `--type-aware --debug timings` on `92b121a`. Run-to-run variation exceeds these differences.
 
