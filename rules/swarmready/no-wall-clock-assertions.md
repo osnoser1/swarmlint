@@ -12,6 +12,13 @@ An agent checks elapsed wall time in a test and creates a failure when parallel 
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "files": ["**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"]
+}
+```
+
 Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-wall-clock-assertions` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Trace elapsed durations computed by subtracting a live timestamp into Node assertions (including `t.assert`), `assert`, and `expect` matchers. Locally bound durations and comparisons are covered. Checks of timestamp types, date values, and injected clocks are allowed. The rule recognizes `Date` samples under an explicitly enabled and advanced mock in the same block.
 
 For measured runs, `runtimeFilePattern` replaces the default `.perf.test.*` and `.perf.spec.*` filename pattern. Supply a regular expression string matched against the file path in the rule options.

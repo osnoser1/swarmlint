@@ -12,6 +12,12 @@ An agent asserts away a missing value and moves the resulting runtime failure in
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"typescript/no-non-null-assertion": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

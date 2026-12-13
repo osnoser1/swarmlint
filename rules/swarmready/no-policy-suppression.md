@@ -12,6 +12,12 @@ An agent bypasses a size, boundary, or test-timing rule locally and leaves a pro
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Load the [`@osnoser1/swarmready` JS plugin](../../packages/swarmready/src/index.ts), set `swarmready/no-policy-suppression` to `error`, and set `options.respectEslintDisableDirectives` to `false` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule rejects named policy disables and blanket directives.
 
 By default it protects [boundary, size, and test-timing rules](../../packages/swarmready/src/policy/). To replace that list, configure `["error", { "rules": ["eslint/max-lines", { "rule": "import/no-relative-parent-imports", "repair": "use the public package entrypoint" }] }]`. An entry may be a rule ID or an object with an optional `repair`. Both suppression checks remain protected with any list.

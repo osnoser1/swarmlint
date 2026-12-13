@@ -12,6 +12,15 @@ An agent copies a value typed as any into state or a typed binding, allowing unv
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/no-unsafe-assignment": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 Enable all five `typescript/no-unsafe-*` rules as a set.

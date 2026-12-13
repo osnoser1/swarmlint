@@ -12,6 +12,15 @@ An agent invokes an any value that may lack the expected callable contract.
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/no-unsafe-call": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 Enable all five `typescript/no-unsafe-*` rules as a set.

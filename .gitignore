@@ -1,1 +1,3 @@
 node_modules/
+/packages/swarmready/dist/
+/packages/swarmready/LICENSE

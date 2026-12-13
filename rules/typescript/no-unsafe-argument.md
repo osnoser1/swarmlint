@@ -12,6 +12,15 @@ An agent passes unchecked data to a typed API, bypassing the contract at its ent
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/no-unsafe-argument": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 Enable all five `typescript/no-unsafe-*` rules as a set.

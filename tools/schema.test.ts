@@ -22,6 +22,10 @@ Agents leave debug output.
 ## Configuration
 Enable the rule.
 
+\`\`\`json oxlint
+{"rule":"error"}
+\`\`\`
+
 ## Message contract
 Use the project logger.
 
@@ -162,6 +166,18 @@ const badRules: [string, string, string, RegExp][] = [
     /out of order/u,
   ],
   [
+    "missing Oxlint settings",
+    validRule.replace("json oxlint", "json"),
+    "rules/typescript/no-console.md",
+    /missing or invalid Oxlint preset configuration/u,
+  ],
+  [
+    "invalid Oxlint settings",
+    validRule.replace('"rule":"error"', '"rule":"off"'),
+    "rules/typescript/no-console.md",
+    /missing or invalid Oxlint preset configuration/u,
+  ],
+  [
     "empty evidence",
     validRule.replace("https://example.com/guide", ""),
     "rules/typescript/no-console.md",
@@ -233,7 +249,9 @@ await test("valid frontmatter preserves the rule ID across line endings", () => 
     fc.property(slug, slug, fc.constantFrom("\n", "\r\n"), (namespace, name, newline) => {
       const id = `${namespace}/${name}`;
       const content = validRule.replace("typescript/no-console", id).replaceAll("\n", newline);
-      assert.deepEqual(validateRule(content, `rules/${id}.md`), { errors: [], id });
+      const result = validateRule(content, `rules/${id}.md`);
+      assert.deepEqual(result.errors, []);
+      assert.equal(result.id, id);
     }),
     { seed: 20261213 },
   );

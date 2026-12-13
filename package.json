@@ -6,12 +6,15 @@
     "check": "node tools/check.ts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "lint": "node tools/lint.ts",
+    "lint": "pnpm run build && node tools/lint.ts",
     "typecheck": "tsrs --noEmit",
     "test": "node --test \"tools/**/*.test.ts\" \"packages/**/*.test.ts\"",
     "research:measure": "node tools/research/measure.ts",
     "research:inventory": "node tools/research/inventory.ts",
-    "research:gap": "node tools/research/gap.ts"
+    "research:gap": "node tools/research/gap.ts",
+    "build": "pnpm --filter @osnoser1/swarmready run build",
+    "presets:generate": "node tools/presets.ts",
+    "test:pack": "SWARMREADY_PACK_IT=1 node --test tools/pack.process.test.ts"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.97.0",

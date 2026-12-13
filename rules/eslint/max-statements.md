@@ -12,6 +12,17 @@ An agent adds sequential steps to a function whose state transitions are already
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "max": 75
+    }
+  ]
+}
+```
+
 Set `"eslint/max-statements": ["error", {"max": 75}]` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

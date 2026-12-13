@@ -12,6 +12,15 @@ An agent suppresses a checker to get green CI and leaves future editors unable t
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "respectEslintDisableDirectives": false
+  }
+}
+```
+
 Load the [`@osnoser1/swarmready` JS plugin](../../packages/swarmready/src/index.ts), set `swarmready/require-suppression-reason` to `error`, and set the required `options.respectEslintDisableDirectives` to `false` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule requires a nonempty inline `-- <reason>` on `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error` directives. It rejects directives that disable the reason check itself, including blanket disables. Pair it with unused-directive reporting and `swarmready/no-policy-suppression`.
 
 ## Message contract

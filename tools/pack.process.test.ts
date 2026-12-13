@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+
+import { repositoryRoot, runCommand, type CommandResult } from "./git.ts";
+
+const packageName = "@osnoser1/swarmready";
+
+function assertSuccess(result: CommandResult): void {
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+}
+
+async function pack(cwd: string): Promise<string> {
+  assertSuccess(
+    runCommand(
+      "pnpm",
+      ["--filter", packageName, "pack", "--pack-destination", cwd],
+      repositoryRoot(),
+    ),
+  );
+  const archives = (await readdir(cwd)).filter((file) => file.endsWith(".tgz"));
+  assert.equal(archives.length, 1);
+  const [archive] = archives;
+  assert.ok(archive !== undefined);
+  return archive;
+}
+
+async function configure(cwd: string, preset: string): Promise<void> {
+  await writeFile(
+    path.join(cwd, ".oxlintrc.json"),
+    JSON.stringify({
+      extends: [`./node_modules/${packageName}/presets/${preset}.json`],
+    }),
+  );
+}
+
+if (process.env.SWARMREADY_PACK_IT === "1") {
+  await test("the npm tarball supplies working Oxlint presets to a separate consumer", async (t) => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-pack-"));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const archive = await pack(cwd);
+    await writeFile(
+      path.join(cwd, "package.json"),
+      JSON.stringify({
+        name: "swarmready-pack-fixture",
+        private: true,
+        type: "module",
+        scripts: { lint: "oxlint --format=agent" },
+        dependencies: {
+          [packageName]: `file:./${archive}`,
+          oxlint: "1.97.0",
+          "@oxlint/plugins": "1.97.0",
+          tsrs: "7.1.0-rc.3",
+        },
+      }),
+    );
+    await writeFile(
+      path.join(cwd, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { strict: true },
+      }),
+    );
+    assertSuccess(runCommand("npm", ["install", "--no-audit", "--no-fund"], cwd));
+
+    await writeFile(
+      path.join(cwd, "bad.ts"),
+      [
+        "// eslint-disable-next-line no-alert",
+        "export const bad = 1 == Number(1);",
+        "process.kill(-1);",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(path.join(cwd, "clean.ts"), "export const clean = 1 === Number(1);\n");
+
+    const lint = ["run", "--silent", "lint", "--"];
+    for (const preset of ["base", "node-cli"]) {
+      await configure(cwd, preset);
+      const result = runCommand("npm", [...lint, "bad.ts"], cwd);
+      const output = result.stdout + result.stderr;
+      assert.equal(result.status, 1, output);
+      assert.match(output, /swarmready\(require-suppression-reason\)/u);
+      assert.match(output, /eslint\(eqeqeq\)/u);
+      assert.equal(
+        output.includes("swarmready(no-direct-process-group-signals)"),
+        preset === "node-cli",
+        output,
+      );
+
+      assertSuccess(runCommand("npm", [...lint, "clean.ts"], cwd));
+    }
+  });
+}

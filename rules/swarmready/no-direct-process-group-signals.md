@@ -12,6 +12,12 @@ An agent signals a process group outside the component that tracks its children 
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Load `@osnoser1/swarmready` in `jsPlugins` and set `"swarmready/no-direct-process-group-signals": "error"` for Node code and tests. See [this repository's Oxlint config](../../.oxlintrc.json). The rule detects a syntactically negated first argument to the global `process.kill`, `globalThis.process.kill`, or an imported `kill` from `node:process` or `process`. Named, default and namespace imports can be aliased. The rule resolves local shadowing and unwraps parentheses and TypeScript assertions on the PID or process receiver. It checks direct calls with a syntactically negated PID. Set `["error", {"ownerFunction": "terminateOwnedGroup"}]` to name the approved function. The default refers to the process-group owner's signaling function.
 
 ## Message contract

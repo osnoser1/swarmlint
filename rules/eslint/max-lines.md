@@ -12,6 +12,19 @@ Agents keep adding unrelated behaviors to the same large file, building a common
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "max": 400,
+      "skipBlankLines": false,
+      "skipComments": false
+    }
+  ]
+}
+```
+
 Set `"eslint/max-lines": ["error", {"max": 400, "skipBlankLines": false, "skipComments": false}]` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

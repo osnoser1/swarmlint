@@ -12,6 +12,12 @@ An agent introduces a CommonJS import or export into an ESM package and changes 
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"import/no-commonjs": "error"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
 
 ## Message contract

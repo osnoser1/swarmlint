@@ -12,6 +12,15 @@ An agent reads a property from an any value and assumes that an unverified objec
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/no-unsafe-member-access": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 Enable all five `typescript/no-unsafe-*` rules as a set.

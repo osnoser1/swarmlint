@@ -12,6 +12,12 @@ An agent relies on implicit coercion across a module boundary and silently accep
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"eslint/eqeqeq": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

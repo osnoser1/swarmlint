@@ -12,6 +12,17 @@ An agent reassigns an argument and makes it hard to reason about the original in
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "props": false
+    }
+  ]
+}
+```
+
 Set `"eslint/no-param-reassign": ["error", {"props": false}]` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

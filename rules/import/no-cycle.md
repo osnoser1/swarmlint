@@ -12,6 +12,12 @@ Agents working on related modules add edges in both directions. Runtime initiali
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"import/no-cycle": "error"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
 
 ## Message contract

@@ -12,6 +12,15 @@ An agent adds branches for impossible states, obscuring the real contract and le
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/no-unnecessary-condition": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 Oxlint lists this rule in nursery. Recheck the rule on Oxlint upgrades.

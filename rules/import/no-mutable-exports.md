@@ -12,6 +12,12 @@ An agent exports a reassignable binding and introduces timing-dependent shared s
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"import/no-mutable-exports": "error"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
 
 ## Message contract

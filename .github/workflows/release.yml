@@ -1,0 +1,48 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Verify tag matches package version
+        run: |
+          version=$(node -p "require('./packages/swarmready/package.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm test:pack
+      - name: Check catalog, presets, and privacy
+        env:
+          SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
+        run: |
+          if [ -n "$SWARMREADY_PRIVATE_TERMS" ]; then
+            terms_file=$(mktemp)
+            trap 'rm -f "$terms_file"' EXIT
+            printf '%s' "$SWARMREADY_PRIVATE_TERMS" > "$terms_file"
+            export SWARMREADY_PRIVATE_TERMS_FILE="$terms_file"
+          fi
+          pnpm check
+      - name: Build npm tarball
+        run: pnpm --filter @osnoser1/swarmready pack --pack-destination "$RUNNER_TEMP"
+      - name: Publish with provenance
+        working-directory: ${{ runner.temp }}
+        run: npm publish "./osnoser1-swarmready-${GITHUB_REF_NAME#v}.tgz" --provenance --access public

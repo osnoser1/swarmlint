@@ -12,6 +12,17 @@ An agent wraps a failure in an empty catch and lets tests continue without verif
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "allowEmptyCatch": false
+    }
+  ]
+}
+```
+
 Set `"eslint/no-empty": ["error", {"allowEmptyCatch": false}]` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

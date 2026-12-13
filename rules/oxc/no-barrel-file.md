@@ -12,6 +12,17 @@ An agent adds a wildcard export to a shared barrel and expands the dependency su
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "threshold": 10
+    }
+  ]
+}
+```
+
 Set `"oxc/no-barrel-file": ["error", {"threshold": 10}]` under `rules` in `.oxlintrc.json`.
 
 Enable the `oxc` plugin. Oxlint defaults to 100 reachable modules. The lower threshold of 10 is a probe setting. Measure the target module graph before choosing a threshold.

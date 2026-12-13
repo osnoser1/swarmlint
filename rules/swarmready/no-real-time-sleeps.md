@@ -12,6 +12,13 @@ An agent adds a fixed wait to a unit test, consuming CI wall time and still raci
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "files": ["**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"]
+}
+```
+
 Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-real-time-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Detect global and Node callback or promise timers, including aliased `scheduler.wait()` and `scheduler.yield()`. The rule follows aliases created with `node:util`’s `promisify`. A global timer is controlled when its block sets up the matching Node, Vitest, or Jest mock, schedules the timer, and advances the mock in the next statement.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.

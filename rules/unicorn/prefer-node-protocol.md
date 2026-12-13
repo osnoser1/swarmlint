@@ -12,6 +12,12 @@ An agent writes a bare built-in specifier that is easy to mistake for a package 
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"unicorn/prefer-node-protocol": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

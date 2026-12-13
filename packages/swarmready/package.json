@@ -1,16 +1,35 @@
 {
   "name": "@osnoser1/swarmready",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Make your repo swarm-ready with an Oxlint plugin and generated presets.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/osnoser1/swarmready.git",
+    "directory": "packages/swarmready"
+  },
+  "files": [
+    "dist/",
+    "presets/"
+  ],
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./presets/base.json": "./presets/base.json",
+    "./presets/node-cli.json": "./presets/node-cli.json"
+  },
+  "scripts": {
+    "build": "node ../../tools/package-assets.ts --clean && tsrs -p tsconfig.build.json && node ../../tools/package-assets.ts",
+    "prepack": "pnpm run build"
+  },
   "devDependencies": {
     "@oxlint/plugins": "1.97.0"
   },
   "peerDependencies": {
-    "@oxlint/plugins": "1.97.0"
+    "@oxlint/plugins": "~1.97.0",
+    "oxlint": "~1.97.0"
   },
   "engines": {
-    "node": ">=26.15.0 <27"
+    "node": ">=22.17.0"
   }
 }

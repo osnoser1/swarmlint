@@ -12,6 +12,12 @@ An agent leaves an untracked TODO or FIXME where other contributors read it as a
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"eslint/no-warning-comments": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

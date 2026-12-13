@@ -12,6 +12,13 @@ An agent uses a tiny test deadline to make a test finish quickly. An otherwise c
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "files": ["**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"]
+}
+```
+
 Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-short-runtime-timeouts` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Check positive explicit `node:test` timeout options, including contextual subtests and constant options. Configure the 5,000 ms default with `["error", {"minTimeoutMs": 6000}]`. Use a positive finite number of milliseconds.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.

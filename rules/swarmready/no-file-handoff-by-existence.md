@@ -12,6 +12,13 @@ An agent uses a file's presence as a readiness signal and a concurrent reader ob
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "files": ["**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"]
+}
+```
+
 Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-file-handoff-by-existence` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to tests that coordinate subprocesses or asynchronous work. The rule recognizes filesystem existence and access checks in loop conditions, retry loops that break on readiness, and callbacks to `waitFor`, `waitUntil`, and `poll`.
 
 ## Message contract

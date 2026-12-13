@@ -4,8 +4,12 @@ import { fileURLToPath } from "node:url";
 import { definePlugin, type Rule } from "@oxlint/plugins";
 
 const directory = new URL("./rules/", import.meta.url);
+const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const rules: Record<string, Rule> = {};
-for (const file of globSync("*.ts", { cwd: directory, exclude: ["*.test.ts"] }).sort()) {
+for (const file of globSync(`*${extension}`, {
+  cwd: directory,
+  exclude: [`*.test${extension}`],
+}).sort()) {
   const path = new URL(file, directory);
   const { default: rule } = (await import(path.href)) as { default?: unknown };
   if (!isRule(rule)) {

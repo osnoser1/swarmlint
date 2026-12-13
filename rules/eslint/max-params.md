@@ -12,6 +12,17 @@ An agent expands a positional API until adjacent arguments of the same type are 
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "max": 4
+    }
+  ]
+}
+```
+
 Set `"eslint/max-params": ["error", {"max": 4}]` under `rules` in `.oxlintrc.json`.
 
 ## Message contract
