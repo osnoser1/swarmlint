@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export function repositoryRoot(): string {
@@ -19,4 +19,20 @@ export function gitFiles(root: string, options: string[] = []): string[] {
 
 function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+export interface CommandResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+export function runCommand(command: string, args: string[], cwd: string): CommandResult {
+  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 128 * 1024 * 1024 });
+  if (result.status === null) {
+    throw new Error(
+      `${command} could not finish (${result.error?.message ?? result.signal ?? "unknown cause"}). Check the executable and retry in ${cwd}.`,
+    );
+  }
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
