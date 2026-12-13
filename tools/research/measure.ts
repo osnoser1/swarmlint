@@ -1,0 +1,210 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
+
+import { runCommand } from "../git.ts";
+import { git } from "./git.ts";
+import { cell, listEntries, parseJson, printReport, required, runCli } from "./io.ts";
+import type { RuleMeasurement, Runner } from "./measure-rules.ts";
+import { candidates, commandDetails, measureRules, splitEntry } from "./measure-rules.ts";
+
+interface Options {
+  repo: string;
+  commit: string;
+  config: string;
+  candidates?: string;
+  tsconfigFlags?: string;
+  noInstall?: boolean;
+  perFunction?: boolean;
+  timings?: boolean;
+}
+
+interface FlagMeasurement {
+  flag: string;
+  value: string | number | boolean;
+  count: number;
+}
+
+interface Measurement {
+  repo: string;
+  commit: string;
+  config: string;
+  rules: RuleMeasurement[];
+  tsconfigFlags: FlagMeasurement[];
+}
+
+function inside(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+export function measure(options: Options, run: Runner = runCommand): Measurement {
+  if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/iu.test(options.commit)) {
+    throw new Error(
+      "Expected a full commit SHA. Run git rev-parse <ref> and pass the result to --commit.",
+    );
+  }
+  const source = realpathSync(options.repo);
+  const commit = git(source, "rev-parse", "--verify", `${options.commit}^{commit}`).trim();
+  const entries =
+    options.candidates === undefined
+      ? []
+      : candidates(options.candidates, options.perFunction ?? false);
+  const flags = options.tsconfigFlags === undefined ? [] : listEntries(options.tsconfigFlags);
+  if (entries.length + flags.length === 0) {
+    throw new Error(
+      "No measurements requested. Supply a non-empty --candidates or --tsconfig-flags list.",
+    );
+  }
+  const scratch = mkdtempSync(path.join(tmpdir(), "swarmready-measure-"));
+  const clone = path.join(scratch, "git");
+  const checkout = path.join(scratch, "worktree");
+  try {
+    git(scratch, "clone", "--local", "--shared", "--no-checkout", "--", source, clone);
+    git(clone, "worktree", "add", "--detach", checkout, commit);
+    return measureCheckout(options, { source, commit, checkout }, { entries, flags }, run);
+  } finally {
+    // The private clone owns the worktree registration and is removed along with it.
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function measureCheckout(
+  options: Options,
+  location: { source: string; commit: string; checkout: string },
+  inputs: { entries: ReturnType<typeof candidates>; flags: string[] },
+  run: Runner,
+): Measurement {
+  const config = findConfig(location.checkout, options.config);
+  const cwd = path.dirname(config);
+  if (options.noInstall !== true) {
+    const result = run("pnpm", ["install", "--frozen-lockfile"], cwd);
+    if (result.status !== 0) {
+      throw new Error(
+        `Install failed. ${commandDetails(result)} Fix the pinned lockfile or supply installed tools on PATH and use --no-install.`,
+      );
+    }
+  }
+  return {
+    repo: location.source,
+    commit: location.commit,
+    config: options.config,
+    rules: measureRules(
+      inputs.entries,
+      {
+        config,
+        cwd,
+        perFunction: options.perFunction ?? false,
+        timings: options.timings ?? false,
+      },
+      run,
+    ),
+    tsconfigFlags: inputs.flags.map((entry) => measureFlag(entry, cwd, run)),
+  };
+}
+
+function findConfig(checkout: string, relative: string): string {
+  const config = path.resolve(checkout, relative);
+  if (
+    path.isAbsolute(relative) ||
+    !inside(checkout, config) ||
+    !inside(checkout, realpathSync(config))
+  ) {
+    throw new Error(
+      "The lint config must stay in the detached worktree. Pass a repo-relative --config path.",
+    );
+  }
+  return config;
+}
+
+function measureFlag(entry: string, cwd: string, run: Runner): FlagMeasurement {
+  const [flag, raw] = splitEntry(entry);
+  const value = raw === undefined ? true : parseJson(raw, entry);
+  if (
+    !/^[a-z][\w]*$/iu.test(flag) ||
+    /^(?:noemit|project|build|watch|pretty|version|help|showconfig|listfilesonly)$/iu.test(flag)
+  ) {
+    throw new Error(
+      `Invalid compiler option ${flag}. Use a tsconfig compiler option without leading dashes.`,
+    );
+  }
+  if (typeof value !== "boolean" && typeof value !== "string" && typeof value !== "number") {
+    throw new Error(`Invalid value for ${flag}. Use a JSON string, number, or boolean.`);
+  }
+  const result = run(
+    "pnpm",
+    ["exec", "tsrs", `--${flag}`, String(value), "--noEmit", "--pretty", "false"],
+    cwd,
+  );
+  const output = `${result.stdout}\n${result.stderr}`;
+  const errors = [...output.matchAll(/^(?<location>.*?)(?:error TS(?<code>\d+):)/gmu)];
+  if (
+    errors.some(
+      (diagnostic) =>
+        /^\s*$/u.test(diagnostic.groups?.location ?? "") &&
+        /^50(?:23|24|25|35|45|53)$/u.test(diagnostic.groups?.code ?? ""),
+    ) ||
+    (result.status !== 0 && errors.length === 0)
+  ) {
+    throw new Error(
+      `tsrs failed for ${flag}. ${commandDetails(result)} Check the option with pnpm exec tsrs --help.`,
+    );
+  }
+  return { flag, value, count: errors.length };
+}
+
+function markdown(result: Measurement): string {
+  const rows = [
+    ...result.rules.map(
+      ({ id, options, count }) =>
+        [`${id}${options === undefined ? "" : ` ${JSON.stringify(options)}`}`, count] as const,
+    ),
+    ...result.tsconfigFlags.map(({ flag, value, count }) => [`--${flag} ${value}`, count] as const),
+  ];
+  return [
+    "| Candidate | Diagnostics |",
+    "| --- | ---: |",
+    ...rows.map(([name, count]) => `| ${cell(name)} | ${count} |`),
+    "",
+  ].join("\n");
+}
+
+const usage =
+  "pnpm --silent research:measure --repo <path> --commit <sha> --config <path> [--candidates <file>] [--tsconfig-flags <file>] [--per-function] [--no-install] [--timings] [--out <file>]";
+
+function main(): void {
+  const { values } = parseArgs({
+    options: {
+      repo: { type: "string" },
+      commit: { type: "string" },
+      config: { type: "string" },
+      candidates: { type: "string" },
+      "tsconfig-flags": { type: "string" },
+      "no-install": { type: "boolean" },
+      "per-function": { type: "boolean" },
+      timings: { type: "boolean" },
+      out: { type: "string" },
+    },
+  });
+  const repo = required(values.repo, "--repo");
+  if (values.out !== undefined) {
+    const root = realpathSync(git(realpathSync(repo), "rev-parse", "--show-toplevel").trim());
+    const out = path.join(realpathSync(path.dirname(values.out)), path.basename(values.out));
+    if (inside(root, out))
+      throw new Error("Output is inside the target repo. Choose an --out file outside it.");
+  }
+  const result = measure({
+    repo,
+    commit: required(values.commit, "--commit"),
+    config: required(values.config, "--config"),
+    ...(values.candidates === undefined ? {} : { candidates: values.candidates }),
+    ...(values["tsconfig-flags"] === undefined ? {} : { tsconfigFlags: values["tsconfig-flags"] }),
+    noInstall: values["no-install"] ?? false,
+    perFunction: values["per-function"] ?? false,
+    timings: values.timings ?? false,
+  });
+  printReport(result, markdown(result), values.out);
+}
+
+if (import.meta.main) runCli(main, usage);

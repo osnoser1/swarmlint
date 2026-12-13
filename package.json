@@ -8,7 +8,10 @@
     "format:check": "oxfmt --check .",
     "lint": "node tools/lint.ts",
     "typecheck": "tsrs --noEmit",
-    "test": "node --test \"tools/**/*.test.ts\""
+    "test": "node --test \"tools/**/*.test.ts\"",
+    "research:measure": "node tools/research/measure.ts",
+    "research:inventory": "node tools/research/inventory.ts",
+    "research:gap": "node tools/research/gap.ts"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.97.0",

@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { git } from "./git.ts";
+import { inventory } from "./inventory.ts";
+import { fixture, repoFixture, write } from "./test-fixture.ts";
+
+void test("inventories the remote default commit while leaving dirty files alone", (context) => {
+  const dir = fixture(context);
+  const { repo, commit } = repoFixture(dir, {
+    ".oxlintrc.json": JSON.stringify({
+      rules: { "eslint/max-params": ["error", { max: 4 }], "eslint/no-console": "off" },
+      overrides: [{ files: ["test.ts"], rules: { "typescript/no-explicit-any": "warn" } }],
+      jsPlugins: [{ name: "fixtures", specifier: "./plugin.mjs" }],
+    }),
+    "plugin.mjs":
+      'export default { rules: { "named-rule": { create() { return {}; } }, second: secondRule } };',
+    "tsconfig.base.json": '{ "compilerOptions": { "strict": true, }, // keep strict\n }',
+    "package.json": '{"name":"fixture"}',
+    "test.ts": [
+      'const data = "// eslint-disable-next-line";',
+      "// eslint-disable-next-line eslint/no-console -- CLI output",
+      "// oxlint-disable-next-line eslint/no-console",
+      "/* eslint-disable eslint/no-console */",
+      "/* oxlint-disable-next-line eslint/no-console -- CLI output */",
+      "// @ts-expect-error: bad input fixture",
+    ].join("\n"),
+  });
+  write(repo, ".oxlintrc.json", "{}");
+  const repos = write(dir, "repos.txt", "# local consumers\n\ntarget\n");
+  const entry = inventory(repos).repositories[0];
+  assert.ok(entry);
+  const local = entry.lintConfigs[0];
+  assert.ok(local);
+  assert.deepEqual([entry.commit, entry.ref], [commit, "refs/remotes/origin/trunk"]);
+  assert.deepEqual(entry.enabledRules, ["eslint/max-params", "typescript/no-explicit-any"]);
+  assert.deepEqual(
+    local.rules.map(({ setting, scope }) => ({ setting, scope })),
+    [
+      { setting: ["error", { max: 4 }], scope: [] },
+      { setting: "off", scope: [] },
+      { setting: "warn", scope: ["test.ts"] },
+    ],
+  );
+  assert.deepEqual(local.jsPlugins[0]?.rules, ["named-rule", "second"]);
+  assert.deepEqual(entry.suppressions, [
+    { directive: "eslint-disable-next-line", withReason: 1, withoutReason: 0 },
+    { directive: "oxlint-disable-next-line", withReason: 1, withoutReason: 1 },
+    { directive: "eslint-disable", withReason: 0, withoutReason: 1 },
+    { directive: "@ts-expect-error", withReason: 1, withoutReason: 0 },
+  ]);
+  assert.deepEqual(entry.tsconfigs[0]?.flags, { strict: true });
+  assert.equal(git(repo, "status", "--short"), " M .oxlintrc.json\n");
+});
+
+void test("explains how to repair a missing origin/default mapping", (context) => {
+  const dir = fixture(context);
+  const { repo } = repoFixture(dir, { "test.ts": "export {};" });
+  git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+  const repos = write(dir, "repos.txt", repo);
+  assert.throws(() => inventory(repos), /remote set-head origin --auto/u);
+});
+
+void test("reads literal JavaScript settings without evaluating the config or its plugin", (context) => {
+  const dir = fixture(context);
+  const { repo } = repoFixture(dir, {
+    "oxlint.config.ts": `
+      throw new Error("Inventory must never evaluate this");
+      export default {
+        jsPlugins: [{ specifier: './plugin.mjs', name: 'local' }],
+        rules: {
+          'eslint/max-params': ['error', { max: 4 }],
+          'eslint/no-console': 'off',
+          ...importedRules,
+        },
+      };
+    `,
+    "plugin.mjs": "export default { rules: { known: factory(), shorthand, ...generated } };",
+  });
+  const repos = write(dir, "repos.txt", repo);
+  const entry = inventory(repos).repositories[0];
+  assert.ok(entry);
+  const config = entry.lintConfigs[0];
+  assert.ok(config);
+  assert.deepEqual(entry.enabledRules, ["eslint/max-params"]);
+  assert.deepEqual(config.rules[0]?.setting, ["error", { max: 4 }]);
+  assert.deepEqual(config.jsPlugins[0]?.rules, ["known", "shorthand"]);
+  assert.match(config.action ?? "", /Inspect this config/u);
+});

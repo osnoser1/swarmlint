@@ -37,6 +37,7 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
 
 - `packages/` (planned): an oxlint preset (`extends`) and a plugin with custom rules.
 - `docs/adopt.md` (planned): how a new or existing project adopts swarmready and records its deviations.
+- [Research](research/README.md) covers recurring evidence collection, candidate measurement, and catalog gaps.
 
 ## Checks
 
