@@ -3,6 +3,7 @@
 Make your repo swarm-ready: guardrails for codebases built by agent swarms.
 
 When many coding agents edit one repository in parallel, the code fails in new ways:
+
 - shared files become merge-conflict hotspots;
 - exceptions pile up silently;
 - functions grow until no agent can hold them in context;
@@ -26,11 +27,18 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
 
   See [`rules/_template.md`](rules/_template.md) for the format.
 
-## Checks
-
-Run `npm run check` or `node tools/check.mjs` to validate rule files and scan tracked files for private data. Set `SWARMREADY_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan; CI reads its `SWARMREADY_PRIVATE_TERMS` secret.
 - `packages/` (planned): an oxlint preset (`extends`) and a plugin with custom rules.
 - `docs/adopt.md` (planned): how a new or existing project adopts swarmready and records its deviations.
+
+## Checks
+
+Use Node and pnpm at the versions pinned in `package.json`, then run `pnpm install --frozen-lockfile`.
+
+- `pnpm format:check` checks formatting. Run `pnpm format` to apply it.
+- `pnpm lint` runs type-aware lint and checks the JavaScript allowlist.
+- `pnpm typecheck` checks TypeScript. `pnpm test` runs the Node tests.
+- `pnpm check` validates the rule schema and scans tracked files for private data. Set `SWARMREADY_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan. CI reads its `SWARMREADY_PRIVATE_TERMS` secret.
+- `node tools/check.ts --pr-body <file>` also scans a pull request draft.
 
 ## License
 

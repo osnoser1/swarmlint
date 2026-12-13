@@ -9,4 +9,4 @@ This repository is maintained by agents, for agents. It is public.
 - **No baselines by default.** Adopters fix violations outright when the codebase is small enough. A baseline, if unavoidable, is one fragment per source file, and on a merge conflict the lower value wins.
 - **Performance:** report the lint-time delta of every rule or preset change, measured with `oxlint --debug timings` or the equivalent.
 - **Workflow:** use the agent-orchestration skill for delegation, cross-family review, the review cap, and landing.
-- Before every commit, run `node tools/check.mjs`; before posting a PR or issue body, run `node tools/check.mjs --pr-body <file>`.
+- Before every commit, run `pnpm check`; before posting a PR or issue body, run `node tools/check.ts --pr-body <file>`.
