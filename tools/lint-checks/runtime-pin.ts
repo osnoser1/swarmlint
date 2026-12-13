@@ -2,32 +2,56 @@ import { readFile } from "node:fs/promises";
 
 const root = new URL("../../", import.meta.url);
 
-async function read(pathname: string): Promise<string> {
-  return readFile(new URL(pathname, root), "utf8");
+function diagnostic(pathname: string, problem: string, fix: string): string {
+  return `${pathname}:1: swarmready-lint(runtime-pin): ${problem}. ${fix}`;
 }
 
-function report(pathname: string, problem: string, fix: string): void {
-  console.error(`${pathname}:1: swarmready-lint(runtime-pin): ${problem}. ${fix}`);
-  process.exitCode = 1;
-}
+type Manifest = {
+  devEngines?: { runtime?: { name?: string; version?: string; onFail?: string } };
+  engines?: { node?: string };
+};
 
-async function main(): Promise<void> {
-  const version = (await read(".nvmrc")).trim();
-  const isPinned = /^26\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(version);
-  if (!isPinned) {
-    report(
-      ".nvmrc",
-      "missing an exact Node 26 pin",
-      "Set .nvmrc to a Node 26 version such as 26.15.0.",
-    );
-    return;
+export function checkRuntimePin({
+  nvmrc,
+  packageJson,
+  workspace,
+  activeNode,
+}: {
+  nvmrc: string;
+  packageJson: string;
+  workspace: string;
+  activeNode: string;
+}): string[] {
+  const version = nvmrc.trim();
+  const major = /^(0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.exec(version)?.[1];
+  if (major === undefined) {
+    return [
+      diagnostic(
+        ".nvmrc",
+        "missing an exact Node version",
+        "Set .nvmrc to an exact Node version such as 26.15.0.",
+      ),
+    ];
   }
 
-  const manifest = JSON.parse(await read("package.json")) as {
-    devEngines?: { runtime?: { name?: string; version?: string; onFail?: string } };
-    engines?: { node?: string };
-  };
-  const runtime = manifest.devEngines?.runtime;
+  const errors: string[] = [];
+  function report(pathname: string, problem: string, fix: string): void {
+    errors.push(diagnostic(pathname, problem, fix));
+  }
+
+  let manifest: Manifest | null;
+  try {
+    manifest = JSON.parse(packageJson) as Manifest | null;
+  } catch {
+    return [
+      diagnostic(
+        "package.json",
+        "invalid JSON",
+        "Restore valid JSON in package.json, then rerun pnpm lint.",
+      ),
+    ];
+  }
+  const runtime = manifest?.devEngines?.runtime;
   if (runtime?.name !== "node" || runtime.version !== version || runtime.onFail !== "download") {
     report(
       "package.json",
@@ -36,8 +60,8 @@ async function main(): Promise<void> {
     );
   }
 
-  const range = `>=${version} <27`;
-  if (manifest.engines?.node !== range) {
+  const range = `>=${version} <${BigInt(major) + 1n}`;
+  if (manifest?.engines?.node !== range) {
     report(
       "package.json",
       "engines.node differs from the Node pin",
@@ -45,7 +69,6 @@ async function main(): Promise<void> {
     );
   }
 
-  const workspace = await read("pnpm-workspace.yaml");
   // Read the block-style allowBuilds map used by this workspace.
   const allowBuilds =
     /^allowBuilds:[ \t]*(?:#.*)?\r?\n((?:[ \t]+[^\n]*\n?|\r?\n|#[^\n]*\n?)*)/mu.exec(
@@ -62,19 +85,47 @@ async function main(): Promise<void> {
     );
   }
 
-  if (process.versions.node !== version) {
+  if (activeNode !== version) {
     report(
       ".nvmrc",
-      `running Node ${process.versions.node}; expected ${version}`,
-      "Run nvm install && nvm use, then rerun pnpm lint.",
+      `running Node ${activeNode}; expected ${version}`,
+      "Run pnpm lint to use the pinned runtime. Alternatively, run nvm install && nvm use before invoking the check directly.",
+    );
+  }
+  return errors;
+}
+
+async function read(pathname: string): Promise<string> {
+  try {
+    return await readFile(new URL(pathname, root), "utf8");
+  } catch {
+    throw new Error(
+      diagnostic(
+        pathname,
+        "could not read file",
+        `Restore a readable ${pathname}, then rerun pnpm lint.`,
+      ),
     );
   }
 }
 
-await main().catch((error: unknown) => {
-  report(
-    "tools/lint-checks/runtime-pin.ts",
-    error instanceof Error ? error.message : String(error),
-    "Restore readable .nvmrc, package.json (valid JSON), and pnpm-workspace.yaml files, then rerun pnpm lint.",
-  );
-});
+async function main(): Promise<void> {
+  const nvmrc = await read(".nvmrc");
+  const packageJson = await read("package.json");
+  const workspace = await read("pnpm-workspace.yaml");
+  const errors = checkRuntimePin({
+    nvmrc,
+    packageJson,
+    workspace,
+    activeNode: process.versions.node,
+  });
+  for (const error of errors) console.error(error);
+  if (errors.length > 0) process.exitCode = 1;
+}
+
+if (import.meta.main) {
+  await main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}

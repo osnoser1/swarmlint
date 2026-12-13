@@ -14,14 +14,19 @@ leave pnpm unable to build the downloaded runtime.
 
 ## Configuration
 
-Use the exact version in `.nvmrc` as the reference. Align
-`devEngines.runtime` and the lower bound of `engines.node` in the root
-`package.json`, and keep the corresponding `node@runtime:<version>: true`
-entry in the block-style `allowBuilds` map in `pnpm-workspace.yaml`.
+Copy `tools/lint-checks/runtime-pin.ts` into the same repository-relative path.
+Set these declarations together, using the exact `major.minor.patch` in `.nvmrc`:
 
-Run `pnpm lint`. Swarmready discovers `tools/lint-checks/runtime-pin.ts`
-automatically. To verify the active Node executable directly, run
-`node tools/lint-checks/runtime-pin.ts`.
+- Root `package.json`: set `devEngines.runtime` to
+  `{"name":"node","version":"<version>","onFail":"download"}` and
+  `engines.node` to `>=<version> <<next-major>`. For example, pinning
+  `26.15.0` gives `>=26.15.0 <27`.
+- Root `pnpm-workspace.yaml`: add `node@runtime:<version>: true` to the
+  block-style `allowBuilds` map, removing any stale Node runtime entries.
+
+Add `node tools/lint-checks/runtime-pin.ts` to the root lint script and run
+`pnpm lint` locally and in CI. Repositories using Swarmready's own
+`tools/lint.ts` runner get automatic discovery.
 
 ## Message contract
 
