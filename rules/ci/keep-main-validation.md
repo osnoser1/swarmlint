@@ -12,7 +12,7 @@ Sharing one concurrency group across consecutive pushes to the default branch ca
 
 ## Configuration
 
-Set the group to include `github.run_id` on pushes to `refs/heads/main` and use the pull request number on PR events. Set `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`. Adapt the branch name to the project's default branch.
+Include `github.run_id` in the concurrency group for each default-branch push. Use the pull request number to group runs for each PR and the merge group ref to group runs for each `merge_group` event. Use distinct group prefixes for each event and set `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`. If the branch uses a merge queue, enable `merge_group` for every workflow that reports a required check.
 
 ## Message contract
 
