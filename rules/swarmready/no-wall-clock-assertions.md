@@ -12,7 +12,9 @@ An agent checks elapsed wall time in a test and creates a failure when parallel 
 
 ## Configuration
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-wall-clock-assertions` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Trace direct and locally bound wall-clock expressions into Node assertions (including `t.assert`), `assert`, and `expect`. Fixed date literals and injected clocks are allowed. The rule recognizes `Date` samples under an explicitly enabled and advanced mock in the same block.
+Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-wall-clock-assertions` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Trace elapsed durations computed by subtracting a live timestamp into Node assertions (including `t.assert`), `assert`, and `expect` matchers. Locally bound durations and comparisons are covered. Checks of timestamp types, date values, and injected clocks are allowed. The rule recognizes `Date` samples under an explicitly enabled and advanced mock in the same block.
+
+For measured runs, `runtimeFilePattern` replaces the default `.perf.test.*` and `.perf.spec.*` filename pattern. Supply a regular expression string matched against the file path in the rule options.
 
 ## Message contract
 
@@ -24,7 +26,7 @@ Name the elapsed-time assertion. Inject a clock, advance mock timers, and assert
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 4 in the public t3code checkout (`9742513fc9`), and 18 in a sibling repo. In this repo, `oxlint --debug timings` measured 0.818 ms for 312 rule callbacks. Median `pnpm lint` across five runs rose from 0.64 s to 0.68 s with all eight rules enabled.
+Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 0 in the public t3code checkout (`9742513fc9`, excluding `.repos/`), and 11 in a sibling repo. Median `pnpm lint` across five interleaved runs rose from 0.91 s to 0.98 s with all eight rules enabled. The first scope-aware callback can absorb Oxlint’s shared scope construction, so use the whole-preset delta for comparison.
 
 ## Exceptions
 

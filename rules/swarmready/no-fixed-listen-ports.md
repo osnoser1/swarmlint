@@ -14,6 +14,8 @@ Agents running the same integration tests on a shared host collide on a fixed TC
 
 Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-fixed-listen-ports` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to tests and fixture listeners. The rule resolves local compile-time constants, including strings and options objects with a `port` property. Port zero and nonnumeric socket paths are allowed.
 
+Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
+
 ## Message contract
 
 Name the fixed port. Call `server.listen(0)`, await the listening event, and read the assigned port from `server.address()`.
@@ -24,7 +26,7 @@ A sibling repo enforces ephemeral listeners in PR #815. [Engine test-timing rule
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 5 in the public t3code checkout (`9742513fc9`), and 0 in a sibling repo. In this repo, `oxlint --debug timings` measured 0.136 ms for 312 rule callbacks. Median `pnpm lint` across five runs rose from 0.64 s to 0.68 s with all eight rules enabled.
+Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 0 in the public t3code checkout (`9742513fc9`, excluding `.repos/`), and 0 in a sibling repo. Median `pnpm lint` across five interleaved runs rose from 0.91 s to 0.98 s with all eight rules enabled. The first scope-aware callback can absorb Oxlint’s shared scope construction, so use the whole-preset delta for comparison.
 
 ## Exceptions
 

@@ -4,7 +4,12 @@ type Node = ESTree.Node;
 type Identifier = Extract<Node, { type: "Identifier" }>;
 type Property = Extract<ESTree.ObjectExpression["properties"][number], { type: "Property" }>;
 type Source = Context["sourceCode"];
-export type Api = { module: string; path: string[]; testCall?: ESTree.CallExpression };
+export type Api = {
+  module: string;
+  path: string[];
+  testCall?: ESTree.CallExpression;
+  promisified?: true;
+};
 
 function key(node: Node, computed = false): string | undefined {
   if (!computed && node.type === "Identifier") return node.name;
@@ -190,6 +195,21 @@ export function reference(source: Source, input: Node, depth = 0): Api | undefin
   }
   const module = moduleName(source, node);
   if (module !== undefined) return { module, path: [] };
+  if (node.type === "CallExpression") return promisifiedApi(source, node, depth);
+  return undefined;
+}
+
+function promisifiedApi(
+  source: Source,
+  node: ESTree.CallExpression,
+  depth: number,
+): Api | undefined {
+  const callback = node.arguments[0];
+  if (callback === undefined) return;
+  const wrapper = reference(source, node.callee, depth + 1);
+  if (wrapper?.module !== "util" || wrapper.path.join(".") !== "promisify") return;
+  const api = reference(source, callback, depth + 1);
+  if (api !== undefined) return { ...api, promisified: true };
   return undefined;
 }
 

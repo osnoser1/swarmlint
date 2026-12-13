@@ -1,6 +1,45 @@
-import type { Context, ESTree } from "@oxlint/plugins";
+import type { Context, ESTree, RuleOptionsSchema } from "@oxlint/plugins";
 
-export const runtimeFile = /\.(?:process|integration|e2e|perf)\.(?:test|spec)\.[cm]?[jt]sx?$/u;
+const runtimePattern = /\.(?:process|integration|e2e|perf)\.(?:test|spec)\.[cm]?[jt]sx?$/u;
+
+export const positiveMilliseconds = { type: "number" as const, minimum: 0, exclusiveMinimum: true };
+
+export function timingOptions(
+  properties: Record<string, typeof positiveMilliseconds> = {},
+): RuleOptionsSchema {
+  return [
+    {
+      type: "object",
+      properties: {
+        runtimeFilePattern: { type: "string", minLength: 1, format: "regex" },
+        ...properties,
+      },
+      additionalProperties: false,
+    },
+  ];
+}
+
+function option(context: Context, key: string): unknown {
+  const options = context.options[0];
+  return options !== null && typeof options === "object" && !Array.isArray(options)
+    ? options[key]
+    : undefined;
+}
+
+export function runtimeFile(context: Context, defaultPattern = runtimePattern): boolean {
+  const pattern = option(context, "runtimeFilePattern");
+  if (pattern === undefined) return defaultPattern.test(context.filename);
+  if (typeof pattern === "string" && pattern.length > 0) {
+    try {
+      return new RegExp(pattern, "u").test(context.filename);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  throw new Error(
+    `${context.id}: Set runtimeFilePattern to a nonempty Unicode regular expression.`,
+  );
+}
 
 export function documented(context: Context, node: ESTree.Node, marker: RegExp): boolean {
   const { sourceCode } = context;
@@ -22,18 +61,9 @@ export function exemption(context: Context, node: ESTree.Node): boolean {
 }
 
 export function threshold(context: Context, key: string, fallback: number): number {
-  const option = context.options[0];
-  const optionValue =
-    option !== null && typeof option === "object" && !Array.isArray(option)
-      ? option[key]
-      : undefined;
-  const envKey = key === "minTimeoutMs" ? "AO_TEST_MIN_TIMEOUT_MS" : "AO_TEST_MAX_FIXED_SLEEP_MS";
-  const env = process.env[envKey];
-  const configured = optionValue === undefined && env !== undefined ? Number(env) : optionValue;
+  const configured = option(context, key);
   if (configured === undefined) return fallback;
   if (typeof configured === "number" && Number.isFinite(configured) && configured > 0)
     return configured;
-  throw new Error(
-    `${context.id}: Set ${key} or ${envKey} to a positive finite number of milliseconds.`,
-  );
+  throw new Error(`${context.id}: Set ${key} to a positive finite number of milliseconds.`);
 }

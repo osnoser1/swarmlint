@@ -1,7 +1,7 @@
 import { defineRule } from "@oxlint/plugins";
 
 import { reference } from "./test-determinism/ast.ts";
-import { runtimeFile } from "./test-determinism/policy.ts";
+import { runtimeFile, timingOptions } from "./test-determinism/policy.ts";
 
 const processCalls = new Set([
   "spawn",
@@ -14,9 +14,9 @@ const processCalls = new Set([
 ]);
 
 export default defineRule({
-  meta: { type: "problem" },
+  meta: { type: "problem", schema: timingOptions() },
   create(context) {
-    if (runtimeFile.test(context.filename)) return {};
+    if (runtimeFile(context)) return {};
     return {
       CallExpression(node) {
         const api = reference(context.sourceCode, node.callee);

@@ -90,12 +90,12 @@ wall.invalid(
 wall.invalid(
   "checks assertions on the actual subtest context",
   `import { test as root } from "node:test";
-  root("outer", (t) => t.test("inner", (sub) => sub.assert.ok(performance.now() < 20)));`,
+  root("outer", (t) => t.test("inner", (sub) => sub.assert.ok(performance.now() - startedAt < 20)));`,
   "sub.assert.ok",
 );
 wall.invalid(
-  "recognizes expect on live dates",
-  "expect(new Date().getTime()).toBe(0);",
+  "recognizes elapsed time computed from a live date",
+  "expect(new Date().getTime() - startedAt).toBe(0);",
   "asserts elapsed wall time",
 );
 wall.valid(

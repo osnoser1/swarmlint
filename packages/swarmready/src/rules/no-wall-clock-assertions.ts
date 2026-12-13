@@ -1,10 +1,25 @@
 import { defineRule, type Context, type ESTree } from "@oxlint/plugins";
 
-import { contains, member, reference, resolve } from "./test-determinism/ast.ts";
+import { member, reference, resolve } from "./test-determinism/ast.ts";
 import { controlledDate } from "./test-determinism/clock.ts";
-import { exemption } from "./test-determinism/policy.ts";
+import { exemption, runtimeFile, timingOptions } from "./test-determinism/policy.ts";
 
-const comparison = new Set(["<", ">", "<=", ">=", "==", "===", "!=", "!==", "-"]);
+const elapsedOperators = new Set([
+  "<",
+  ">",
+  "<=",
+  ">=",
+  "==",
+  "===",
+  "!=",
+  "!==",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+]);
+const performancePattern = /\.perf\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 
 function liveDate(context: Context, node: ESTree.NewExpression, assertion: ESTree.Node): boolean {
   const { sourceCode } = context;
@@ -40,28 +55,47 @@ function wallTimestamp(context: Context, node: ESTree.Node, assertion: ESTree.No
   return false;
 }
 
-function derived(context: Context, input: ESTree.Node, assertion: ESTree.Node, depth = 0): boolean {
+function elapsed(context: Context, input: ESTree.Node, assertion: ESTree.Node, depth = 0): boolean {
   if (depth >= 20) return false;
-  const node = resolve(context.sourceCode, input);
-  if (wallTimestamp(context, node, assertion)) return true;
-  if (node.type === "BinaryExpression" && comparison.has(node.operator))
+  const { sourceCode } = context;
+  const node = resolve(sourceCode, input);
+  if (node.type === "BinaryExpression" && elapsedOperators.has(node.operator)) {
+    if (
+      node.operator === "-" &&
+      (wallTimestamp(context, resolve(sourceCode, node.left), assertion) ||
+        wallTimestamp(context, resolve(sourceCode, node.right), assertion))
+    )
+      return true;
     return (
-      derived(context, node.left, assertion, depth + 1) ||
-      derived(context, node.right, assertion, depth + 1)
+      elapsed(context, node.left, assertion, depth + 1) ||
+      elapsed(context, node.right, assertion, depth + 1)
     );
-  if (node.type === "UnaryExpression" && (node.operator === "+" || node.operator === "!"))
-    return derived(context, node.argument, assertion, depth + 1);
+  }
+  if (node.type === "UnaryExpression" && ["+", "-", "!"].includes(node.operator))
+    return elapsed(context, node.argument, assertion, depth + 1);
   if (node.type === "LogicalExpression")
     return (
-      derived(context, node.left, assertion, depth + 1) ||
-      derived(context, node.right, assertion, depth + 1)
+      elapsed(context, node.left, assertion, depth + 1) ||
+      elapsed(context, node.right, assertion, depth + 1)
     );
   return false;
 }
 
+function hasMatcher(expectation: ESTree.CallExpression): boolean {
+  let expression: ESTree.Node = expectation;
+  while (expression.parent.type === "MemberExpression" && expression.parent.object === expression)
+    expression = expression.parent;
+  return (
+    expression !== expectation &&
+    expression.parent.type === "CallExpression" &&
+    expression.parent.callee === expression
+  );
+}
+
 export default defineRule({
-  meta: { type: "problem" },
+  meta: { type: "problem", schema: timingOptions() },
   create(context) {
+    const performanceLane = runtimeFile(context, performancePattern);
     const { sourceCode } = context;
     return {
       CallExpression(node) {
@@ -72,19 +106,10 @@ export default defineRule({
           api.module === "assert/strict" ||
           (api.module === "test-context" && api.path[0] === "assert") ||
           ((api.module === "" || api.module === "vitest" || api.module === "@jest/globals") &&
-            ["assert", "expect"].includes(api.path[0] ?? ""));
-        if (
-          !assertion ||
-          !node.arguments.some((argument) =>
-            contains(sourceCode, argument, (part) => derived(context, part, node)),
-          )
-        )
+            (api.path[0] === "assert" || (api.path[0] === "expect" && hasMatcher(node))));
+        if (!assertion || !node.arguments.some((argument) => elapsed(context, argument, node)))
           return;
-        if (
-          /\.perf\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(context.filename) &&
-          exemption(context, node)
-        )
-          return;
+        if (performanceLane && exemption(context, node)) return;
         context.report({
           node,
           message: `${sourceCode.getText(node.callee)} asserts elapsed wall time. Inject a clock, advance mock timers and assert the state or a deterministic duration.`,

@@ -1,11 +1,12 @@
 import { defineRule } from "@oxlint/plugins";
 
 import { member, property, resolve, value } from "./test-determinism/ast.ts";
-import { exemption, runtimeFile } from "./test-determinism/policy.ts";
+import { exemption, runtimeFile, timingOptions } from "./test-determinism/policy.ts";
 
 export default defineRule({
-  meta: { type: "problem" },
+  meta: { type: "problem", schema: timingOptions() },
   create(context) {
+    const runtimeLane = runtimeFile(context);
     const { sourceCode } = context;
     return {
       CallExpression(node) {
@@ -25,7 +26,7 @@ export default defineRule({
           numeric > 65535
         )
           return;
-        if (runtimeFile.test(context.filename) && exemption(context, node)) return;
+        if (runtimeLane && exemption(context, node)) return;
         context.report({
           node,
           message: `listen uses fixed TCP port ${numeric}. Call server.listen(0), await the listening event and read the assigned port from server.address().`,

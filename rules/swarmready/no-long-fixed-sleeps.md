@@ -12,7 +12,9 @@ An agent inserts a large fixed delay in a real-runtime test, raising its CI cost
 
 ## Configuration
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-long-fixed-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Report statically resolved real timer delays of 1,000 ms or more, including in process and integration tests. Override the threshold with `["error", {"maxFixedSleepMs": 1500}]` or, when the option is absent, the compatibility variable `AO_TEST_MAX_FIXED_SLEEP_MS`. Use a positive finite number of milliseconds.
+Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-long-fixed-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Report statically resolved real timer delays of 1,000 ms or more, including in process and integration tests. The rule follows aliases created with `node:util`’s `promisify`. Override the threshold with `["error", {"maxFixedSleepMs": 1500}]`. Use a positive finite number of milliseconds.
+
+Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
 
 ## Message contract
 
@@ -24,7 +26,7 @@ Name the sleep and duration. Await a completion signal or use bounded backoff wi
 
 ## Cost
 
-A sibling repo found fixed timers in 44 test files and attributed 14% of red CI minutes to flaky tests (PR #815, commit `9be57cce1`). Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 21 in the public t3code checkout (`9742513fc9`), and 5 in a sibling repo. In this repo, `oxlint --debug timings` measured 0.675 ms for 312 rule callbacks. Median `pnpm lint` across five runs rose from 0.64 s to 0.68 s with all eight rules enabled.
+A sibling repo found fixed timers in 44 test files and attributed 14% of red CI minutes to flaky tests (PR #815, commit `9be57cce1`). Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 0 in the public t3code checkout (`9742513fc9`, excluding `.repos/`), and 5 in a sibling repo. Median `pnpm lint` across five interleaved runs rose from 0.91 s to 0.98 s with all eight rules enabled. The first scope-aware callback can absorb Oxlint’s shared scope construction, so use the whole-preset delta for comparison.
 
 ## Exceptions
 

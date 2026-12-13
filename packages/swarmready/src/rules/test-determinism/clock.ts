@@ -91,7 +91,7 @@ function advancesClock(context: Context, setup: ESTree.Node, next: ESTree.Node):
 
 export function controlled(context: Context, node: ESTree.CallExpression, name: string): boolean {
   const api = reference(context.sourceCode, node.callee);
-  if (api?.module !== "") return false;
+  if (api?.module !== "" || api.promisified === true) return false;
   let statement: ESTree.Node = node;
   while (
     statement.parent !== null &&
