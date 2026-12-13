@@ -21,7 +21,7 @@ const patterns = [
 ];
 
 function diag(pathname, line, check, what, fix) {
-  return `${pathname}:${line}: swarmlint-check(${check}): ${what}. ${fix}`;
+  return `${pathname}:${line}: swarmready-check(${check}): ${what}. ${fix}`;
 }
 
 function parseFrontmatter(text, pathname, errors) {
@@ -194,13 +194,13 @@ export async function checkPrivacyFiles(files, privateTerms = []) {
 }
 
 async function termsFromEnvironment() {
-  const configured = process.env.SWARMLINT_PRIVATE_TERMS_FILE;
+  const configured = process.env.SWARMREADY_PRIVATE_TERMS_FILE;
   const candidate = configured || path.join(homedir(), '.config/agent-orchestration/private-terms.txt');
   try {
     const terms = (await readFile(candidate, 'utf8')).split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
     return { terms, skipped: false };
   } catch (error) {
-    if (configured) throw new Error(`cannot read SWARMLINT_PRIVATE_TERMS_FILE: ${error.message}`);
+    if (configured) throw new Error(`cannot read SWARMREADY_PRIVATE_TERMS_FILE: ${error.message}`);
     return { terms: [], skipped: true };
   }
 }
@@ -226,13 +226,13 @@ async function main() {
   errors.push(...await checkPrivacyFiles(files, terms));
   if (bodyPath) errors.push(...await checkPrivacyFiles([{ pathname: bodyPath, contents: await readFile(bodyPath) }], terms));
   for (const error of errors) console.error(error);
-  if (skipped) console.log('swarmlint-check: private-term scan skipped (no terms file found).');
-  console.log(`swarmlint-check: ${errors.length ? `${errors.length} problem(s)` : 'all checks passed'}.`);
+  if (skipped) console.log('swarmready-check: private-term scan skipped (no terms file found).');
+  console.log(`swarmready-check: ${errors.length ? `${errors.length} problem(s)` : 'all checks passed'}.`);
   process.exitCode = errors.length ? 1 : 0;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  main().catch((error) => { console.error(`swarmlint-check: ${error.message}`); process.exitCode = 1; });
+  main().catch((error) => { console.error(`swarmready-check: ${error.message}`); process.exitCode = 1; });
 }
 
 export { validateRule };

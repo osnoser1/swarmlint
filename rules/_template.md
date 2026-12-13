@@ -1,5 +1,5 @@
 ---
-id: <tool>/<rule-name>          # e.g. typescript/no-explicit-any, or swarmlint/require-suppression-reason
+id: <tool>/<rule-name>          # e.g. typescript/no-explicit-any, or swarmready/require-suppression-reason
 kind: lint | check | ci | template # the kind of consumer-repo guardrail
 verdict: adopt | discourage | avoid
 applies-to: [typescript]        # languages or frameworks

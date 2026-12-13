@@ -25,12 +25,12 @@ jobs:
           node-version: "22"
       - name: Prepare private terms
         env:
-          SWARMLINT_PRIVATE_TERMS: ${{ secrets.SWARMLINT_PRIVATE_TERMS }}
+          SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
         run: |
-          if [ -n "$SWARMLINT_PRIVATE_TERMS" ]; then
+          if [ -n "$SWARMREADY_PRIVATE_TERMS" ]; then
             terms_file=$(mktemp)
-            printf '%s' "$SWARMLINT_PRIVATE_TERMS" > "$terms_file"
-            echo "SWARMLINT_PRIVATE_TERMS_FILE=$terms_file" >> "$GITHUB_ENV"
+            printf '%s' "$SWARMREADY_PRIVATE_TERMS" > "$terms_file"
+            echo "SWARMREADY_PRIVATE_TERMS_FILE=$terms_file" >> "$GITHUB_ENV"
           else
             echo "Private-term scan skipped: secret is empty."
           fi

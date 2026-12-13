@@ -1,6 +1,6 @@
-# swarmlint
+# swarmready
 
-Lint rules and guardrails for codebases built by agent swarms.
+Make your repo swarm-ready: guardrails for codebases built by agent swarms.
 
 When many coding agents edit one repository in parallel, the code fails in new ways:
 - shared files become merge-conflict hotspots;
@@ -9,7 +9,7 @@ When many coding agents edit one repository in parallel, the code fails in new w
 - flaky tests burn CI time;
 - error messages say what broke but not how to fix it.
 
-swarmlint collects guardrails for lint rules, repo checks, test determinism, CI and landing templates, and agent-facing repo files. Each entry must be enforceable by a tool and backed by evidence and measured cost.
+swarmready collects guardrails for lint rules, repo checks, test determinism, CI and landing templates, and agent-facing repo files. Each entry must be enforceable by a tool and backed by evidence and measured cost.
 
 If it runs in the consumer's CI, hooks, or tooling, it belongs here; runtime agent coordination stays in the [agent-orchestration skill](https://github.com/osnoser1/agent-orchestration).
 
@@ -28,9 +28,9 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
 
 ## Checks
 
-Run `npm run check` or `node tools/check.mjs` to validate rule files and scan tracked files for private data. Set `SWARMLINT_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan; CI reads its `SWARMLINT_PRIVATE_TERMS` secret.
+Run `npm run check` or `node tools/check.mjs` to validate rule files and scan tracked files for private data. Set `SWARMREADY_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan; CI reads its `SWARMREADY_PRIVATE_TERMS` secret.
 - `packages/` (planned): an oxlint preset (`extends`) and a plugin with custom rules.
-- `docs/adopt.md` (planned): how a new or existing project adopts swarmlint and records its deviations.
+- `docs/adopt.md` (planned): how a new or existing project adopts swarmready and records its deviations.
 
 ## License
 

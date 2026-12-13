@@ -34,7 +34,7 @@ Measured 3 violations and 2 ms runtime.
 Allow temporary local debugging.
 `;
 
-async function tempDir(t, prefix = 'swarmlint-check-') {
+async function tempDir(t, prefix = 'swarmready-check-') {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
@@ -168,7 +168,7 @@ test('schema scan ignores rules/_template.md', async (t) => {
 });
 
 test('CLI resolves the repository root from its own location', async (t) => {
-  const cwd = await tempDir(t, 'swarmlint-cwd-');
+  const cwd = await tempDir(t, 'swarmready-cwd-');
   const cli = fileURLToPath(new URL('./check.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [cli], { cwd, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr + result.stdout);
@@ -176,6 +176,6 @@ test('CLI resolves the repository root from its own location', async (t) => {
 });
 
 test('schema scan fails when rules/ is missing', async (t) => {
-  const root = await tempDir(t, 'swarmlint-no-rules-');
+  const root = await tempDir(t, 'swarmready-no-rules-');
   await assert.rejects(checkSchema(root), /rules\/ directory is missing/);
 });
