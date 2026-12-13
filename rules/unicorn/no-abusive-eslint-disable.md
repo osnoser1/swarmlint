@@ -1,0 +1,31 @@
+---
+id: unicorn/no-abusive-eslint-disable
+kind: lint
+verdict: adopt
+applies-to: [javascript, typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent adds an unnamed disable directive that masks unrelated diagnostics throughout a file.
+
+## Configuration
+
+Set `"unicorn/no-abusive-eslint-disable": "error"` under `rules` in `.oxlintrc.json`.
+
+## Message contract
+
+Locate the broad directive. Fix the underlying findings or name the permitted rule with a minimal `disable-next-line` and a reason.
+
+## Evidence
+
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/unicorn/no-abusive-eslint-disable). [Oxlint inline disable comments](https://oxc.rs/docs/guide/usage/linter/ignore-comments.html). [t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) illustrates the cost of accumulated suppressions.
+
+## Cost
+
+The engine inventory found 0 existing disable directives at `92b121a`. A direct Oxlint 1.97.0 probe reported one diagnostic for each bare block form, `oxlint-disable` and `eslint-disable`. `--debug timings` recorded 0.005 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+
+## Exceptions
+
+A reviewed exception must name a specific non-policy rule and carry a reason. Oxlint 1.97.0 flagged both bare block spellings in a two-file probe.

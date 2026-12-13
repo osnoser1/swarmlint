@@ -1,0 +1,33 @@
+---
+id: typescript/no-unsafe-assignment
+kind: lint
+verdict: adopt
+applies-to: [typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent copies a value typed as any into state or a typed binding, allowing unvalidated data to spread.
+
+## Configuration
+
+Set `"typescript/no-unsafe-assignment": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
+
+Enable all five `typescript/no-unsafe-*` rules as a set.
+
+## Message contract
+
+Name the assignment. Store the input as `unknown`, validate it, and assign the narrowed value.
+
+## Evidence
+
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/no-unsafe-assignment). [Engine migration and remeasurement](https://github.com/osnoser1/agent-orchestration/issues/737). A sibling repo uses the full family at error severity in its renderer.
+
+## Cost
+
+Oxlint 1.97.0 reported 30 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). The snapshot still contained untyped `.mjs` tooling, which inflated or skewed type-aware results. Remeasure the TS-only scope after migration before enabling the rule and fix the findings outright. `--debug timings` recorded 0.532 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+
+## Exceptions
+
+Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.

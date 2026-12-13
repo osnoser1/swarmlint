@@ -1,0 +1,35 @@
+---
+id: typescript/no-unnecessary-condition
+kind: lint
+verdict: adopt
+applies-to: [typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent adds branches for impossible states, obscuring the real contract and leaving future edits to maintain dead paths.
+
+## Configuration
+
+Set `"typescript/no-unnecessary-condition": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
+
+Oxlint lists this rule in nursery. Recheck the rule on Oxlint upgrades.
+
+## Message contract
+
+Name the condition and the type that makes it constant. Remove the branch, or correct the boundary type and validate the input if the state can occur.
+
+## Evidence
+
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/no-unnecessary-condition).
+
+A sibling repo enables this rule at error severity. [The engine rollout](https://github.com/osnoser1/agent-orchestration/issues/736) identified three guards after the test-timing tooling changed and routed them for manual fixes.
+
+## Cost
+
+Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). [A later engine probe](https://github.com/osnoser1/agent-orchestration/issues/736) found 3 in rewritten test tooling. `--debug timings` recorded 0.447 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+
+## Exceptions
+
+Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
