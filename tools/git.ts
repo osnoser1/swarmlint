@@ -1,5 +1,21 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
+
+const maxBuffer = 128 * 1024 * 1024;
+const activeGroups = new Set<number>();
+
+function kill(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+export function killActiveCommandGroups(): void {
+  for (const pid of activeGroups) kill(-pid);
+}
 
 export function repositoryRoot(): string {
   const root = git(
@@ -28,11 +44,93 @@ export interface CommandResult {
 }
 
 export function runCommand(command: string, args: string[], cwd: string): CommandResult {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 128 * 1024 * 1024 });
+  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer });
   if (result.status === null) {
     throw new Error(
       `${command} could not finish (${result.error?.message ?? result.signal ?? "unknown cause"}). Check the executable and retry in ${cwd}.`,
     );
   }
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+export async function runCommandAsync(
+  command: string,
+  args: string[],
+  cwd: string,
+  timeout = 0,
+): Promise<CommandResult & { executionError: boolean; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { cwd, detached: timeout > 0 });
+    const pid = child.pid;
+    if (pid !== undefined && timeout > 0) activeGroups.add(pid);
+    let timedOut = false;
+    let executionError: Error | undefined;
+    let drainTimer: NodeJS.Timeout | undefined;
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(timer);
+      if (pid !== undefined) kill(timeout > 0 ? -pid : pid);
+    };
+    const capture = (stream: Readable, name: string) =>
+      captureOutput(stream, () => {
+        if (stopped || executionError !== undefined) return;
+        executionError = new Error(`${name} exceeded the ${maxBuffer}-byte output limit.`);
+        stop();
+      });
+    const stdout = capture(child.stdout, "stdout");
+    const stderr = capture(child.stderr, "stderr");
+    child.on("error", (error) => {
+      executionError ??= error;
+    });
+    const timer =
+      timeout > 0 && pid !== undefined
+        ? setTimeout(() => {
+            timedOut = true;
+            stop();
+          }, timeout)
+        : undefined;
+    function finish(status: number | null, signal: NodeJS.Signals | null) {
+      child.off("close", finish);
+      child.off("exit", drain);
+      clearTimeout(timer);
+      clearTimeout(drainTimer);
+      if (pid !== undefined && timeout > 0) activeGroups.delete(pid);
+      const detail = executionError?.message ?? (signal === null ? "" : `Terminated by ${signal}.`);
+      resolve({
+        status: timedOut || executionError !== undefined ? 2 : (status ?? 1),
+        stdout: stdout(),
+        stderr: [stderr(), detail].filter(Boolean).join("\n"),
+        executionError: timedOut || executionError !== undefined || status === null,
+        timedOut,
+      });
+    }
+    function drain(status: number | null, signal: NodeJS.Signals | null) {
+      clearTimeout(timer);
+      // A descendant outside the group can keep the pipes open after the child exits.
+      drainTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(status, signal);
+      }, 500);
+    }
+    child.once("exit", drain);
+    child.once("close", finish);
+  });
+}
+
+function captureOutput(stream: Readable, onOverflow: () => void): () => string {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  stream.on("data", (chunk: Buffer) => {
+    const remaining = maxBuffer - length;
+    if (remaining > 0) {
+      const captured = chunk.subarray(0, remaining);
+      chunks.push(captured);
+      length += captured.length;
+    }
+    if (chunk.length > remaining) onOverflow();
+  });
+  return () => Buffer.concat(chunks, length).toString("utf8");
 }
