@@ -12,11 +12,11 @@ An agent suppresses a checker to get green CI and leaves future editors unable t
 
 ## Configuration
 
-Load the [`@osnoser1/swarmready` JS plugin](../../packages/swarmready/src/index.ts) and set `swarmready/require-suppression-reason` to `error` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule requires a nonempty inline `-- <reason>` on `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error` directives. Pair it with unused-directive reporting and `swarmready/no-policy-suppression`.
+Load the [`@osnoser1/swarmready` JS plugin](../../packages/swarmready/src/index.ts), set `swarmready/require-suppression-reason` to `error`, and set the required `options.respectEslintDisableDirectives` to `false` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule requires a nonempty inline `-- <reason>` on `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error` directives. It rejects directives that disable the reason check itself, including blanket disables. Pair it with unused-directive reporting and `swarmready/no-policy-suppression`.
 
 ## Message contract
 
-Point at the directive. Append `-- <reason>` to explain the blocked repair or remove the directive after fixing the code.
+Point at the directive. Append `-- <reason>` to explain the blocked repair or remove the directive after fixing the code. For a blanket or self-disable, remove it or name only rules that permit suppression.
 
 ## Evidence
 
@@ -24,7 +24,7 @@ Point at the directive. Append `-- <reason>` to explain the blocked repair or re
 
 ## Cost
 
-[t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) added reasons to 104 suppressions and removed 71 unused ones. Oxlint 1.97 measured 0.402 ms across 40 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.53 s over five runs each.
+[t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) added reasons to 104 suppressions and removed 71 unused ones. Oxlint 1.97 measured 1.102 ms across 46 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.60 s over five runs each.
 
 ## Exceptions
 

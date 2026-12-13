@@ -105,3 +105,35 @@ void test("accepts seeded nonempty explanations and rejects whitespace-only expl
     { seed: 4_129, numRuns: 10 },
   );
 });
+
+rule.invalid(
+  "blocks a justified directive that disables the reason rule",
+  "/* oxlint-disable swarmready/require-suppression-reason -- legacy file */\n// oxlint-disable-next-line no-debugger\nexport {};",
+  "Keep swarmready/require-suppression-reason enabled",
+);
+rule.invalid(
+  "blocks a justified native blanket at file scope",
+  "/* oxlint-disable -- legacy file */\n// oxlint-disable-next-line no-debugger\nexport {};",
+  "Keep swarmready/require-suppression-reason enabled",
+);
+const eslintDirectivesOn = ruleHarness("require-suppression-reason", undefined, true);
+eslintDirectivesOn.invalid(
+  "reports an ESLint blanket even when Oxlint honors it",
+  "/* eslint-disable */\nexport {};",
+  "Keep swarmready/require-suppression-reason enabled",
+);
+eslintDirectivesOn.invalid(
+  "reports an ESLint same-line blanket even when Oxlint honors it",
+  "export {}; // eslint-disable-line",
+  "Keep swarmready/require-suppression-reason enabled",
+);
+rule.invalid("checks a TS directive on a CRLF line", "// @ts-expect-error\r\nexport {};", fix);
+rule.invalid(
+  "checks a directive at EOF",
+  "export {};\n// eslint-disable-next-line no-debugger",
+  fix,
+);
+rule.valid(
+  "ignores JSDoc text that Oxlint does not treat as a directive",
+  "/** oxlint-disable */\nexport {};",
+);

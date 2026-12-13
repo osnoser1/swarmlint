@@ -18,7 +18,11 @@ type Harness = {
   expectInvalid: (source: string, message: string) => void;
 };
 
-export function ruleHarness(rule: string, options?: unknown): Harness {
+export function ruleHarness(
+  rule: string,
+  options?: unknown,
+  respectEslintDisableDirectives = false,
+): Harness {
   const id = `swarmready/${rule}`;
   function run(source: string): { status: number | null; output: string } {
     const folder = mkdtempSync(join(tmpdir(), "swarmready-oxlint-"));
@@ -30,7 +34,7 @@ export function ruleHarness(rule: string, options?: unknown): Harness {
         JSON.stringify({
           jsPlugins: [plugin],
           categories: { correctness: "off" },
-          options: { respectEslintDisableDirectives: false },
+          options: { respectEslintDisableDirectives },
           rules: { [id]: options === undefined ? "error" : ["error", options] },
         }),
       );

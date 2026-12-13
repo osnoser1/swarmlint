@@ -93,3 +93,71 @@ custom.invalid(
   "/* oxlint-disable swarmready/no-policy-suppression */",
   "keep the policy suppression check enabled",
 );
+
+void test("recognizes Oxlint plugin aliases and native suffix matching", () => {
+  for (const id of [
+    "@eslint/max-lines",
+    "eslint-plugin-eslint/max-lines",
+    "oxlint-plugin-eslint/max-lines",
+    "@eslint/eslint-plugin/max-lines",
+    "other/max-lines",
+    "@eslint/complexity",
+    "import-x/no-relative-parent-imports",
+    "eslint-plugin-import-x/no-relative-parent-imports",
+  ]) {
+    rule.expectInvalid(`/* oxlint-disable ${id} -- fixture */`, "Remove the disable");
+  }
+});
+
+void test("recognizes TypeScript plugin aliases in a configured policy", () => {
+  const typed = ruleHarness("no-policy-suppression", { rules: ["typescript/no-var-requires"] });
+  for (const plugin of [
+    "typescript-eslint",
+    "typescript_eslint",
+    "@typescript-eslint",
+    "@typescript-eslint/eslint-plugin",
+    "eslint-plugin-typescript-eslint",
+  ]) {
+    typed.expectInvalid(
+      `/* oxlint-disable ${plugin}/no-var-requires -- fixture */`,
+      "For typescript/no-var-requires,",
+    );
+  }
+});
+
+custom.invalid(
+  "a replacement list still protects the reason rule",
+  "/* oxlint-disable swarmready/require-suppression-reason -- legacy file */\n// oxlint-disable-next-line no-debugger\nexport {};",
+  "For swarmready/require-suppression-reason,",
+);
+const documentedRepair = ruleHarness("no-policy-suppression", {
+  rules: [{ rule: "@scope/strict/no-crossing", repair: "use the public entrypoint" }],
+});
+documentedRepair.invalid(
+  "finds a custom scoped plugin alias and uses its configured repair",
+  "/* oxlint-disable @scope/eslint-plugin-strict/no-crossing -- fixture */",
+  "For @scope/strict/no-crossing, use the public entrypoint.",
+);
+documentedRepair.valid(
+  "keeps unrelated custom namespaces distinct",
+  "/* oxlint-disable @other/strict/no-crossing -- fixture */",
+);
+rule.invalid(
+  "recognizes a native blanket with a single-dash justification",
+  "/* oxlint-disable - legacy file */\nexport {};",
+  "Replace the blanket disable",
+);
+rule.invalid(
+  "does not let a multiline line directive bypass policy",
+  "export {}; /* oxlint-disable-line\n eslint/max-lines */",
+  "For eslint/max-lines,",
+);
+rule.invalid(
+  "finds a CRLF directive and a named policy disable at EOF",
+  "export {};\r\n// oxlint-disable @eslint/max-lines -- fixture",
+  "For eslint/max-lines,",
+);
+rule.valid(
+  "ignores JSDoc text that Oxlint does not treat as a directive",
+  "/** oxlint-disable */\nexport {};",
+);

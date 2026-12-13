@@ -14,7 +14,7 @@ An agent bypasses a size, boundary, or test-timing rule locally and leaves a pro
 
 Load the [`@osnoser1/swarmready` JS plugin](../../packages/swarmready/src/index.ts), set `swarmready/no-policy-suppression` to `error`, and set `options.respectEslintDisableDirectives` to `false` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule rejects named policy disables and blanket directives.
 
-By default it protects [boundary, size, test-timing, and suppression rules](../../packages/swarmready/src/rules/no-policy-suppression.ts). To replace the default list, configure `["error", { "rules": ["eslint/max-lines", "import/no-relative-parent-imports"] }]`. The policy check always protects itself.
+By default it protects [boundary, size, and test-timing rules](../../packages/swarmready/src/policy/). To replace that list, configure `["error", { "rules": ["eslint/max-lines", { "rule": "import/no-relative-parent-imports", "repair": "use the public package entrypoint" }] }]`. An entry may be a rule ID or an object with an optional `repair`. Both suppression checks remain protected with any list.
 
 ## Message contract
 
@@ -26,7 +26,7 @@ A sibling repo protects boundary and file-size rules this way (PR #1115). The en
 
 ## Cost
 
-A scan of the reference engine at `92b121a` found 0 existing disables of protected rules. The sibling audit covered 200 PRs and found 37 cross-package relative imports, 279 re-exports, and 43 oversized tests. Oxlint 1.97 measured 0.796 ms across 40 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.53 s over five runs each.
+A scan of the reference engine at `92b121a` found 0 existing disables of protected rules. The sibling audit covered 200 PRs and found 37 cross-package relative imports, 279 re-exports, and 43 oversized tests. Oxlint 1.97 measured 1.350 ms across 46 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.60 s over five runs each.
 
 ## Exceptions
 

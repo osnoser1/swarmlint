@@ -1,6 +1,7 @@
 {
   "name": "@osnoser1/swarmready",
   "version": "0.0.0",
+  "private": true,
   "type": "module",
   "exports": "./src/index.ts",
   "devDependencies": {
@@ -8,5 +9,8 @@
   },
   "peerDependencies": {
     "@oxlint/plugins": "1.97.0"
+  },
+  "engines": {
+    "node": ">=26.15.0 <27"
   }
 }
