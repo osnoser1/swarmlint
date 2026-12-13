@@ -12,6 +12,16 @@ Agents running the same integration tests on a shared host collide on a fixed TC
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "files": [
+    "**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
+    "**/{__fixtures__,fixtures,test-fixtures,test-helpers}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"
+  ]
+}
+```
+
 Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-fixed-listen-ports` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to tests and fixture listeners. The rule resolves local compile-time constants, including strings and options objects with a `port` property. Port zero and nonnumeric socket paths are allowed.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.

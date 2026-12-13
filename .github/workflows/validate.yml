@@ -30,6 +30,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm test:pack
       - name: Prepare private terms
         env:
           SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}

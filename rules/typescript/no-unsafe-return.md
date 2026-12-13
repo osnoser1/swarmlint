@@ -12,6 +12,15 @@ An agent exports an any value from a function and leaves unchecked assumptions f
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/no-unsafe-return": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 Enable all five `typescript/no-unsafe-*` rules as a set.

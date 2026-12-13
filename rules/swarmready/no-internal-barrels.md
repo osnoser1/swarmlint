@@ -12,6 +12,13 @@ Agents add unrelated feature re-exports through a common index and create merge 
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "files": ["**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"]
+}
+```
+
 Load `@osnoser1/swarmready` in `jsPlugins` and set `"swarmready/no-internal-barrels": "error"` in an override matching internal indexes, such as `**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`. See [this repository's Oxlint config](../../.oxlintrc.json). The rule checks any file selected by the override and reports re-exports even for a single dependency. It covers star, namespace, named and type-only re-exports, including directly re-exported import bindings. Local implementations and declarations are allowed.
 
 Oxlint's native [`oxc/no-barrel-file`](../oxc/no-barrel-file.md) can also catch large import graphs with a configurable threshold, which defaults to 100. Keep the internal-index override when a single feature re-export would create a shared edit point.

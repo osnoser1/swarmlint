@@ -12,6 +12,15 @@ An agent rejects with a string and leaves a neighboring caller without a stack o
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/prefer-promise-reject-errors": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract

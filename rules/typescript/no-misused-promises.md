@@ -12,6 +12,15 @@ An agent supplies an async callback to a synchronous API, leaving the caller una
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/no-misused-promises": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract

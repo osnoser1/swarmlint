@@ -12,6 +12,12 @@ An agent writes a regular expression that splits Unicode code points or parses e
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"eslint/require-unicode-regexp": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

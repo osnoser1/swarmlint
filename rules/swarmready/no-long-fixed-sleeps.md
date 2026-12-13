@@ -12,6 +12,13 @@ An agent inserts a large fixed delay in a real-runtime test, raising its CI cost
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "files": ["**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"]
+}
+```
+
 Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-long-fixed-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Report statically resolved real timer delays of 1,000 ms or more, including in process and integration tests. The rule follows aliases created with `node:util`’s `promisify`. Override the threshold with `["error", {"maxFixedSleepMs": 1500}]`. Use a positive finite number of milliseconds.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.

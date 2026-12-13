@@ -12,7 +12,15 @@ One paragraph: what an agent does without this rule, and why it hurts parallel w
 
 ## Configuration
 
-The exact config (oxlint, plus ESLint or angular-eslint if needed) or the check's command.
+The exact consumer config or check command. For adopted, implemented Oxlint rules, include one JSON block with the fence label `json oxlint`. Set `rule` to the severity or Oxlint rule tuple. Add `files` when the rule needs override globs, and `options` for required Oxlint options. For an Oxlint option entry, use only `options`.
+
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
+The TypeScript presets select rules tagged `typescript`. The Node preset also includes those tagged `node`. Use `tests` to describe test-only rules and `files` to define their scope. Add `project-specific` to `applies-to` when enabling a rule requires the consumer's own paths or boundaries. Document its local setup in prose. Run `pnpm presets:generate` after changing preset configuration.
 
 ## Message contract
 

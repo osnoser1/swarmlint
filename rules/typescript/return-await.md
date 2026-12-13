@@ -12,6 +12,15 @@ An agent returns a promise through a local try block and accidentally moves reje
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": ["error", "in-try-catch"],
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/return-await": ["error", "in-try-catch"]` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract

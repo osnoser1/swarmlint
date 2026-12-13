@@ -12,6 +12,13 @@ An agent makes a noisy test suite pass by skipping a test without leaving a rele
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "files": ["**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"]
+}
+```
+
 Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-skipped-node-tests` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Check `node:test` skip modifiers, `skip` options, and contextual `t.skip()` calls. A quarantine comment applies to the single call immediately below it.
 
 ## Message contract

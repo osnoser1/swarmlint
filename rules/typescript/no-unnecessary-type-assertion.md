@@ -12,6 +12,15 @@ An agent adds a cast that contributes no validation and signals a guarantee that
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/no-unnecessary-type-assertion": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract

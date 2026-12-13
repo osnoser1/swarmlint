@@ -12,6 +12,12 @@ An agent adds an unnamed disable directive that masks unrelated diagnostics thro
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"unicorn/no-abusive-eslint-disable": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

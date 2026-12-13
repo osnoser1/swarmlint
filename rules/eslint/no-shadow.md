@@ -12,6 +12,12 @@ An agent creates a local binding whose name hides a dependency or value used by 
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"eslint/no-shadow": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

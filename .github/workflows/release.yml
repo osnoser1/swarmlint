@@ -1,0 +1,75 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify tag is on main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Verify tag matches package version
+        run: |
+          version=$(node -p "require('./packages/swarmready/package.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Check catalog, presets, and privacy
+        env:
+          SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
+        run: |
+          if [ -n "$SWARMREADY_PRIVATE_TERMS" ]; then
+            terms_file=$(mktemp)
+            trap 'rm -f "$terms_file"' EXIT
+            printf '%s' "$SWARMREADY_PRIVATE_TERMS" > "$terms_file"
+            export SWARMREADY_PRIVATE_TERMS_FILE="$terms_file"
+          fi
+          pnpm check
+      - name: Build and test npm tarball
+        id: pack
+        run: |
+          pnpm --filter @osnoser1/swarmready pack --pack-destination "$RUNNER_TEMP"
+          tarball="$RUNNER_TEMP/osnoser1-swarmready-${GITHUB_REF_NAME#v}.tgz"
+          SWARMREADY_PACK_TARBALL="$tarball" pnpm test:pack
+          printf 'tarball=%s\n' "$tarball" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarball
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: npm-release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}
+      - name: Publish with provenance
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Use the runner's cached Node 24 and its npm with OIDC support.
+          node_bin=$(printf '%s\n' "$RUNNER_TOOL_CACHE"/node/24.*/x64/bin | sort -V | tail -n 1)
+          test -x "$node_bin/npm"
+          export PATH="$node_bin:$PATH"
+          npm publish "./osnoser1-swarmready-${GITHUB_REF_NAME#v}.tgz" --provenance --access public --ignore-scripts --registry https://registry.npmjs.org

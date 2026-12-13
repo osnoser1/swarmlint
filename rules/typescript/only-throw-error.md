@@ -12,6 +12,15 @@ An agent throws a string or arbitrary payload, so callers lose stack information
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/only-throw-error": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract

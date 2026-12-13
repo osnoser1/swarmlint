@@ -12,6 +12,12 @@ An agent changes an exported function's inferred return type under a concurrent 
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"typescript/explicit-module-boundary-types": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

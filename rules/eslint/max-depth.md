@@ -12,6 +12,17 @@ An agent adds nested cases to an already complex function, making it difficult t
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "max": 4
+    }
+  ]
+}
+```
+
 Set `"eslint/max-depth": ["error", {"max": 4}]` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

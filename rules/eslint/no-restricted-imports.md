@@ -2,7 +2,7 @@
 id: eslint/no-restricted-imports
 kind: lint
 verdict: adopt
-applies-to: [javascript, typescript]
+applies-to: [javascript, typescript, project-specific]
 blocking: true
 ---
 
@@ -11,6 +11,8 @@ blocking: true
 An agent reaches around a runtime boundary to call a lower-level dependency from an unrelated part of the tree.
 
 ## Configuration
+
+Configure this rule locally. Its settings depend on the repository.
 
 Set `"eslint/no-restricted-imports": ["error", {"paths": [{"name": "node:child_process", "message": "Use the process adapter from tooling instead of importing node:child_process here."}]}]` under `rules` in `.oxlintrc.json`.
 

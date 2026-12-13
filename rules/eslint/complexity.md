@@ -12,6 +12,18 @@ Agents pile decisions into one function until no local test or review captures t
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "max": 20,
+      "variant": "modified"
+    }
+  ]
+}
+```
+
 Set `"eslint/complexity": ["error", {"max": 20, "variant": "modified"}]` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

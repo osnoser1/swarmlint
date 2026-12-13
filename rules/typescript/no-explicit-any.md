@@ -12,6 +12,12 @@ An agent erases an interface to make a local edit pass and transfers the uncheck
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"typescript/no-explicit-any": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

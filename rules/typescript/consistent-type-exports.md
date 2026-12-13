@@ -12,6 +12,12 @@ An agent re-exports a type as a value and inadvertently introduces a runtime dep
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"typescript/consistent-type-exports": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract

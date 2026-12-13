@@ -12,6 +12,12 @@ An agent uses inline type-only import specifiers that can leave a runtime import
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"typescript/no-import-type-side-effects": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

@@ -12,6 +12,12 @@ Parallel edits add independent imports from the same module and make future impo
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"import/no-duplicates": "error"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
 
 ## Message contract

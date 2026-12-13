@@ -12,6 +12,15 @@ An agent uses a truthiness fallback and accidentally replaces a valid zero, empt
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/prefer-nullish-coalescing": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract

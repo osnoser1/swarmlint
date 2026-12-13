@@ -2,7 +2,7 @@
 id: swarmready/no-raw-regex
 kind: lint
 verdict: adopt
-applies-to: [typescript]
+applies-to: [typescript, project-specific]
 blocking: true
 ---
 
@@ -11,6 +11,8 @@ blocking: true
 An agent ports a compatibility-sensitive pattern directly to JavaScript and changes the behavior expected by downstream consumers.
 
 ## Configuration
+
+Configure this rule locally. Its settings depend on the repository.
 
 Load `@osnoser1/swarmready` in `jsPlugins` and set `"swarmready/no-raw-regex": "error"` in an override for parity-sensitive modules. See [this repository's Oxlint config](../../.oxlintrc.json) for scoped activation. The rule checks regex literals and reads of the global `RegExp` constructor, including dot access, static bracket access, and destructuring from `globalThis`, Node's `global`, `window`, or `self`. Aliases are reported where they acquire the constructor. Set `["error", {"alternative": "compatPattern from './patterns.ts'"}]` to name the project's wrapper in the diagnostic. The default refers to the project's compatibility wrapper.
 

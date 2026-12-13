@@ -12,6 +12,18 @@ An agent keeps adding imports to a module that already coordinates unrelated col
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "max": 10,
+      "ignoreTypeImports": false
+    }
+  ]
+}
+```
+
 Set `"import/max-dependencies": ["error", {"max": 10, "ignoreTypeImports": false}]` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
 
 ## Message contract

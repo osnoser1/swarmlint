@@ -12,6 +12,15 @@ An agent adds a union member and leaves a switch in a different module without b
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error",
+  "options": {
+    "typeAware": true
+  }
+}
+```
+
 Set `"typescript/switch-exhaustiveness-check": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
 Retain the default `requireDefaultForNonUnion: false`. Measure the stricter option separately before changing it.

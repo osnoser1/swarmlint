@@ -12,6 +12,14 @@ An agent fixes a violation but leaves its disable directive behind. A future vio
 
 ## Configuration
 
+```json oxlint
+{
+  "options": {
+    "reportUnusedDisableDirectives": "error"
+  }
+}
+```
+
 Set `"reportUnusedDisableDirectives": "error"` under `options` in `.oxlintrc.json`.
 
 ## Message contract

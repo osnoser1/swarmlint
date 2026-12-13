@@ -1,6 +1,6 @@
 export function diagnostic(
   location: { pathname: string; line: number },
-  check: "schema" | "privacy",
+  check: "schema" | "privacy" | "presets",
   problem: string,
   fix: string,
 ): string {

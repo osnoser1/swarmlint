@@ -12,6 +12,12 @@ An agent uses a global regex to replace a literal string and makes the treatment
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"unicorn/prefer-string-replace-all": "error"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

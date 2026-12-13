@@ -12,6 +12,12 @@ An agent exits from shared code before the caller can report an error or flush p
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": "error"
+}
+```
+
 Set `"unicorn/no-process-exit": "error"` under `rules` in `.oxlintrc.json`.
 
 Use an override with `"unicorn/no-process-exit": "off"` only for explicit CLI entrypoints that must terminate immediately.

@@ -2,8 +2,9 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { gitFiles, repositoryRoot } from "./git.ts";
+import { syncPresets } from "./presets.ts";
 import { checkPrivacyFiles, termsFromEnvironment } from "./privacy.ts";
-import { checkSchema } from "./schema.ts";
+import { readCatalog } from "./schema.ts";
 
 async function main(): Promise<void> {
   const [option, bodyPath, ...extra] = process.argv.slice(2);
@@ -15,7 +16,8 @@ async function main(): Promise<void> {
   }
 
   const root = repositoryRoot();
-  const errors = await checkSchema(root);
+  const { errors, presets } = await readCatalog(root);
+  if (errors.length === 0) errors.push(...(await syncPresets(root, presets, false)));
   const { terms, skipped } = await termsFromEnvironment();
   const files = await Promise.all(
     gitFiles(root).map(async (pathname) => ({

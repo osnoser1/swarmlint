@@ -12,6 +12,20 @@ An agent hides a compiler error with a directive whose justification cannot be e
 
 ## Configuration
 
+```json oxlint
+{
+  "rule": [
+    "error",
+    {
+      "ts-ignore": true,
+      "ts-nocheck": true,
+      "ts-expect-error": "allow-with-description",
+      "minimumDescriptionLength": 10
+    }
+  ]
+}
+```
+
 Set `"typescript/ban-ts-comment": ["error", {"ts-ignore": true, "ts-nocheck": true, "ts-expect-error": "allow-with-description", "minimumDescriptionLength": 10}]` under `rules` in `.oxlintrc.json`.
 
 ## Message contract

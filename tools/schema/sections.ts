@@ -14,7 +14,7 @@ interface Heading {
   index: number;
 }
 
-function findHeadings(body: string[]): Heading[] {
+export function findHeadings(body: string[]): Heading[] {
   const found: Heading[] = [];
   let fence: string | undefined;
   for (const [index, line] of body.entries()) {
