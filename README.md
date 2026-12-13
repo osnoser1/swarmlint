@@ -14,6 +14,14 @@ swarmready collects guardrails for lint rules, repo checks, test determinism, CI
 
 If it runs in the consumer's CI, hooks, or tooling, it belongs here; runtime agent coordination stays in the [agent-orchestration skill](https://github.com/osnoser1/agent-orchestration).
 
+## What belongs here
+
+A guardrail belongs in swarmready when it helps agent swarms work in parallel in any repository: suppression governance, size limits, per-file fragments instead of central lists, test timing and isolation, import and workspace boundaries, messages that name the next action, and CI or landing-queue templates.
+
+A rule that only encodes one repository's domain or stack (its data layer, design system, or framework conventions) stays local to that repository.
+
+When a consumer needs a guardrail that belongs here, it opens an issue in this repository first. It may ship a local version in the meantime if the local rule cites that issue, and it replaces the local rule when swarmready releases one.
+
 ## Status
 
 Early. The lint catalog comes first. Repo checks, test determinism, CI and landing templates, and agent-facing repo files follow.
