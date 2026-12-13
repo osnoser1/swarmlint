@@ -1,0 +1,3 @@
+engineStrict: true
+allowBuilds:
+  node@runtime:26.15.0: true

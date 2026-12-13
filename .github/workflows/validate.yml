@@ -20,9 +20,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
       - name: Prepare private terms
         env:
           SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
@@ -35,7 +42,7 @@ jobs:
             echo "Private-term scan skipped: secret is empty."
           fi
       - name: Check schema and tracked-file privacy
-        run: node tools/check.mjs
+        run: pnpm check
       - name: Check pull request title and body privacy
         if: github.event_name == 'pull_request'
         env:
@@ -45,6 +52,4 @@ jobs:
           body_file=$(mktemp)
           trap 'rm -f "$body_file"' EXIT
           printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" > "$body_file"
-          node tools/check.mjs --pr-body "$body_file"
-      - name: Self-test
-        run: node --test tools/check.test.mjs
+          node tools/check.ts --pr-body "$body_file"
