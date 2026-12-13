@@ -105,6 +105,11 @@ test('detects each generic privacy pattern and allows noreply addresses', async 
     ['local hostname', ['db','.','example','.','local'].join(''), /private hostname/],
     ['internal hostname', ['db','.','example','.','internal'].join(''), /private hostname/],
     ['lan hostname', ['db','.','example','.','lan'].join(''), /private hostname/],
+    ['hostname in URL path', ['https://','db','.','internal','/x'].join(''), /private hostname/],
+    ['hostname with port', ['http://','printer','.','lan',':80'].join(''), /private hostname/],
+    ['hostname at end of sentence', ['Connect to ','printer','.','lan','.'].join(''), /private hostname/],
+    ['look-alike noreply domain', ['alice','@','example','.','noreply','.','com'].join(''), /email address/],
+    ['nested look-alike noreply domain', ['a','@','evil','.','noreply','.','example','.','com'].join(''), /email address/],
   ];
   for (const [name, value, diagnostic] of cases) {
     const errors = await checkPrivacyFiles([{ pathname: 'fixture.txt', contents: Buffer.from(value) }]);
@@ -113,7 +118,6 @@ test('detects each generic privacy pattern and allows noreply addresses', async 
   for (const address of [
     ['noreply','@','example','.','com'].join(''),
     ['12345+user','@','users','.','noreply','.','github','.','com'].join(''),
-    ['user','@','mail','.','noreply','.','example'].join(''),
   ]) {
     assert.deepEqual(await checkPrivacyFiles([{ pathname: 'fixture.txt', contents: Buffer.from(address) }]), []);
   }

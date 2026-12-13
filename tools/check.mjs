@@ -17,7 +17,7 @@ const patterns = [
   ['absolute home path', new RegExp(String.raw`\/home\/[^/\s]+(?:\/|(?=\s|$))|\/Users\/[^/\s]+(?:\/|(?=\s|$))|[A-Za-z]:\\Users\\[^\\\s]+(?:\\|(?=\s|$))`, 'g')],
   ['email address', /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi],
   ['private IPv4 address', /\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.(?:\d{1,3}\.)\d{1,3}|192\.168\.(?:\d{1,3}\.)\d{1,3})\b/g],
-  ['private hostname', /(?<![A-Z0-9_./-])(?:[A-Z0-9-]+\.)+(?:local|internal|lan)(?![A-Z0-9_.-])/gi],
+  ['private hostname', /(?<![A-Z0-9_.-]|(?<!\/)\/)(?:[A-Z0-9-]+\.)+(?:local|internal|lan)(?![A-Z0-9_-]|\.[A-Z0-9])/gi],
 ];
 
 function diag(pathname, line, check, what, fix) {
@@ -179,7 +179,7 @@ export async function checkPrivacyFiles(files, privateTerms = []) {
       for (const [label, pattern] of patterns) {
         pattern.lastIndex = 0;
         for (const found of line.matchAll(pattern)) {
-          if (label === 'email address' && (/^noreply@/i.test(found[0]) || /^[^@\s]+@[^@\s]+\.noreply\.[^@\s]+$/i.test(found[0]))) continue;
+          if (label === 'email address' && (/^noreply@/i.test(found[0]) || /^[^@\s]+@users\.noreply\.github\.com$/i.test(found[0]))) continue;
           errors.push(diag(pathname, index + 1, 'privacy', label, 'Replace it with an anonymized reference or a public-safe value.'));
         }
       }
