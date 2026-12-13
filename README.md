@@ -23,6 +23,10 @@ Early. The rule catalog comes first. Shareable oxlint presets and plugins follow
   - `avoid`: actively harmful in multi-agent work.
 
   See [`rules/_template.md`](rules/_template.md) for the format.
+
+## Checks
+
+Run `npm run check` or `node tools/check.mjs` to validate rule files and scan tracked files for private data. Set `SWARMLINT_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan; CI reads its `SWARMLINT_PRIVATE_TERMS` secret.
 - `packages/` (planned): an oxlint preset (`extends`) and a plugin with custom rules.
 - `docs/adopt.md` (planned): how a new or existing project adopts swarmlint and records its deviations.
 
