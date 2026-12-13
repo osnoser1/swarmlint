@@ -39,7 +39,7 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
   Every non-test `.ts` file in `src/rules/` must default-export a rule.
   Put tests beside their rules and helpers outside `src/rules/`.
   To protect a rule by default, add its repair text in `src/policy/<plugin>/<rule-name>.txt`.
-- `docs/adopt.md` (planned): how a new or existing project adopts swarmready and records its deviations.
+- [Adoption guide](docs/adopt.md): install a preset, measure violations, and migrate an existing project.
 - [Research](research/README.md) covers recurring evidence collection, candidate measurement, and catalog gaps.
 
 ## Oxlint presets
