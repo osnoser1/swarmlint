@@ -14,6 +14,8 @@ An agent starts asynchronous work and returns before its result or rejection can
 
 Set `"typescript/no-floating-promises": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
 
+Oxlint 1.97.0 flags unawaited Promise-returning `node:test` calls such as `test(...)` and `describe(...)`. Use `await test(...)` and `await describe(...)` in TypeScript tests where test registration returns a promise.
+
 ## Message contract
 
 Name the promise-producing expression. Await or return it, or attach a rejection handler before intentionally detaching the work.
@@ -28,4 +30,4 @@ Oxlint 1.97.0 reported 0 additional diagnostics with the rule already enabled by
 
 ## Exceptions
 
-Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
+Await `node:test` registration promises. Use the normal exception policy for confirmed false positives. The `allowForKnownSafeCalls` option was not tested on the reference snapshot.

@@ -1,0 +1,31 @@
+---
+id: unicorn/prefer-string-replace-all
+kind: lint
+verdict: adopt
+applies-to: [javascript, typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent uses a global regex to replace a literal string and makes the treatment of metacharacters and repeated matches harder to see.
+
+## Configuration
+
+Set `"unicorn/prefer-string-replace-all": "error"` under `rules` in `.oxlintrc.json`.
+
+## Message contract
+
+Name the replacement call. Use `replaceAll(literal, replacement)` when all literal matches are intended, or use a global regex with `replaceAll` when a pattern is required.
+
+## Evidence
+
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/unicorn/prefer-string-replace-all). [The engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json) explicitly enforces it. Two sibling repos enforce the same check. Review the replacement contract when moving between literal and regex searches.
+
+## Cost
+
+Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). The updated `--debug timings` profile recorded 0.145 ms for this rule. The base profile recorded 0.849 ms.
+
+## Exceptions
+
+Preserve single-match replacements when required by the API. Keep regex search semantics for genuine patterns.

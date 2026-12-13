@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-fixed-listen-ports
+id: swarmready/no-fixed-listen-ports
 kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
@@ -13,7 +13,7 @@ Agents running the same integration tests on a shared host collide on a fixed TC
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-fixed-listen-ports` to `error`. Apply in test and fixture listeners. Resolve compile-time constants and string forms of fixed TCP ports.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-fixed-listen-ports` to `error`. Apply in test and fixture listeners. Resolve compile-time constants and string forms of fixed TCP ports.
 
 ## Message contract
 
@@ -25,7 +25,7 @@ A sibling repo enforces ephemeral listeners in PR #815. [Engine test-timing rule
 
 ## Cost
 
-The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. A sibling repo found fixed timers in 44 test files and attributed 14% of red CI minutes to flaky tests (PR #815, commit `9be57cce1`). Lint runtime delta: not measured.
+The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. Lint runtime delta: not measured.
 
 ## Exceptions
 

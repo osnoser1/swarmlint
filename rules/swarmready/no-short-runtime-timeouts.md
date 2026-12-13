@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-short-runtime-timeouts
+id: swarmready/no-short-runtime-timeouts
 kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
@@ -13,7 +13,7 @@ An agent uses a tiny test deadline to make a test finish quickly. An otherwise c
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-short-runtime-timeouts` to `error`. Check positive explicit test timeout options, including options in subtests and values held in constants. The reference engine uses a 5,000 ms minimum and a configurable threshold. Validate threshold configuration and report invalid values at startup.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-short-runtime-timeouts` to `error`. Check positive explicit test timeout options, including options in subtests and values held in constants. The reference engine uses a 5,000 ms minimum and a configurable threshold. Validate threshold configuration and report invalid values at startup.
 
 ## Message contract
 

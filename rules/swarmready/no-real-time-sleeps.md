@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-real-time-sleeps
+id: swarmready/no-real-time-sleeps
 kind: lint
 verdict: adopt
 applies-to: [typescript, tests]
@@ -13,7 +13,7 @@ An agent adds a fixed wait to a unit test, consuming CI wall time and still raci
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-real-time-sleeps` to `error`. Apply to unit tests. Detect timer sleeps and promise timers, including aliases such as `scheduler.wait`. Treat clocks provided by the test framework as controlled only when the test actually advances them.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-real-time-sleeps` to `error`. Apply to unit tests. Detect timer sleeps and promise timers, including aliases such as `scheduler.wait`. Treat clocks provided by the test framework as controlled only when the test actually advances them.
 
 ## Message contract
 

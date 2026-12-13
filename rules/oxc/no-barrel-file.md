@@ -1,0 +1,33 @@
+---
+id: oxc/no-barrel-file
+kind: lint
+verdict: adopt
+applies-to: [javascript, typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent adds a wildcard export to a shared barrel and expands the dependency subtree every importer has to process.
+
+## Configuration
+
+Set `"oxc/no-barrel-file": ["error", {"threshold": 10}]` under `rules` in `.oxlintrc.json`.
+
+Enable the `oxc` plugin. Oxlint defaults to 100 reachable modules. The lower threshold of 10 is a probe setting. Measure the target module graph before choosing a threshold.
+
+## Message contract
+
+Name the barrel and the affected import. Replace wildcard re-exports with explicit public exports or import from the relevant leaf.
+
+## Evidence
+
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/oxc/no-barrel-file). A sibling repo enables the native rule at its default threshold. Another sibling's separate internal-barrel audit counted 279 re-exports in 92 application indexes (PR #1115). The audit measured a different, stricter policy.
+
+## Cost
+
+Oxlint 1.97.0 reported 0 diagnostics at threshold 10 in a repeat probe at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). Lint runtime delta: not measured.
+
+## Exceptions
+
+A public package entrypoint can keep intentional re-exports after checking its graph. The rule detects oversized wildcard export graphs. Use a separate policy if small internal barrels also need to be prohibited.

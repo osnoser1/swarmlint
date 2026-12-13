@@ -1,6 +1,6 @@
 ---
 id: tsconfig/no-implicit-returns
-kind: lint
+kind: check
 verdict: adopt
 applies-to: [typescript]
 blocking: true

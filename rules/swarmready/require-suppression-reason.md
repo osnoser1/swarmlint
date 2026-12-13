@@ -1,5 +1,5 @@
 ---
-id: swarmlint/require-suppression-reason
+id: swarmready/require-suppression-reason
 kind: lint
 verdict: adopt
 applies-to: [javascript, typescript]
@@ -13,7 +13,7 @@ An agent suppresses a checker to get green CI and leaves future editors unable t
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/require-suppression-reason` to `error`. Inspect comments and parsed disable directives for `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error`. Require a nonempty inline `-- <reason>` and pair this rule with unused-directive reporting.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/require-suppression-reason` to `error`. Inspect comments and parsed disable directives for `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error`. Require a nonempty inline `-- <reason>` and pair this rule with unused-directive reporting.
 
 ## Message contract
 
@@ -29,4 +29,4 @@ Point at the directive. Append `-- <reason>` to explain the blocked repair or re
 
 ## Exceptions
 
-Reasons explain permitted exceptions. Policy-rule suppressions remain blocked by `swarmlint/no-policy-suppression`.
+Reasons explain permitted exceptions. Policy-rule suppressions remain blocked by `swarmready/no-policy-suppression`.

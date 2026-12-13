@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-internal-barrels
+id: swarmready/no-internal-barrels
 kind: lint
 verdict: adopt
 applies-to: [javascript, typescript]
@@ -13,7 +13,7 @@ Agents add unrelated feature re-exports through a common index and create merge 
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-internal-barrels` to `error`. Check internal application modules for barrel re-exports. Leave documented package entrypoints alone. For a size-based native approximation, evaluate `oxc/no-barrel-file` with a lower `threshold` than its default 100.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-internal-barrels` to `error`. Check internal application modules for barrel re-exports. Leave documented package entrypoints alone. For a size-based native approximation, evaluate `oxc/no-barrel-file` with a lower `threshold` than its default 100.
 
 ## Message contract
 

@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-raw-regex
+id: swarmready/no-raw-regex
 kind: lint
 verdict: adopt
 applies-to: [typescript]
@@ -13,7 +13,7 @@ An agent ports a compatibility-sensitive pattern directly to JavaScript and chan
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-raw-regex` to `error`. Enable only in modules that must preserve the matching semantics of another runtime. Catch raw literals and constructors, including aliases and string patterns on string methods where the API interprets the argument as a pattern.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-raw-regex` to `error`. Enable only in modules that must preserve the matching semantics of another runtime. Catch raw literals and constructors, including aliases and string patterns on string methods where the API interprets the argument as a pattern.
 
 ## Message contract
 

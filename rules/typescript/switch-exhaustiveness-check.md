@@ -24,6 +24,8 @@ Name the uncovered members. Add a case for each and keep the discriminated union
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/switch-exhaustiveness-check).
 
+Two sibling repos enable this rule. [The engine policy discussion](https://github.com/osnoser1/agent-orchestration/issues/729) adopted modified complexity specifically so exhaustive switches stay practical.
+
 ## Cost
 
 Oxlint 1.97.0 reported 0 diagnostics with default options at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.007 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.

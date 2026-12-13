@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-unit-child-processes
+id: swarmready/no-unit-child-processes
 kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
@@ -13,7 +13,7 @@ An agent starts an external process in a unit test, making the test depend on ex
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-unit-child-processes` to `error`. Apply to unit tests and test helpers that execute external processes. Keep explicit process contract tests in the process-test lane.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-unit-child-processes` to `error`. Apply to unit tests and test helpers that execute external processes. Keep explicit process contract tests in the process-test lane.
 
 ## Message contract
 

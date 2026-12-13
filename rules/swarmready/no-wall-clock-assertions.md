@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-wall-clock-assertions
+id: swarmready/no-wall-clock-assertions
 kind: lint
 verdict: adopt
 applies-to: [typescript, tests]
@@ -13,7 +13,7 @@ An agent checks elapsed wall time in a test and creates a failure when parallel 
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-wall-clock-assertions` to `error`. Apply to automated tests. Resolve comparisons derived from timestamps through local bindings and cover the framework's assertion APIs.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-wall-clock-assertions` to `error`. Apply to automated tests. Resolve comparisons derived from timestamps through local bindings and cover the framework's assertion APIs.
 
 ## Message contract
 
@@ -25,7 +25,7 @@ Name the elapsed-time assertion. Inject a clock, advance mock timers, and assert
 
 ## Cost
 
-Engine review recorded a false negative for a timestamp difference stored in a local before comparison. The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. A sibling repo found fixed timers in 44 test files and attributed 14% of red CI minutes to flaky tests (PR #815, commit `9be57cce1`). Lint runtime delta: not measured.
+Engine review recorded a false negative for a timestamp difference stored in a local before comparison. The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. Lint runtime delta: not measured.
 
 ## Exceptions
 

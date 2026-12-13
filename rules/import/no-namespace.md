@@ -1,9 +1,9 @@
 ---
 id: import/no-namespace
 kind: lint
-verdict: adopt
+verdict: discourage
 applies-to: [javascript, typescript]
-blocking: true
+blocking: false
 ---
 
 ## Agent failure it prevents
@@ -12,11 +12,11 @@ An agent imports an entire module namespace, making it hard to see which symbols
 
 ## Configuration
 
-Set `"import/no-namespace": "error"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
+Keep `"import/no-namespace": "off"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
 
 ## Message contract
 
-Name the namespace import. Import the required symbols by name.
+For a clarity fix, name the namespace import and use named imports for the required symbols. Keep the namespace form where the project deliberately uses that convention for Node built-ins.
 
 ## Evidence
 
@@ -28,4 +28,4 @@ Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the r
 
 ## Exceptions
 
-If the repository follows t3code's Node convention, allow proven built-in specifiers via the rule's `ignore` patterns. Recheck that scope with representative imports.
+If a local policy uses the rule, preserve a deliberate Node namespace convention with the rule's `ignore` patterns for the relevant built-in specifiers.

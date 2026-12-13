@@ -14,6 +14,8 @@ A single long function mixes responsibilities and forces each agent editing it t
 
 Set `"eslint/max-lines-per-function": ["error", {"max": 80, "skipBlankLines": true, "skipComments": true}]` under `rules` in `.oxlintrc.json`.
 
+80 lines is a measured candidate. [The engine policy decision](https://github.com/osnoser1/agent-orchestration/issues/729) has not selected a threshold for this rule. Choose the threshold before enabling it as a gate.
+
 ## Message contract
 
 Name the function, counted lines and limit. Extract a unit with a distinct responsibility until it fits within 80 counted lines.

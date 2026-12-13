@@ -1,6 +1,6 @@
 ---
 id: tsconfig/no-property-access-from-index-signature
-kind: lint
+kind: check
 verdict: discourage
 applies-to: [typescript]
 blocking: false

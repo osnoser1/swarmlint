@@ -1,0 +1,31 @@
+---
+id: import/no-commonjs
+kind: lint
+verdict: adopt
+applies-to: [javascript, typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent introduces a CommonJS import or export into an ESM package and changes how dependencies are resolved or initialized.
+
+## Configuration
+
+Set `"import/no-commonjs": "error"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
+
+## Message contract
+
+Name the CommonJS construct. Use ESM `import` or `export`. Use a dynamic `import()` at a genuine lazy load boundary.
+
+## Evidence
+
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/import/no-commonjs). [The engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json) explicitly enforces it. A sibling repo also enforces it with conditional require disabled.
+
+## Cost
+
+Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). The updated `--debug timings` profile recorded 0.087 ms for this rule. The base profile recorded 0.096 ms.
+
+## Exceptions
+
+Keep unavoidable CommonJS integration in an adapter with an explicitly scoped override and an interoperability test.

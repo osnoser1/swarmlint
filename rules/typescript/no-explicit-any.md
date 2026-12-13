@@ -24,7 +24,9 @@ Name the annotation. Use the actual contract type, or accept `unknown` at an unt
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). Lint runtime delta: not measured.
+Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
+
+Enabling only this rule gave a 133 ms median versus 134 ms for the base config over 11 interleaved runs. The engine emitted no per-rule timing row for it. On a separate fixture with one explicit annotation, `--debug timings` reported 0.006 ms for the rule. Measurements used Oxlint 1.97.0 with `--type-aware --debug timings` on `92b121a`. Run-to-run variation exceeds these differences.
 
 ## Exceptions
 

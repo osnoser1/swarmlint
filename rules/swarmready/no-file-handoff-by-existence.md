@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-file-handoff-by-existence
+id: swarmready/no-file-handoff-by-existence
 kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
@@ -13,7 +13,7 @@ An agent uses a file's presence as a readiness signal and a concurrent reader ob
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-file-handoff-by-existence` to `error`. Apply to tests that coordinate subprocesses or asynchronous work. Detect polling on existence as a handoff. Cover false positive cases such as a single existence assertion or an ordinary file-iteration loop.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-file-handoff-by-existence` to `error`. Apply to tests that coordinate subprocesses or asynchronous work. Detect polling on existence as a handoff. Cover false positive cases such as a single existence assertion or an ordinary file-iteration loop.
 
 ## Message contract
 
@@ -25,7 +25,7 @@ Name the existence poll. Await a readiness message from the writer on IPC or pub
 
 ## Cost
 
-The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. A sibling repo found fixed timers in 44 test files and attributed 14% of red CI minutes to flaky tests (PR #815, commit `9be57cce1`). Lint runtime delta: not measured.
+The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. Lint runtime delta: not measured.
 
 ## Exceptions
 

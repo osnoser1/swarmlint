@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-long-fixed-sleeps
+id: swarmready/no-long-fixed-sleeps
 kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
@@ -13,7 +13,7 @@ An agent inserts a large fixed delay in a real-runtime test, raising its CI cost
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-long-fixed-sleeps` to `error`. Detect fixed timer delays in runtime tests. The reference engine flags delays at or above 1,000 ms. Keep this rule useful in opt-in process tests where unit-test timer bans do not apply.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-long-fixed-sleeps` to `error`. Detect fixed timer delays in runtime tests. The reference engine flags delays at or above 1,000 ms. Keep this rule useful in opt-in process tests where unit-test timer bans do not apply.
 
 ## Message contract
 

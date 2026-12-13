@@ -1,6 +1,6 @@
 ---
 id: tsconfig/allow-unreachable-code
-kind: lint
+kind: check
 verdict: adopt
 applies-to: [typescript]
 blocking: true

@@ -24,7 +24,9 @@ Name the directive location and the unused rule. Remove the unused rule name, or
 
 ## Cost
 
-t3code removed 71 unused suppressions during its format migration. The engine report found no existing directives in the snapshot and did not run this option independently. Lint runtime delta: not measured.
+t3code removed 71 unused suppressions during its format migration. The engine report found no existing directives in the snapshot and did not run this option independently.
+
+Enabling only this option gave a 138 ms median versus 134 ms for the base config over 11 interleaved runs. Oxlint reports elapsed time for the run and gives this option no separate timing row. Measurements used Oxlint 1.97.0 with `--type-aware --debug timings` on `92b121a`. Run-to-run variation exceeds these differences.
 
 ## Exceptions
 

@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-policy-suppression
+id: swarmready/no-policy-suppression
 kind: lint
 verdict: adopt
 applies-to: [javascript, typescript]
@@ -13,7 +13,7 @@ An agent bypasses a size, boundary, or test-timing rule locally and leaves a pro
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin, set `swarmlint/no-policy-suppression` to `error`, and use `respectEslintDisableDirectives: false` for the policy check. Reject named policy disables and any blanket directive covering policy rules.
+Load the planned `@osnoser1/swarmready` JS plugin, set `swarmready/no-policy-suppression` to `error`, and use `respectEslintDisableDirectives: false` for the policy check. Reject named policy disables and any blanket directive covering policy rules.
 
 ## Message contract
 

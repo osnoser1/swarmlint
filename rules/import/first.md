@@ -1,9 +1,9 @@
 ---
 id: import/first
 kind: lint
-verdict: adopt
+verdict: discourage
 applies-to: [javascript, typescript]
-blocking: true
+blocking: false
 ---
 
 ## Agent failure it prevents
@@ -12,7 +12,7 @@ An agent appends a static import below executable code where readers can mistake
 
 ## Configuration
 
-Set `"import/first": "error"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
+Keep `"import/first": "off"` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
 
 ## Message contract
 
@@ -21,6 +21,8 @@ Name the misplaced declaration. Move it into the leading import block, preservin
 ## Evidence
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/import/first).
+
+The engine inventory measured no violations. Import placement is a style convention. Preserve deliberate side-effect ordering when moving declarations.
 
 ## Cost
 

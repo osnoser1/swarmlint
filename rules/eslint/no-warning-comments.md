@@ -22,6 +22,8 @@ Name the marker. Finish the work or record it in a tracked issue and reference i
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-warning-comments).
 
+[t3code's comment rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-low-value-comments.ts) requires task markers to point to a tracked issue. Oxlint's text matcher applies a simpler policy. Use it where the repository keeps issue references in ordinary prose.
+
 ## Cost
 
 Oxlint 1.97.0 reported 0 diagnostics with default options at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.296 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.

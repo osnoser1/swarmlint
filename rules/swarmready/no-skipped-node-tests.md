@@ -1,5 +1,5 @@
 ---
-id: swarmlint/no-skipped-node-tests
+id: swarmready/no-skipped-node-tests
 kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
@@ -13,7 +13,7 @@ An agent makes a noisy test suite pass by skipping a test without leaving a rele
 
 ## Configuration
 
-Load the planned `swarmlint` JS plugin and set `swarmlint/no-skipped-node-tests` to `error`. Check `node:test` skip forms including contextual subtests. Reject unconditional skips without a tracked, reasoned quarantine. Keep platform capability checks explicit.
+Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-skipped-node-tests` to `error`. Check `node:test` skip forms including contextual subtests. Reject unconditional skips without a tracked, reasoned quarantine. Keep platform capability checks explicit.
 
 ## Message contract
 

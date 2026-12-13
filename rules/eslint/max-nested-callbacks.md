@@ -1,9 +1,9 @@
 ---
 id: eslint/max-nested-callbacks
 kind: lint
-verdict: adopt
+verdict: discourage
 applies-to: [javascript, typescript]
-blocking: true
+blocking: false
 ---
 
 ## Agent failure it prevents
@@ -12,7 +12,7 @@ An agent nests callbacks until error handling and ownership of async work become
 
 ## Configuration
 
-Set `"eslint/max-nested-callbacks": "error"` under `rules` in `.oxlintrc.json`.
+Keep `"eslint/max-nested-callbacks": "off"` under `rules` in `.oxlintrc.json`.
 
 ## Message contract
 
@@ -21,6 +21,8 @@ Name the location, nesting depth and limit. Extract a named helper for a separab
 ## Evidence
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-nested-callbacks).
+
+The engine inventory measured zero findings at the default threshold. The available incidents do not connect the threshold to a failure.
 
 ## Cost
 

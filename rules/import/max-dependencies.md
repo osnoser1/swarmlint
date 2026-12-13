@@ -22,6 +22,8 @@ Name the file, count and limit. Extract a distinct responsibility into a focused
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/import/max-dependencies).
 
+A sibling repo's renderer restricts modules to 14 runtime imports while excluding type-only imports. Its shared configuration uses the same threshold as an advisory setting.
+
 ## Cost
 
 Oxlint 1.97.0 reported 0 diagnostics at the default limit of 10 imports at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.016 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.

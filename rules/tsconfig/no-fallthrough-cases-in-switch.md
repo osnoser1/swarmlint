@@ -1,6 +1,6 @@
 ---
 id: tsconfig/no-fallthrough-cases-in-switch
-kind: lint
+kind: check
 verdict: adopt
 applies-to: [typescript]
 blocking: true
