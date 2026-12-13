@@ -2,15 +2,29 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { type Reference, readMarkdown } from "../docs/markdown.ts";
-import { gitFiles, repositoryRoot, runCommand } from "../git.ts";
+import { gitFiles, repositoryRoot } from "../git.ts";
 
 const markdown = /\.md$/iu;
-const builtin =
-  /^(?:add|audit|ci|config|dedupe|dlx|exec|fetch|help|import|init|install|link|list|outdated|pack|patch|publish|rebuild|remove|setup|store|unlink|update|why)$/u;
+// Commands and aliases from pnpm 12 help.
+const builtins = new Set(
+  (
+    "access add adduser approve approve-builds audit bin bugs cache cat-file cat-index catalog " +
+    "change ci clean clean-install completion c config create dedupe deploy deprecate dist-tag dist-tags dislink " +
+    "dlx docs doctor edit env exec fetch find find-hash fund get " +
+    "help home ic ignored-builds issues import info init install i install-clean install-test it lane licenses licences " +
+    "link ln list ll la ls login logout m multi outdated owner owners pack pack-app " +
+    "patch patch-commit patch-remove peers permissions ping pipeline pkg pm prefix profile " +
+    "prune publish purge rb rebuild recursive remove repo restart rm root " +
+    "run run-script runtime rt s sbom se search self-update set set-script setup shim " +
+    "show ss stage star stars start stop store t tasks team test " +
+    "token tst un undeprecate uni uninstall unlink unpublish unstar up update " +
+    "upgrade v version view whoami why with"
+  ).split(" "),
+);
 const scriptCommand =
   /^(?:\$\s+)?pnpm\s+(?:(?:--silent|-s)\s+)*(?:(?:--filter|-F)(?:=|\s+)(\S+)\s+)?(?:(?:--silent|-s)\s+)*(?:(run)\s+)?([\w][\w:.-]*)(?=\s|$)/u;
 
-function linkFix(
+export function linkFix(
   file: string,
   value: string,
   files: Set<string>,
@@ -54,7 +68,7 @@ interface Manifest {
   scripts?: Record<string, string>;
 }
 
-function scriptFix(
+export function scriptFix(
   command: string,
   manifests: Map<string, Manifest>,
   files: Set<string>,
@@ -63,7 +77,7 @@ function scriptFix(
   if (tool !== undefined && !files.has(tool))
     return "Use an existing tool path relative to the repository root.";
   const [, filter, explicit, script] = scriptCommand.exec(command) ?? [];
-  if (script === undefined || (explicit === undefined && builtin.test(script))) return;
+  if (script === undefined || (explicit === undefined && builtins.has(script))) return;
   const entry =
     filter === undefined
       ? (["package.json", manifests.get("package.json")] as const)
@@ -81,38 +95,6 @@ function scriptFix(
   return undefined;
 }
 
-function report(file: string, { value, line }: Reference, fix: string | undefined): void {
-  if (fix === undefined) return;
-  console.error(
-    `${file}:${line}: swarmready-lint(docs-links): ${JSON.stringify(value.trim())}. ${fix}`,
-  );
-  process.exitCode = 1;
-}
-
-function changedMarkdown(root: string, base: string | undefined, files: string[]): string[] {
-  if (base === undefined || base === "") return files;
-  const diff = runCommand(
-    "git",
-    ["diff", "--name-only", "-z", "--end-of-options", base, "--"],
-    root,
-  );
-  if (diff.status !== 0)
-    throw new Error(
-      "Set SWARMREADY_DOCS_BASE to an available Git commit or unset it for a full scan.",
-    );
-  const changed = new Set([
-    ...diff.stdout.split("\0").filter(Boolean),
-    ...gitFiles(root, ["--others", "--exclude-standard"]),
-  ]);
-  if (
-    [...changed].some(
-      (file) => /(?:^|\/)package\.json$/u.test(file) || !existsSync(path.join(root, file)),
-    )
-  )
-    return files;
-  return files.filter((file) => changed.has(file) || /(?:^|\/)(?:README|AGENTS)\.md$/u.test(file));
-}
-
 function fileIndex(root: string, paths: string[]): Set<string> {
   const files = new Set(["."]);
   for (const file of paths) {
@@ -124,8 +106,16 @@ function fileIndex(root: string, paths: string[]): Set<string> {
   return files;
 }
 
-function main(): void {
-  const root = repositoryRoot();
+export function checkDocs(root: string): string[] {
+  const diagnostics: string[] = [];
+  function report(file: string, { value, line }: Reference, fix: string | undefined): void {
+    if (fix !== undefined) {
+      diagnostics.push(
+        `${file}:${line}: swarmready-lint(docs-links): ${JSON.stringify(value.trim())}. ${fix}`,
+      );
+    }
+  }
+
   const paths = gitFiles(root, ["--cached", "--others", "--exclude-standard", "--deduplicate"]);
   const files = fileIndex(root, paths);
   const manifests = new Map<string, Manifest>();
@@ -142,7 +132,7 @@ function main(): void {
     manifests.set(file, JSON.parse(readFileSync(path.join(root, file), "utf8")) as Manifest);
   }
   const candidates = paths.filter((file) => markdown.test(file) && files.has(file));
-  for (const file of changedMarkdown(root, process.env["SWARMREADY_DOCS_BASE"], candidates)) {
+  for (const file of candidates) {
     const { links, commands } = document(file);
     for (const link of links)
       report(
@@ -153,6 +143,11 @@ function main(): void {
     for (const command of commands)
       report(file, command, scriptFix(command.value.trim(), manifests, files));
   }
+  return diagnostics;
 }
 
-if (import.meta.main) main();
+if (import.meta.main) {
+  const diagnostics = checkDocs(repositoryRoot());
+  for (const diagnostic of diagnostics) console.error(diagnostic);
+  if (diagnostics.length > 0) process.exitCode = 1;
+}

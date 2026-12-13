@@ -14,7 +14,7 @@ An agent can follow a local documentation link or copy a command after a paralle
 
 Run `node tools/lint-checks/docs-links.ts` from a checkout with Node 26. The lint runner discovers the script by filename. It validates relative and repository-root paths, images, reference definitions, Markdown fragments, literal pnpm script invocations, and literal `node tools/…` paths. It resolves scripts from the root manifest or the workspace selected by an exact package name or `./workspace` filter.
 
-Set `SWARMREADY_DOCS_BASE` to a comparison commit to scan changed Markdown and the README and AGENTS entry points. The scan expands to the full checkout when a path disappears or a package manifest changes. Run the full scan to check incoming links from unchanged documents.
+The check scans all tracked and non-ignored untracked Markdown files in the checkout. It checks incoming links from unchanged documents when targets move or anchors change.
 
 ## Message contract
 
@@ -26,7 +26,7 @@ A sibling repo replaced links to personal worktrees with relative paths and adde
 
 ## Cost
 
-On Node 26.15.0, five runs over 106 Markdown files had a median wall time of 50 ms for the standalone full check and 50 ms with a comparison base. Median lint wall time over five interleaved runs went from 330 ms to 370 ms. No additional runtime dependencies, network calls, or writes are required by the check.
+On Node 26.15.0, seven interleaved runs over 107 Markdown files had a median wall time of 66 ms for the standalone full check. Median lint wall time rose from 384 ms to 455 ms with the check enabled, a 71 ms increase. No additional runtime dependencies, network calls, or writes are required by the check.
 
 ## Exceptions
 
