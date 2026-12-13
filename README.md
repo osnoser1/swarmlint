@@ -14,6 +14,13 @@ swarmready collects guardrails for lint rules, repo checks, test determinism, CI
 
 If it runs in the consumer's CI, hooks, or tooling, it belongs here; runtime agent coordination stays in the [agent-orchestration skill](https://github.com/osnoser1/agent-orchestration).
 
+## Goals
+
+- **Parallel work.** Support many agents editing at once without manual coordination, timing etiquette, or shared lists.
+- **Low token cost.** Stay silent on success and emit one line per failure naming the admissible alternative or exact command.
+- **Fast local checks.** Check only changed files when measurements show it helps.
+- **Deterministic results.** Avoid flaky checks and unpinned network inputs.
+
 ## What belongs here
 
 A guardrail belongs in swarmready when it helps agent swarms work in parallel in any repository: suppression governance, size limits, per-file fragments instead of central lists, test timing and isolation, import and workspace boundaries, messages that name the next action, and CI or landing-queue templates.
