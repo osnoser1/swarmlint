@@ -1,0 +1,1 @@
+use the repository's signalGroup function and keep direct signals in the process-group owner

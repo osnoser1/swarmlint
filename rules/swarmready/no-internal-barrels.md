@@ -4,7 +4,6 @@ kind: lint
 verdict: adopt
 applies-to: [javascript, typescript]
 blocking: true
-status: planned
 ---
 
 ## Agent failure it prevents
@@ -13,7 +12,9 @@ Agents add unrelated feature re-exports through a common index and create merge 
 
 ## Configuration
 
-Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-internal-barrels` to `error`. Check internal application modules for barrel re-exports. Leave documented package entrypoints alone. For a size-based native approximation, evaluate `oxc/no-barrel-file` with a lower `threshold` than its default 100.
+Load `@osnoser1/swarmready` in `jsPlugins` and set `"swarmready/no-internal-barrels": "error"` in an override matching internal indexes, such as `**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`. See [this repository's Oxlint config](../../.oxlintrc.json). The rule checks any file selected by the override and reports re-exports even for a single dependency. It covers star, namespace, named and type-only re-exports, including directly re-exported import bindings. Local implementations and declarations are allowed.
+
+Oxlint's native [`oxc/no-barrel-file`](../oxc/no-barrel-file.md) can also catch large import graphs with a configurable threshold, which defaults to 100. Keep the internal-index override when a single feature re-export would create a shared edit point.
 
 ## Message contract
 
@@ -21,12 +22,12 @@ Name the index and re-exported module. Replace the internal barrel dependency wi
 
 ## Evidence
 
-[t3code restricts its client runtime root import](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/vite.config.ts) and names explicit subpaths. A sibling repo audited internal barrels in PR #1115.
+[t3code restricts its client runtime root import](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/vite.config.ts) and names explicit subpaths. A sibling repo audited internal barrels in PR #1115. See also the [agent-orchestration tooling guardrails proposal](https://github.com/osnoser1/agent-orchestration/issues/599).
 
 ## Cost
 
-The sibling audit counted 279 re-exports in 92 application indexes. Lint runtime delta: not measured.
+A sibling audit counted 279 re-exports in 92 application indexes. An Oxlint 1.97.0 inventory for all index files in the scanned paths reported 0 diagnostics in the agent-orchestration engine at `cc772276` and 135 in t3code application and tooling at `9742513fc9`. The scans covered 35 and 6,605 files respectively before public-entrypoint exclusions. The rule took 0.542 ms over 10 callbacks in this repository's `oxlint --debug=timings` run.
 
 ## Exceptions
 
-Document public entrypoints that define a package API. Keep their surface limited to the supported contract.
+Exclude documented package endpoints using `excludeFiles` in the same override. Keep each public surface limited to its supported contract. Apply exceptions in reviewed configuration.

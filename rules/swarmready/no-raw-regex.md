@@ -4,7 +4,6 @@ kind: lint
 verdict: adopt
 applies-to: [typescript]
 blocking: true
-status: planned
 ---
 
 ## Agent failure it prevents
@@ -13,7 +12,9 @@ An agent ports a compatibility-sensitive pattern directly to JavaScript and chan
 
 ## Configuration
 
-Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-raw-regex` to `error`. Enable only in modules that must preserve the matching semantics of another runtime. Catch raw literals and constructors, including aliases and string patterns on string methods where the API interprets the argument as a pattern.
+Load `@osnoser1/swarmready` in `jsPlugins` and set `"swarmready/no-raw-regex": "error"` in an override for parity-sensitive modules. See [this repository's Oxlint config](../../.oxlintrc.json) for scoped activation. The rule checks regex literals and reads of the global `RegExp` constructor, including `globalThis.RegExp`, static bracket access and destructuring from `globalThis`. Aliases are reported where they acquire the constructor.
+
+String literals and templates in the first argument to `match`, `matchAll`, and `search` bypass the wrapper. The check also covers literal separators and search strings in `split`, `replace`, and `replaceAll` to surface native matching choices during a parity port. JavaScript treats those string arguments as literal text. The rule matches method names syntactically and does not resolve receiver types or trace pattern variables.
 
 ## Message contract
 
@@ -25,8 +26,8 @@ Point to the pattern. Use the compatibility wrapper, for example `pythonRegex` f
 
 ## Cost
 
-The reference configuration reported 0 current lint findings. Follow-up review identified 3 uncovered pattern forms, so the zero count covers the existing implementation only. Lint runtime delta: not measured.
+The engine parity scan at `cc772276` reported 6 diagnostics across 10 source files after excluding its wrapper. An unscoped inventory reported 81 diagnostics across 35 engine files and 6,026 across 6,605 t3code application and tooling files at `9742513fc9`. Those counts include ordinary native matching and illustrate the cost of applying the rule outside a parity boundary. Oxlint 1.97.0 recorded 0.448 ms over 377 callbacks in this repository's `oxlint --debug=timings` run.
 
 ## Exceptions
 
-Scope the rule off in the wrapper that owns raw pattern construction. Keep ordinary native regex outside parity-sensitive paths.
+Keep ordinary native regex outside parity-sensitive paths. Turn the rule off for the exact compatibility wrapper file with a reviewed Oxlint override. Shadowed constructors and type-only references are allowed.
