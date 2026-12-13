@@ -5,13 +5,14 @@ export interface Reference {
 
 interface Document {
   anchors: Set<string>;
+  uncertainAnchors: boolean;
   links: Reference[];
   commands: Reference[];
 }
 
 const inlineCode = /(?<!`)(`+)(?!`)(.*?)\1(?!`)/gu;
-const destination = /^(?:<([^>]+)>|((?:\\.|[^\s()\\]|\([^()]*\))+))/u;
-const referenceDefinition = /^ {0,3}\[((?!\^)[^\]]+)\]:\s*(.+)$/u;
+const destination = /^(?:<([^>]+)>|((?:\\.|[^\s()<>\\]|\([^()]*\))+))/u;
+const referenceDefinition = /^ {0,3}\[((?!\^)[^\]]+)\]:[ \t]*(.*)$/u;
 const inlineLink =
   /(?<!\\)\[((?:\\.|\[[^\]]*\]|[^[\]\\])*)\]\(((?:<[^>]*>|\\.|[^()<>\\]|\([^()]*\))*)\)/gu;
 const referenceLink = /(?<![\\\p{L}\p{N}_\]])\[((?!\^)[^\][\n]+)\](?:\[((?!\^)[^\][\n]*)\])?/gu;
@@ -34,19 +35,30 @@ const entities = new Map([
   ["Eacute", "É"],
 ]);
 
+const namedEntity = /&([a-z][a-z\d]*);/giu;
+const linkTitle = /^(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?$/u;
+
+function hasUnknownEntity(value: string): boolean {
+  return [...value.matchAll(namedEntity)].some(([, name]) => !entities.has(name ?? ""));
+}
+
 function decodeEntities(value: string): string {
-  return value.replaceAll(/&(#(?:\d+|x[\da-f]+)|[a-z]+);/giu, (entity: string, name: string) => {
-    if (!name.startsWith("#")) return entities.get(name) ?? entity;
-    const point = Number(name.slice(1).replace(/^x/iu, "0x"));
-    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : "\ufffd";
-  });
+  return value.replaceAll(
+    /&(#(?:\d+|x[\da-f]+)|[a-z][a-z\d]*);/giu,
+    (entity: string, name: string) => {
+      if (!name.startsWith("#")) return entities.get(name) ?? entity;
+      const point = Number(name.slice(1).replace(/^x/iu, "0x"));
+      return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : "\ufffd";
+    },
+  );
 }
 
 function labelKey(value: string): string {
   return value.trim().replaceAll(/\s+/gu, " ").toLowerCase();
 }
 
-function addAnchor(anchors: Set<string>, title: string, labels: Set<string>): void {
+function addAnchor(document: Document, title: string, labels: Set<string>): void {
+  const { anchors } = document;
   const rendered = title
     .replaceAll(inlineLink, "$1")
     .replaceAll(referenceLink, (match: string, text: string, label?: string) =>
@@ -55,6 +67,10 @@ function addAnchor(anchors: Set<string>, title: string, labels: Set<string>): vo
     .replaceAll(/(?<![\p{L}\p{N}_])(_{1,3})(?=\S)(.*?\S)\1(?![\p{L}\p{N}_])/gu, "$2")
     .replaceAll(/<\/?[a-z][^>]*>/giu, "")
     .replaceAll(inlineCode, "$2");
+  if (hasUnknownEntity(rendered)) {
+    document.uncertainAnchors = true;
+    return;
+  }
   const slug = decodeEntities(rendered)
     .trim()
     .toLowerCase()
@@ -69,11 +85,13 @@ function addAnchor(anchors: Set<string>, title: string, labels: Set<string>): vo
   anchors.add(candidate);
 }
 
-function addLink(links: Reference[], raw: string, line: number): void {
-  const [, angle, bare] = destination.exec(raw.trim()) ?? [];
+function addLink(links: Reference[], raw: string, line: number): boolean {
+  const target = raw.trim();
+  const [matched = "", angle, bare] = destination.exec(target) ?? [];
   const value = angle ?? bare;
-  if (value !== undefined)
-    links.push({ value: value.replaceAll(/\\([\p{P}\p{S}])/gu, "$1"), line });
+  if (value === undefined || !linkTitle.test(target.slice(matched.length))) return false;
+  links.push({ value: value.replaceAll(/\\([\p{P}\p{S}])/gu, "$1"), line });
+  return true;
 }
 
 function readProse(document: Document, prose: string, line: number, labels: Set<string>): void {
@@ -85,6 +103,7 @@ function readProse(document: Document, prose: string, line: number, labels: Set<
     addLink(document.links, raw, line);
     return "";
   });
+  if (labels.size === 0) return;
   for (const match of references.matchAll(referenceLink)) {
     const [, title = "", label] = match;
     const key = labelKey(label === "" ? title : (label ?? title));
@@ -93,6 +112,7 @@ function readProse(document: Document, prose: string, line: number, labels: Set<
       label !== undefined &&
       following !== "[" &&
       following !== "(" &&
+      title.length > 1 &&
       /^\p{L}[\p{L}\p{N} _.-]*$/u.test(title) &&
       /^\p{L}[\p{L}\p{N} _.-]*$/u.test(key) &&
       !labels.has(key)
@@ -103,14 +123,21 @@ function readProse(document: Document, prose: string, line: number, labels: Set<
 }
 
 export function readMarkdown(source: string): Document {
-  const document: Document = { anchors: new Set(), links: [], commands: [] };
+  const document: Document = {
+    anchors: new Set(),
+    uncertainAnchors: false,
+    links: [],
+    commands: [],
+  };
   const content = { prose: [] as Reference[], labels: new Set<string>(), headings: [] as string[] };
   let fence: string | undefined;
   let inComment = false;
   const code = { continuation: [] as string[] };
   let previous = "";
+  let consumedLine = -1;
   const lines = source.split(/\r?\n/u).map((raw) => raw.replace(/^(?: {0,3}>[ \t]?)+/u, ""));
   for (const [index, raw] of lines.entries()) {
+    if (index === consumedLine) continue;
     const line = index + 1;
     const continued = code.continuation.shift();
     let value = continued === undefined ? raw : "CODE" + raw.slice(continued.length);
@@ -128,15 +155,32 @@ export function readMarkdown(source: string): Document {
       const cleaned = stripComments(value, inComment, () => paragraphTail(lines, index + 1));
       ({ value, inComment } = cleaned);
       if (cleaned.continuation.length > 0) code.continuation = cleaned.continuation;
-      readContent(document, { value, line }, previous, content);
-      previous = value;
+      const continuedReference = readContent(
+        document,
+        { value, line },
+        { previous, next: lines[index + 1] ?? "" },
+        content,
+      );
+      if (continuedReference) consumedLine = index + 1;
+      previous = referenceDefinition.test(value) ? "" : value;
     }
   }
-  const headingAnchors = new Set<string>();
-  for (const heading of content.headings) addAnchor(headingAnchors, heading, content.labels);
-  document.anchors = headingAnchors.union(document.anchors);
+  content.headings.push(...htmlHeadings(source, content.prose));
+  const headingDocument = { ...document, anchors: new Set<string>() };
+  for (const heading of content.headings) addAnchor(headingDocument, heading, content.labels);
+  document.anchors = headingDocument.anchors.union(document.anchors);
+  document.uncertainAnchors = headingDocument.uncertainAnchors;
   for (const { value, line } of content.prose) readProse(document, value, line, content.labels);
   return document;
+}
+
+function htmlHeadings(source: string, prose: Reference[]): string[] {
+  if (!/<h[1-6]\b/iu.test(source)) return [];
+  const text = prose.map(({ value }) => value.replaceAll(inlineCode, "")).join("\n");
+  return Array.from(
+    text.matchAll(/<(h[1-6])(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?>([^]*?)<\/\1\s*>/giu),
+    ([, , heading]) => (heading ?? "").replaceAll(/\s+/gu, " ").trim(),
+  );
 }
 
 function paragraphTail(lines: string[], start: number): string {
@@ -192,26 +236,31 @@ function stripComments(
 function readContent(
   document: Document,
   { value, line }: Reference,
-  previous: string,
+  { previous, next }: { previous: string; next: string },
   { labels, prose, headings }: { labels: Set<string>; prose: Reference[]; headings: string[] },
-): void {
-  if (/^ {0,3}\[\^[^\]]+\]:/u.test(value)) return;
+): boolean {
+  if (/^ {0,3}\[\^[^\]]+\]:/u.test(value)) return false;
   const [, label, target] = referenceDefinition.exec(value) ?? [];
   if (label !== undefined && target !== undefined) {
-    labels.add(labelKey(label));
-    addLink(document.links, target, line);
-    return;
+    const continued = target === "";
+    if (continued && fenceMarker.test(next)) return false;
+    if (addLink(document.links, continued ? next : target, line)) {
+      labels.add(labelKey(label));
+      return continued;
+    }
+    return false;
   }
   const heading = /^ {0,3}#{1,6}\s+(.+?)(?:\s+#+)?\s*$/u.exec(value)?.[1];
   if (heading !== undefined) headings.push(heading);
   else if (/^ {0,3}(?:=+|-+)\s*$/u.test(value) && previous.trim() !== "") {
     headings.push(previous);
   }
-  readHtmlAnchors(document.anchors, value);
+  readHtmlAnchors(document, value);
   prose.push({ value, line });
+  return false;
 }
 
-function readHtmlAnchors(anchors: Set<string>, value: string): void {
+function readHtmlAnchors(document: Document, value: string): void {
   for (const [, element = "", attrs = ""] of value
     .replaceAll(inlineCode, "")
     .matchAll(/<([a-z][\w:-]*)(\s+(?:"[^"]*"|'[^']*'|[^'">])*)>/giu)) {
@@ -225,7 +274,8 @@ function readHtmlAnchors(anchors: Set<string>, value: string): void {
         (name.toLowerCase() === "id" ||
           (element.toLowerCase() === "a" && name.toLowerCase() === "name"))
       ) {
-        anchors.add(decodeEntities(anchor));
+        if (hasUnknownEntity(anchor)) document.uncertainAnchors = true;
+        else document.anchors.add(decodeEntities(anchor));
       }
     }
   }

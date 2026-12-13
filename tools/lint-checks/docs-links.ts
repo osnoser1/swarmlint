@@ -22,16 +22,17 @@ const builtins = new Set(
   ).split(" "),
 );
 const scriptCommand =
-  /^(?:\$\s+)?pnpm\s+(?:(?:--silent|-s)\s+)*(?:(?:--filter|-F)(?:=|\s+)(\S+)\s+)?(?:(?:--silent|-s)\s+)*(?:(run)\s+)?([\w][\w:.-]*)(?=\s|$)/u;
+  /^(?:\$\s+)?pnpm\s+(?:(?:--silent|-s)\s+)*(?:(?:--filter|-F)(?:=|\s+)("[^"]*"|'[^']*'|\S+)\s+)?(?:(?:--silent|-s)\s+)*(?:(run)\s+)?([\w][\w:.-]*)(?=\s|$)/u;
 
 export function linkFix(
   file: string,
   value: string,
   files: Set<string>,
-  anchors: (file: string) => Set<string>,
+  anchors: (file: string) => Set<string> | undefined,
 ): string | undefined {
   if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(value)) return;
-  if (value.startsWith("[")) return "Define the link label or use an inline Markdown link.";
+  if (value.startsWith("["))
+    return "Define the link label, use an inline Markdown link, or escape the opening bracket (\\[).";
   const [raw = "", fragment] = value.split(/#(.*)/su);
   const decoded = decode(raw.split("?")[0] ?? "");
   const target =
@@ -47,7 +48,9 @@ export function linkFix(
   if (!files.has(target)) return "Update the link to an existing repository path.";
   if (fragment === undefined || fragment === "" || !markdown.test(target)) return;
   const available = anchors(target);
-  if (!available.has(decode(fragment))) {
+  if (available === undefined) return;
+  const fragmentKey = decode(fragment).toLowerCase();
+  if (![...available].some((anchor) => anchor.toLowerCase() === fragmentKey)) {
     return available.size > 0
       ? `Use an existing anchor in ${target}, such as #${[...available][0]}.`
       : `Remove the fragment or add its heading to ${target}.`;
@@ -72,15 +75,22 @@ export function scriptFix(
   command: string,
   manifests: Map<string, Manifest>,
   files: Set<string>,
+  document = "README.md",
 ): string | undefined {
   const tool = /^(?:\$\s+)?node\s+(?:\.\/)?(tools\/[\w./-]+\.ts)(?=\s|$)/u.exec(command)?.[1];
   if (tool !== undefined && !files.has(tool))
     return "Use an existing tool path relative to the repository root.";
-  const [, filter, explicit, script] = scriptCommand.exec(command) ?? [];
+  const [, selector, explicit, script] = scriptCommand.exec(command) ?? [];
   if (script === undefined || (explicit === undefined && builtins.has(script))) return;
+  const filter = selector?.replace(/^(["'])(.*)\1$/u, "$2");
+  if (
+    filter !== undefined &&
+    (!/^(?:\.\/[\w./-]+|(?:@[\w.-]+\/)?[\w.-]+)$/u.test(filter) || filter.includes("..."))
+  )
+    return;
   const entry =
     filter === undefined
-      ? (["package.json", manifests.get("package.json")] as const)
+      ? nearestManifest(document, manifests)
       : [...manifests].find(
           ([file, info]) => info.name === filter || `./${path.posix.dirname(file)}` === filter,
         );
@@ -93,6 +103,14 @@ export function scriptFix(
       : `Define it in ${file} or use one of: ${scripts.join(", ")}.`;
   }
   return undefined;
+}
+
+function nearestManifest(document: string, manifests: Map<string, Manifest>) {
+  for (let directory = path.posix.dirname(document); ; directory = path.posix.dirname(directory)) {
+    const file = path.posix.join(directory, "package.json");
+    const manifest = manifests.get(file);
+    if (manifest !== undefined || directory === ".") return [file, manifest] as const;
+  }
 }
 
 function fileIndex(root: string, paths: string[]): Set<string> {
@@ -138,10 +156,13 @@ export function checkDocs(root: string): string[] {
       report(
         file,
         link,
-        linkFix(file, link.value, files, (target) => document(target).anchors),
+        linkFix(file, link.value, files, (target) => {
+          const { anchors, uncertainAnchors } = document(target);
+          return uncertainAnchors ? undefined : anchors;
+        }),
       );
     for (const command of commands)
-      report(file, command, scriptFix(command.value.trim(), manifests, files));
+      report(file, command, scriptFix(command.value.trim(), manifests, files, file));
   }
   return diagnostics;
 }

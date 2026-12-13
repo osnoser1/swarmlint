@@ -9,6 +9,7 @@ void test("validates decoded local paths and fragments", () => {
   for (const value of [
     "../guide%20file.md?mode=1#caf%C3%A9",
     "#café",
+    "#CAF%C3%89",
     "/docs/",
     "https://example.com/missing",
   ]) {
@@ -46,9 +47,26 @@ void test("checks explicit pnpm scripts and tool files while accepting pnpm comm
     "pnpm -F @test/tool run build",
     "pnpm --filter=./packages/tool run build",
     "node tools/check.ts",
+    'pnpm --filter "@test/tool" run build',
+    "pnpm --filter './packages/*' build",
+    "pnpm --filter '...@test/tool' build",
+    'pnpm -F "{packages/tool}" build',
+    "pnpm -F './packages/[tool]' build",
+    "pnpm -F '@test/too?' build",
+    "pnpm -F '!@test/tool' build",
+    "pnpm -F '@test/tool^' build",
+    'pnpm -F "$PACKAGE" build',
   ]) {
     assert.equal(scriptFix(command, manifests, files), undefined, command);
   }
+  assert.equal(
+    scriptFix("pnpm run build", manifests, files, "packages/tool/docs/guide.md"),
+    undefined,
+  );
+  assert.match(
+    scriptFix("pnpm run check", manifests, files, "packages/tool/docs/guide.md") ?? "",
+    /packages\/tool\/package\.json.*build/u,
+  );
   assert.match(scriptFix("pnpm run deploy", manifests, files) ?? "", /package\.json.*check/u);
   assert.match(
     scriptFix("pnpm -F @test/missing run build", manifests, files) ?? "",

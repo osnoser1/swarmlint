@@ -59,7 +59,7 @@ void test("ignores footnotes, index expressions and links in indented code", () 
       "[guide][missing]",
     ].join("\n"),
   );
-  assert.deepEqual(document.links, [{ value: "[missing]", line: 11 }]);
+  assert.deepEqual(document.links, []);
   assert.equal(document.anchors.size, 0);
   assert.deepEqual(
     document.commands.map(({ value }) => value.trim()),
@@ -130,4 +130,36 @@ void test("preserves multiline code spans with HTML comment markers", () => {
   const document = readMarkdown("Use `<!--\ncode` and [guide](guide.md).\n");
   assert.deepEqual(document.links, [{ value: "guide.md", line: 2 }]);
   assert.deepEqual(document.commands, [{ value: "<!-- code", line: 1 }]);
+});
+
+void test("only diagnoses link-like undefined references in documents with definitions", () => {
+  assert.deepEqual(
+    readMarkdown("The cell [i][j] holds x; see [a][b] too. [guide][missing]").links,
+    [],
+  );
+  assert.deepEqual(
+    readMarkdown("[known]: known.md\n[i][j] [a][b] [1][x] [Read me][missing]").links,
+    [
+      { value: "known.md", line: 1 },
+      { value: "[missing]", line: 2 },
+    ],
+  );
+});
+
+void test("reads continued reference destinations and ignores unbracketed destination spaces", () => {
+  assert.deepEqual(
+    readMarkdown('[guide]:\n    <guide file.md>\n[a](see below) [b](guide.md "Title")').links,
+    [
+      { value: "guide file.md", line: 1 },
+      { value: "guide.md", line: 3 },
+    ],
+  );
+});
+
+void test("derives anchors from raw HTML headings and marks unknown entities as uncertain", () => {
+  const document = readMarkdown(
+    "<h2>Raw <em>HTML</em></h2>\n<h3>\nWrapped heading\n</h3>\n# &AElig; text",
+  );
+  assert.deepEqual([...document.anchors], ["raw-html", "wrapped-heading"]);
+  assert.equal(document.uncertainAnchors, true);
 });

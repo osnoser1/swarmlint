@@ -18,6 +18,12 @@ void test("scans a Git checkout for incoming links after a heading edit or renam
   assert.equal(runCommand("git", ["add", "."], root).status, 0);
   assert.deepEqual(checkDocs(root), []);
 
+  write("guide.md", "<h2>Original</h2>\n");
+  assert.deepEqual(checkDocs(root), []);
+
+  write("guide.md", "# &AElig; text\n");
+  assert.deepEqual(checkDocs(root), []);
+
   write("guide.md", "# Updated\n");
   assert.deepEqual(checkDocs(root), [
     'README.md:1: swarmready-lint(docs-links): "guide.md#original". Use an existing anchor in guide.md, such as #updated.',
