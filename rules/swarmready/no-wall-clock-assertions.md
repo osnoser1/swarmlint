@@ -4,7 +4,6 @@ kind: lint
 verdict: adopt
 applies-to: [typescript, tests]
 blocking: true
-status: planned
 ---
 
 ## Agent failure it prevents
@@ -13,7 +12,7 @@ An agent checks elapsed wall time in a test and creates a failure when parallel 
 
 ## Configuration
 
-Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-wall-clock-assertions` to `error`. Apply to automated tests. Resolve comparisons derived from timestamps through local bindings and cover the framework's assertion APIs.
+Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-wall-clock-assertions` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Trace direct and locally bound wall-clock expressions into Node assertions (including `t.assert`), `assert`, and `expect`. Fixed date literals and injected clocks are allowed. The rule recognizes `Date` samples under an explicitly enabled and advanced mock in the same block.
 
 ## Message contract
 
@@ -25,8 +24,8 @@ Name the elapsed-time assertion. Inject a clock, advance mock timers, and assert
 
 ## Cost
 
-Engine review recorded a false negative for a timestamp difference stored in a local before comparison. The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. Lint runtime delta: not measured.
+Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 4 in the public t3code checkout (`9742513fc9`), and 18 in a sibling repo. In this repo, `oxlint --debug timings` measured 0.818 ms for 312 rule callbacks. Median `pnpm lint` across five runs rose from 0.64 s to 0.68 s with all eight rules enabled.
 
 ## Exceptions
 
-Record actual wall time only in a dedicated performance lane with its own calibration and thresholds.
+A dedicated `*.perf.test.ts` test with its own calibration and thresholds can place `// timing-exception: no-wall-clock-assertions #1234 <reason>` immediately above the assertion.

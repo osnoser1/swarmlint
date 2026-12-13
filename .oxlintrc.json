@@ -139,6 +139,27 @@
   },
   "overrides": [
     {
+      "files": ["**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
+      "rules": {
+        "swarmready/no-file-handoff-by-existence": "error",
+        "swarmready/no-long-fixed-sleeps": "error",
+        "swarmready/no-real-time-sleeps": "error",
+        "swarmready/no-short-runtime-timeouts": "error",
+        "swarmready/no-skipped-node-tests": "error",
+        "swarmready/no-wall-clock-assertions": "error"
+      }
+    },
+    {
+      "files": [
+        "**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
+        "**/{__fixtures__,fixtures,test-fixtures,test-helpers}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"
+      ],
+      "rules": {
+        "swarmready/no-fixed-listen-ports": "error",
+        "swarmready/no-unit-child-processes": "error"
+      }
+    },
+    {
       "files": [
         "tools/git.ts",
         "tools/lint.ts",

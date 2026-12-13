@@ -4,7 +4,6 @@ kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
 blocking: true
-status: planned
 ---
 
 ## Agent failure it prevents
@@ -13,7 +12,7 @@ Agents running the same integration tests on a shared host collide on a fixed TC
 
 ## Configuration
 
-Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-fixed-listen-ports` to `error`. Apply in test and fixture listeners. Resolve compile-time constants and string forms of fixed TCP ports.
+Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-fixed-listen-ports` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to tests and fixture listeners. The rule resolves local compile-time constants, including strings and options objects with a `port` property. Port zero and nonnumeric socket paths are allowed.
 
 ## Message contract
 
@@ -25,8 +24,8 @@ A sibling repo enforces ephemeral listeners in PR #815. [Engine test-timing rule
 
 ## Cost
 
-The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. Lint runtime delta: not measured.
+Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 5 in the public t3code checkout (`9742513fc9`), and 0 in a sibling repo. In this repo, `oxlint --debug timings` measured 0.136 ms for 312 rule callbacks. Median `pnpm lint` across five runs rose from 0.64 s to 0.68 s with all eight rules enabled.
 
 ## Exceptions
 
-A fixture that tests a fixed-port contract needs an isolated network namespace or a dedicated serial lane and a documented reason.
+A fixture exercising a fixed-port contract needs an isolated network namespace or a dedicated serial lane. Use a process, integration, end-to-end, or performance test filename and put `// timing-exception: no-fixed-listen-ports #1234 <reason>` immediately above the listener. State how the lane isolates the port.
