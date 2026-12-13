@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Report bare ESLint disable directives through both suppression rules in the default presets without aborting the JS plugin (#25).
+- Report inline disable directives through normal lint diagnostics and prevent them from bypassing protected policy rules or either suppression guard, whether or not Oxlint honors ESLint directives (#25).
 
 ### Changed
 

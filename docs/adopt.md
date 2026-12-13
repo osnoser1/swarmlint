@@ -50,11 +50,11 @@ Keep the explicit `node_modules` ignore in the consumer config. Oxlint 1.97 does
 
 Both presets load the swarmready plugin and change three options project-wide. Set overrides in your own config's `options` object.
 
-| Preset option                            | Effect                                                               | Override                                                                                                                                         |
-| ---------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                                                                   |
-| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. They can also suppress the Swarmready diagnostics. |
-| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                                                                           |
+| Preset option                            | Effect                                                               | Override                                                                                                                                                                                         |
+| ---------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                                                                                                                   |
+| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. Inline directives cannot bypass protected policy rules or either suppression guard in either mode. |
+| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                                                                                                                           |
 
 ## pnpm workspaces
 
@@ -135,6 +135,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+      exclude:
+        - "@osnoser1/swarmready"
     groups:
       oxlint:
         patterns:

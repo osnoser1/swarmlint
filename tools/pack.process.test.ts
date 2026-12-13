@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { copyFile, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { repositoryRoot, runCommand, type CommandResult } from "./git.ts";
 
 const packageName = "@osnoser1/swarmready";
+const lint = ["run", "--silent", "lint", "--"];
 
 function assertSuccess(result: CommandResult): void {
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -33,13 +34,55 @@ async function pack(cwd: string): Promise<string> {
   return archive;
 }
 
-async function configure(cwd: string, preset: string): Promise<void> {
+async function configure(
+  cwd: string,
+  preset: string,
+  respectEslintDisableDirectives = false,
+): Promise<void> {
   await writeFile(
     path.join(cwd, ".oxlintrc.json"),
     JSON.stringify({
       extends: [`./node_modules/${packageName}/presets/${preset}.json`],
+      options: { respectEslintDisableDirectives },
     }),
   );
+}
+
+async function verifySuppressionGuards(cwd: string, t: TestContext): Promise<void> {
+  for (const respectEslint of [false, true]) {
+    await configure(cwd, "base", respectEslint);
+    for (const prefix of ["eslint", "oxlint"]) {
+      await t.test(
+        `blocks ${prefix} guard suppression with respectEslintDisableDirectives=${respectEslint}`,
+        async (mode) => {
+          const guards = "swarmready/no-policy-suppression, swarmready/require-suppression-reason";
+          const policy = `${guards}, max-params -- legacy`;
+          const fn =
+            "export const sum = (a: number, b: number, c: number, d: number, e: number): number => a + b + c + d + e;";
+          const fixtures = {
+            named: `/* ${prefix}-disable ${policy} */\n${fn}`,
+            inline: `${fn} // ${prefix}-disable-line ${policy}`,
+            next: `// ${prefix}-disable-next-line ${policy}\n${fn}`,
+            chain: `/* ${prefix}-disable unicorn/no-abusive-eslint-disable -- migration */\n/* ${prefix}-disable */\n${fn}`,
+            bare: `/* ${prefix}-disable*/\r\nexport {};`,
+            justified: `/* ${prefix}-disable -- x */\r\nexport {};`,
+            line: `export {}; // ${prefix}-disable-line\r\n`,
+          };
+          for (const [name, fixture] of Object.entries(fixtures)) {
+            await mode.test(name, async () => {
+              await writeFile(path.join(cwd, `${name}.ts`), fixture);
+              const result = runCommand("npm", [...lint, `${name}.ts`], cwd);
+              const output = result.stdout + result.stderr;
+              assert.equal(result.status, 1, `${name}: ${output}`);
+              assert.doesNotMatch(output, /Error running JS plugin/u, name);
+              assert.match(output, /swarmready\(no-policy-suppression\)/u, name);
+              assert.match(output, /swarmready\(require-suppression-reason\)/u, name);
+            });
+          }
+        },
+      );
+    }
+  }
 }
 
 if (process.env.SWARMREADY_PACK_IT === "1") {
@@ -85,7 +128,6 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
 
     await writeFile(path.join(cwd, "blanket.ts"), "/* eslint-disable */\nexport {};\n");
 
-    const lint = ["run", "--silent", "lint", "--"];
     for (const preset of ["base", "node-cli"]) {
       await configure(cwd, preset);
       const result = runCommand("npm", [...lint, "bad.ts"], cwd);
@@ -108,5 +150,7 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
 
       assertSuccess(runCommand("npm", [...lint, "clean.ts"], cwd));
     }
+
+    await verifySuppressionGuards(cwd, t);
   });
 }

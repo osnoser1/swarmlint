@@ -1,19 +1,18 @@
 import type { Comment, Context } from "@oxlint/plugins";
 
-import { disablesRule, normalizeRuleId } from "./rule-id.ts";
+import { normalizeRuleId } from "./rule-id.ts";
 
 export const reasonRule = "swarmready/require-suppression-reason";
 export const policyRule = "swarmready/no-policy-suppression";
 
 type Suppression = {
   node: Comment;
-  native: boolean;
-  nextLine: boolean;
+  form: string;
   rules: string[];
   hasReason: boolean;
 };
 
-const prefix = /^\s*(oxlint|eslint)-(disable(?:-next-line|-line)?)(?=\s|$)/u;
+const prefix = /^\s*(?:oxlint|eslint)-(disable(?:-next-line|-line)?)(?=\s|$)/u;
 // The JS API skips multiline disable-line comments and parses fewer separators
 // than Oxlint's native disable-directive matcher.
 const nativeSeparator = /--|(?<=\s)-(?=\s)/u;
@@ -29,8 +28,7 @@ export function getSuppression(node: Comment): Suppression | undefined {
     separator?.[0] === "--" && /\s$/u.test(list) && /^\s+\S/u.test(tail.slice(separator.index + 2));
   return {
     node,
-    native: match[1] === "oxlint",
-    nextLine: match[2] === "disable-next-line",
+    form: match[1] ?? "disable",
     rules: list
       .split(/[,\s]+/u)
       .filter(Boolean)
@@ -39,17 +37,22 @@ export function getSuppression(node: Comment): Suppression | undefined {
   };
 }
 
-export function reportDisable(context: Context, directive: Suppression, message: string): void {
-  const { node } = directive;
-  if (
-    directive.native &&
-    !directive.nextLine &&
-    disablesRule(directive.rules, normalizeRuleId(context.id))
-  ) {
-    // Native directives can hide this diagnostic. The presets disable ESLint
-    // directive handling, so those directives can use normal reports.
-    const { line, column } = node.loc.start;
-    throw new Error(`${context.filename}:${line}:${column + 1}: ${context.id}: ${message}`);
+export function reportDisable(
+  context: Pick<Context, "report">,
+  directive: Suppression,
+  message: string,
+): void {
+  const { loc } = directive.node;
+  // Oxlint 1.97 excludes these edges from the directive's suppression range.
+  // Next-line directives already leave the entire comment outside that range.
+  switch (directive.form) {
+    case "disable":
+      context.report({ loc: { start: loc.start, end: loc.start }, message });
+      break;
+    case "disable-line":
+      context.report({ loc: { start: loc.end, end: loc.end }, message });
+      break;
+    default:
+      context.report({ loc, message });
   }
-  context.report({ loc: node.loc, message });
 }

@@ -163,11 +163,7 @@ rule.valid(
 );
 
 void test("reports a bare ESLint block without a plugin error", () => {
-  rule.expectInvalid(
-    "/* eslint-disable */\nexport {};",
-    "Replace the blanket disable",
-    "diagnostic",
-  );
+  rule.expectInvalid("/* eslint-disable */\nexport {};", "Replace the blanket disable");
 });
 
 void test("reports all bare ESLint directive forms as normal diagnostics", () => {
@@ -180,6 +176,6 @@ void test("reports all bare ESLint directive forms as normal diagnostics", () =>
     "/* eslint-disable-next-line -- fixture*/\r\nexport {};",
   ];
   for (const fixture of fixtures) {
-    rule.expectInvalid(fixture, "Replace the blanket disable", "diagnostic");
+    rule.expectInvalid(fixture, "Replace the blanket disable");
   }
 });

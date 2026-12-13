@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { Comment } from "@oxlint/plugins";
 import fc from "fast-check";
 
-import { getSuppression } from "./suppression.ts";
+import { getSuppression, reportDisable } from "./suppression.ts";
 
 function comment(type: Comment["type"], value: string): Comment {
   const position = { line: 1, column: 0 };
@@ -38,8 +38,7 @@ void test("parses blanket and named directives from either comment style", () =>
           const node = comment(type, ` ${prefix}-${form}${text}`);
           assert.deepEqual(getSuppression(node), {
             node,
-            native: prefix === "oxlint",
-            nextLine: form === "disable-next-line",
+            form,
             rules,
             hasReason,
           });
@@ -53,14 +52,20 @@ void test("parses a CRLF block directive and its reason", () => {
   const node = comment("Block", " oxlint-disable-line\r\n max-lines -- fixture\r\n");
   assert.deepEqual(getSuppression(node), {
     node,
-    native: true,
-    nextLine: false,
+    form: "disable-line",
     rules: ["max-lines"],
     hasReason: true,
   });
 });
 
-void test("arbitrary comment text and directive tails never throw", () => {
+void test("reporting arbitrary suppression comments never throws", () => {
+  const context = { id: "swarmready/no-policy-suppression", report() {} };
+
+  function reportComment(type: Comment["type"], text: string): void {
+    const directive = getSuppression(comment(type, text));
+    if (directive !== undefined) reportDisable(context, directive, "Remove the directive.");
+  }
+
   fc.assert(
     fc.property(
       fc.constantFrom<Comment["type"]>("Block", "Line", "Shebang"),
@@ -68,8 +73,9 @@ void test("arbitrary comment text and directive tails never throw", () => {
       fc.constantFrom("disable", "disable-line", "disable-next-line"),
       fc.string({ unit: "binary" }),
       (type, prefix, form, text) => {
-        assert.doesNotThrow(() => getSuppression(comment(type, text)));
-        assert.doesNotThrow(() => getSuppression(comment(type, ` ${prefix}-${form} ${text}`)));
+        assert.doesNotThrow(() => reportComment(type, text));
+        assert.doesNotThrow(() => reportComment(type, ` ${prefix}-${form} ${text}`));
+        assert.doesNotThrow(() => reportComment(type, ` ${prefix}-${form} -- ${text}`));
       },
     ),
     { seed: 2_526, numRuns: 500 },
