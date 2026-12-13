@@ -1,0 +1,174 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+import { type Reference, readMarkdown } from "../docs/markdown.ts";
+import { gitFiles, repositoryRoot } from "../git.ts";
+
+const markdown = /\.md$/iu;
+// Commands and aliases from pnpm 12 help.
+const builtins = new Set(
+  (
+    "access add adduser approve approve-builds audit bin bugs cache cat-file cat-index catalog " +
+    "change ci clean clean-install completion c config create dedupe deploy deprecate dist-tag dist-tags dislink " +
+    "dlx docs doctor edit env exec fetch find find-hash fund get " +
+    "help home ic ignored-builds issues import info init install i install-clean install-test it lane licenses licences " +
+    "link ln list ll la ls login logout m multi outdated owner owners pack pack-app " +
+    "patch patch-commit patch-remove peers permissions ping pipeline pkg pm prefix profile " +
+    "prune publish purge rb rebuild recursive remove repo restart rm root " +
+    "run run-script runtime rt s sbom se search self-update set set-script setup shim " +
+    "show ss stage star stars start stop store t tasks team test " +
+    "token tst un undeprecate uni uninstall unlink unpublish unstar up update " +
+    "upgrade v version view whoami why with"
+  ).split(" "),
+);
+const scriptCommand =
+  /^(?:\$\s+)?pnpm\s+(?:(?:--silent|-s)\s+)*(?:(?:--filter|-F)(?:=|\s+)("[^"]*"|'[^']*'|\S+)\s+)?(?:(?:--silent|-s)\s+)*(?:(run)\s+)?([\w][\w:.-]*)(?=\s|$)/u;
+
+export function linkFix(
+  file: string,
+  value: string,
+  files: Set<string>,
+  anchors: (file: string) => Set<string> | undefined,
+): string | undefined {
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(value)) return;
+  if (value.startsWith("["))
+    return "Define the link label, use an inline Markdown link, or escape the opening bracket (\\[).";
+  const [raw = "", fragment] = value.split(/#(.*)/su);
+  const decoded = decode(raw.split("?")[0] ?? "");
+  const target =
+    decoded === ""
+      ? file
+      : path.posix
+          .normalize(
+            decoded.startsWith("/")
+              ? decoded.slice(1)
+              : path.posix.join(path.posix.dirname(file), decoded),
+          )
+          .replace(/\/$/u, "");
+  if (!files.has(target)) return "Update the link to an existing repository path.";
+  if (fragment === undefined || fragment === "" || !markdown.test(target)) return;
+  const available = anchors(target);
+  if (available === undefined) return;
+  const fragmentKey = decode(fragment).toLowerCase();
+  if (![...available].some((anchor) => anchor.toLowerCase() === fragmentKey)) {
+    return available.size > 0
+      ? `Use an existing anchor in ${target}, such as #${[...available][0]}.`
+      : `Remove the fragment or add its heading to ${target}.`;
+  }
+  return undefined;
+}
+
+function decode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+interface Manifest {
+  name?: string;
+  scripts?: Record<string, string>;
+}
+
+export function scriptFix(
+  command: string,
+  manifests: Map<string, Manifest>,
+  files: Set<string>,
+  document = "README.md",
+): string | undefined {
+  const tool = /^(?:\$\s+)?node\s+(?:\.\/)?(tools\/[\w./-]+\.ts)(?=\s|$)/u.exec(command)?.[1];
+  if (tool !== undefined && !files.has(tool))
+    return "Use an existing tool path relative to the repository root.";
+  const [, selector, explicit, script] = scriptCommand.exec(command) ?? [];
+  if (script === undefined || (explicit === undefined && builtins.has(script))) return;
+  const filter = selector?.replace(/^(["'])(.*)\1$/u, "$2");
+  if (
+    filter !== undefined &&
+    (!/^(?:\.\/[\w./-]+|(?:@[\w.-]+\/)?[\w.-]+)$/u.test(filter) || filter.includes("..."))
+  )
+    return;
+  const entry =
+    filter === undefined
+      ? nearestManifest(document, manifests)
+      : [...manifests].find(
+          ([file, info]) => info.name === filter || `./${path.posix.dirname(file)}` === filter,
+        );
+  if (entry === undefined) return "Use a workspace package name or a literal ./workspace path.";
+  const [file, info] = entry;
+  const scripts = Object.keys(info?.scripts ?? {}).sort();
+  if (!scripts.includes(script)) {
+    return scripts.length === 0
+      ? `Define the script in ${file}.`
+      : `Define it in ${file} or use one of: ${scripts.join(", ")}.`;
+  }
+  return undefined;
+}
+
+function nearestManifest(document: string, manifests: Map<string, Manifest>) {
+  for (let directory = path.posix.dirname(document); ; directory = path.posix.dirname(directory)) {
+    const file = path.posix.join(directory, "package.json");
+    const manifest = manifests.get(file);
+    if (manifest !== undefined || directory === ".") return [file, manifest] as const;
+  }
+}
+
+function fileIndex(root: string, paths: string[]): Set<string> {
+  const files = new Set(["."]);
+  for (const file of paths) {
+    if (!existsSync(path.join(root, file))) continue;
+    for (let entry = file; !files.has(entry); entry = path.posix.dirname(entry)) {
+      files.add(entry);
+    }
+  }
+  return files;
+}
+
+export function checkDocs(root: string): string[] {
+  const diagnostics: string[] = [];
+  function report(file: string, { value, line }: Reference, fix: string | undefined): void {
+    if (fix !== undefined) {
+      diagnostics.push(
+        `${file}:${line}: swarmready-lint(docs-links): ${JSON.stringify(value.trim())}. ${fix}`,
+      );
+    }
+  }
+
+  const paths = gitFiles(root, ["--cached", "--others", "--exclude-standard", "--deduplicate"]);
+  const files = fileIndex(root, paths);
+  const manifests = new Map<string, Manifest>();
+  const documents = new Map<string, ReturnType<typeof readMarkdown>>();
+  const document = (pathname: string): ReturnType<typeof readMarkdown> => {
+    const parsed =
+      documents.get(pathname) ?? readMarkdown(readFileSync(path.join(root, pathname), "utf8"));
+    documents.set(pathname, parsed);
+    return parsed;
+  };
+  for (const file of paths.filter(
+    (candidate) => /(?:^|\/)package\.json$/u.test(candidate) && files.has(candidate),
+  )) {
+    manifests.set(file, JSON.parse(readFileSync(path.join(root, file), "utf8")) as Manifest);
+  }
+  const candidates = paths.filter((file) => markdown.test(file) && files.has(file));
+  for (const file of candidates) {
+    const { links, commands } = document(file);
+    for (const link of links)
+      report(
+        file,
+        link,
+        linkFix(file, link.value, files, (target) => {
+          const { anchors, uncertainAnchors } = document(target);
+          return uncertainAnchors ? undefined : anchors;
+        }),
+      );
+    for (const command of commands)
+      report(file, command, scriptFix(command.value.trim(), manifests, files, file));
+  }
+  return diagnostics;
+}
+
+if (import.meta.main) {
+  const diagnostics = checkDocs(repositoryRoot());
+  for (const diagnostic of diagnostics) console.error(diagnostic);
+  if (diagnostics.length > 0) process.exitCode = 1;
+}
