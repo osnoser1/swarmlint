@@ -38,7 +38,6 @@ void test("parses blanket and named directives from either comment style", () =>
           const node = comment(type, ` ${prefix}-${form}${text}`);
           assert.deepEqual(getSuppression(node), {
             node,
-            form,
             rules,
             hasReason,
           });
@@ -52,14 +51,13 @@ void test("parses a CRLF block directive and its reason", () => {
   const node = comment("Block", " oxlint-disable-line\r\n max-lines -- fixture\r\n");
   assert.deepEqual(getSuppression(node), {
     node,
-    form: "disable-line",
     rules: ["max-lines"],
     hasReason: true,
   });
 });
 
 void test("reporting arbitrary suppression comments never throws", () => {
-  const context = { id: "swarmready/no-policy-suppression", report() {} };
+  const context = { sourceCode: { lines: ["fixture"] }, report() {} };
 
   function reportComment(type: Comment["type"], text: string): void {
     const directive = getSuppression(comment(type, text));

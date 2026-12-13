@@ -179,3 +179,13 @@ void test("reports all bare ESLint directive forms as normal diagnostics", () =>
     rule.expectInvalid(fixture, "Replace the blanket disable");
   }
 });
+
+void test("reports overlapping disables in both ESLint modes", () => {
+  for (const respectEslint of [false, true]) {
+    const guard = ruleHarness("no-policy-suppression", undefined, respectEslint);
+    for (const prefix of ["eslint", "oxlint"]) {
+      const source = ` /* ${prefix}-disable */ // ${prefix}-disable-line\nexport {};`;
+      guard.expectInvalid(source, "Directive at 1:2.");
+    }
+  }
+});

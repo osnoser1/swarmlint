@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Report inline disable directives through normal lint diagnostics and prevent them from bypassing protected policy rules or either suppression guard, whether or not Oxlint honors ESLint directives (#25).
+- Report disallowed inline disable directives at the end of the file in both ESLint directive modes, with the line and column of the directive in each message. With Oxlint 1.97, overlapping disables leave these guard diagnostics visible (#25).
 
 ### Changed
 

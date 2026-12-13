@@ -57,8 +57,10 @@ async function verifySuppressionGuards(cwd: string, t: TestContext): Promise<voi
         async (mode) => {
           const guards = "swarmready/no-policy-suppression, swarmready/require-suppression-reason";
           const policy = `${guards}, max-params -- legacy`;
+          const otherPrefix = prefix === "eslint" ? "oxlint" : "eslint";
           const fn =
             "export const sum = (a: number, b: number, c: number, d: number, e: number): number => a + b + c + d + e;";
+          const pair = `/* ${prefix}-disable */ // ${prefix}-disable-line`;
           const fixtures = {
             named: `/* ${prefix}-disable ${policy} */\n${fn}`,
             inline: `${fn} // ${prefix}-disable-line ${policy}`,
@@ -67,6 +69,16 @@ async function verifySuppressionGuards(cwd: string, t: TestContext): Promise<voi
             bare: `/* ${prefix}-disable*/\r\nexport {};`,
             justified: `/* ${prefix}-disable -- x */\r\nexport {};`,
             line: `export {}; // ${prefix}-disable-line\r\n`,
+            pair: ` ${pair}\n${fn}\n`,
+            pairNamed: ` /* ${prefix}-disable ${policy} */ // ${prefix}-disable-line ${policy}\n${fn}`,
+            pairNext: ` /* ${prefix}-disable-next-line ${policy} */ // ${prefix}-disable-line\n${fn}`,
+            pairMixed: ` /* ${prefix}-disable */ // ${otherPrefix}-disable-line\n${fn}`,
+            pairBom: `\uFEFF${pair}\n${fn}`,
+            pairShebang: `#!/usr/bin/env node\n ${pair}\n${fn}`,
+            pairCrlf: ` ${pair}\r\n${fn}\r\n`,
+            pairNoTrailingNewline: ` ${pair}\n${fn}`,
+            pairLastLine: `${fn}\n ${pair}`,
+            triple: `/* ${prefix}-disable-line */ ${pair}\n${fn}`,
           };
           for (const [name, fixture] of Object.entries(fixtures)) {
             await mode.test(name, async () => {
@@ -77,6 +89,19 @@ async function verifySuppressionGuards(cwd: string, t: TestContext): Promise<voi
               assert.doesNotMatch(output, /Error running JS plugin/u, name);
               assert.match(output, /swarmready\(no-policy-suppression\)/u, name);
               assert.match(output, /swarmready\(require-suppression-reason\)/u, name);
+              if (name.startsWith("pair") || name === "triple") {
+                const directives = name === "triple" ? 3 : 2;
+                assert.equal(
+                  output.match(/swarmready\(no-policy-suppression\)/gu)?.length,
+                  directives,
+                  output,
+                );
+                assert.equal(
+                  output.match(/swarmready\(require-suppression-reason\)/gu)?.length,
+                  directives,
+                  output,
+                );
+              }
             });
           }
         },

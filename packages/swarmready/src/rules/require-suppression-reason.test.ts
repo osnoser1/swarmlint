@@ -142,6 +142,10 @@ void test("the reason guard reports blanket disables in both ESLint modes", () =
       guard.expectInvalid(`/* ${prefix}-disable -- x */\r\nexport {};`, fix);
       guard.expectInvalid(`export {}; // ${prefix}-disable-line\r\n`, fix);
       guard.expectInvalid(
+        ` /* ${prefix}-disable */ // ${prefix}-disable-line\nexport {};`,
+        "Directive at 1:2.",
+      );
+      guard.expectInvalid(
         `/* ${prefix}-disable no-alert, swarmready/require-suppression-reason -- x */\r\nexport {};`,
         fix,
       );

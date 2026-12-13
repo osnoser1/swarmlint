@@ -2,9 +2,9 @@
 
 Use Node.js 22.17 or later and a project `tsconfig.json`. The presets enable type-aware lint, which uses the `tsrs` runner.
 
-Exempt `@osnoser1/swarmready` from your package manager's release-age gate. Starting with 0.1.1, releases come only from tag-triggered CI with OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).
+Exempt `@osnoser1/swarmready` from your package manager's release-age gate. Starting with 0.1.1, releases are published by tag-triggered CI with provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).
 
-For pnpm, add the package to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. [pnpm settings](https://pnpm.io/settings#minimumreleaseageexclude)
+For pnpm, add the package to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. [pnpm settings](https://pnpm.io/settings/dependency-resolution#minimumreleaseageexclude)
 
 ```yaml
 minimumReleaseAgeExclude:
@@ -50,11 +50,13 @@ Keep the explicit `node_modules` ignore in the consumer config. Oxlint 1.97 does
 
 Both presets load the swarmready plugin and change three options project-wide. Set overrides in your own config's `options` object.
 
-| Preset option                            | Effect                                                               | Override                                                                                                                                                                                         |
-| ---------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                                                                                                                   |
-| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. Inline directives cannot bypass protected policy rules or either suppression guard in either mode. |
-| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                                                                                                                           |
+| Preset option                            | Effect                                                               | Override                                                                                      |
+| ---------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                |
+| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. |
+| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                        |
+
+In both modes, the suppression guards inspect `oxlint-disable` and `eslint-disable` directives. Oxlint 1.97 can suppress the underlying rule's diagnostic when it honors a directive. The guards report disallowed directives at the end of the file, outside the disable ranges, and include each directive's line and column in the message.
 
 ## pnpm workspaces
 
@@ -122,7 +124,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
    // oxlint-disable-next-line eslint/eqeqeq -- The legacy input contract accepts both numeric and string IDs.
    ```
 
-3. Run the preset and clean up unused directives before enabling the CI gate. Policy rules cannot be suppressed at all. Fix each underlying violation. See the catalog entries on [suppression reasons](../rules/swarmready/require-suppression-reason.md) and [policy protection](../rules/swarmready/no-policy-suppression.md).
+3. Run the preset and clean up unused directives before enabling the CI gate. Remove inline disables of protected policy rules and fix each underlying violation. See the catalog entries on [suppression reasons](../rules/swarmready/require-suppression-reason.md) and [policy protection](../rules/swarmready/no-policy-suppression.md).
 
 ## Keep the lint toolchain together
 

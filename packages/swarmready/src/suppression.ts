@@ -7,12 +7,11 @@ export const policyRule = "swarmready/no-policy-suppression";
 
 type Suppression = {
   node: Comment;
-  form: string;
   rules: string[];
   hasReason: boolean;
 };
 
-const prefix = /^\s*(?:oxlint|eslint)-(disable(?:-next-line|-line)?)(?=\s|$)/u;
+const prefix = /^\s*(?:oxlint|eslint)-disable(?:-next-line|-line)?(?=\s|$)/u;
 // The JS API skips multiline disable-line comments and parses fewer separators
 // than Oxlint's native disable-directive matcher.
 const nativeSeparator = /--|(?<=\s)-(?=\s)/u;
@@ -28,7 +27,6 @@ export function getSuppression(node: Comment): Suppression | undefined {
     separator?.[0] === "--" && /\s$/u.test(list) && /^\s+\S/u.test(tail.slice(separator.index + 2));
   return {
     node,
-    form: match[1] ?? "disable",
     rules: list
       .split(/[,\s]+/u)
       .filter(Boolean)
@@ -38,21 +36,17 @@ export function getSuppression(node: Comment): Suppression | undefined {
 }
 
 export function reportDisable(
-  context: Pick<Context, "report">,
+  context: Pick<Context, "report"> & { sourceCode: Pick<Context["sourceCode"], "lines"> },
   directive: Suppression,
   message: string,
 ): void {
-  const { loc } = directive.node;
-  // Oxlint 1.97 excludes these edges from the directive's suppression range.
-  // Next-line directives already leave the entire comment outside that range.
-  switch (directive.form) {
-    case "disable":
-      context.report({ loc: { start: loc.start, end: loc.start }, message });
-      break;
-    case "disable-line":
-      context.report({ loc: { start: loc.end, end: loc.end }, message });
-      break;
-    default:
-      context.report({ loc, message });
-  }
+  // A neighboring directive can suppress a report at the comment edge.
+  // Oxlint 1.97's disable ranges exclude the zero-width position at EOF.
+  const { lines } = context.sourceCode;
+  const end = { line: lines.length, column: (lines.at(-1) ?? "").length };
+  const { line, column } = directive.node.loc.start;
+  context.report({
+    loc: { start: end, end },
+    message: `${message} Directive at ${line}:${column + 1}.`,
+  });
 }
