@@ -1,0 +1,31 @@
+---
+id: typescript/return-await
+kind: lint
+verdict: adopt
+applies-to: [typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent returns a promise through a local try block and accidentally moves rejection outside the catch or cleanup boundary.
+
+## Configuration
+
+Set `"typescript/return-await": ["error", "in-try-catch"]` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
+
+## Message contract
+
+Identify the affected return. Use `return await operation()` where the local error handler or cleanup owns settlement. Return the promise directly where the caller owns it and the rule requires it.
+
+## Evidence
+
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/return-await).
+
+## Cost
+
+Oxlint 1.97.0 reported 0 diagnostics with the default in-try-catch option at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.033 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+
+## Exceptions
+
+Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.

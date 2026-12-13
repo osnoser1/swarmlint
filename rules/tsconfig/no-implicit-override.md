@@ -1,0 +1,31 @@
+---
+id: tsconfig/no-implicit-override
+kind: lint
+verdict: adopt
+applies-to: [typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent renames a base method while leaving an unmarked subclass method behind as an unrelated declaration.
+
+## Configuration
+
+Set `"compilerOptions": { "noImplicitOverride": true }` in `tsconfig.json`. Run `pnpm exec tsc --noEmit` or the project's equivalent compiler check in CI.
+
+## Message contract
+
+Name the overriding member. Add `override` if it intentionally implements the base member, or rename the subclass member if it is independent.
+
+## Evidence
+
+[TypeScript compiler option](https://www.typescriptlang.org/tsconfig/#noImplicitOverride). [Engine rollout](https://github.com/osnoser1/agent-orchestration/issues/735).
+
+## Cost
+
+0 additional compiler errors when enabling the check in isolation with tsrs 7.1.0-rc.3 over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tsconfig.json) at `92b121a`. Compiler runtime delta: not measured.
+
+## Exceptions
+
+Retain the existing callback or interface contract where required. Scope generated or fixture code separately when its compiler contract differs.

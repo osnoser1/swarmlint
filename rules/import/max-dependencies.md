@@ -1,0 +1,31 @@
+---
+id: import/max-dependencies
+kind: lint
+verdict: adopt
+applies-to: [javascript, typescript]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent keeps adding imports to a module that already coordinates unrelated collaborators.
+
+## Configuration
+
+Set `"import/max-dependencies": ["error", {"max": 10, "ignoreTypeImports": false}]` under `rules` in `.oxlintrc.json`. Include `"import"` in `plugins`.
+
+## Message contract
+
+Name the file, count and limit. Extract a distinct responsibility into a focused module while keeping its real dependencies direct.
+
+## Evidence
+
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/import/max-dependencies).
+
+## Cost
+
+Oxlint 1.97.0 reported 0 diagnostics at the default limit of 10 imports at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.016 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+
+## Exceptions
+
+A composition root may need a narrow override at a measured limit. Preserve direct imports and avoid creating a barrel for the count.
