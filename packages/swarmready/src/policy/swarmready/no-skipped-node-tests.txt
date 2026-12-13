@@ -1,0 +1,1 @@
+use a tracked quarantine or an explicit capability check
