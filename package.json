@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node tools/ci/actionlint.ts && node tools/ci/workflow-entries.ts && node tools/check.ts",
+    "check": "node tools/check.ts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "node tools/lint.ts",

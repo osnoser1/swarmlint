@@ -27,12 +27,12 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
-      - run: pnpm lint
-      - run: pnpm typecheck
       - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ~/.cache/swarmready-actionlint/*.tar.gz
-          key: actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}
+          key: actionlint-${{ hashFiles('tools/lint-checks/actionlint.ts') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: pnpm lint
+      - run: pnpm typecheck
       - run: pnpm test
         env:
           SWARMREADY_ACTIONLINT_IT: "1"

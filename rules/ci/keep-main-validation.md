@@ -20,11 +20,11 @@ If a main-branch run is superseded, inspect the concurrency group in the workflo
 
 ## Evidence
 
-[GitHub documents that only one run per concurrency group can be pending by default](https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency). The approach was also proposed in agent-orchestration #379. No cancelled main run was observed in the ten swarmready executions sampled in the audit. This entry records a precaution awaiting incident evidence.
+[GitHub documents that only one run per concurrency group can be pending by default](https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency). The `discourage` verdict recommends avoiding a shared group for default branch validation based on this documented behavior. It records a precaution without an observed incident.
 
 ## Cost
 
-Two workflow configuration lines and no extra local process. The audit observed three PR cancellations after 6–9 s in its sample of twelve recent runs. Main pushes retain their full validation cost.
+Two workflow configuration lines and no extra local process. Main pushes retain their full validation cost.
 
 ## Exceptions
 

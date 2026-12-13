@@ -1,10 +1,23 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const version = "1.7.12";
+const rerun = "node tools/lint-checks/actionlint.ts";
+const retryDelays = [250, 1000];
 const checksums: Record<string, string> = {
   linux_amd64: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8",
   linux_arm64: "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6",
@@ -20,7 +33,7 @@ async function download(archive: string, checksum: string): Promise<Buffer> {
   const url = `https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}`;
   for (let attempt = 1; ; attempt++) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      const response = await fetch(url, { signal: AbortSignal.timeout(2500) });
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error(`HTTP ${response.status} downloading ${archive}`);
@@ -29,7 +42,13 @@ async function download(archive: string, checksum: string): Promise<Buffer> {
       if (!verified(bytes, checksum)) throw new Error(`SHA-256 mismatch for ${archive}`);
       return bytes;
     } catch (error) {
-      if (attempt === 3) throw error;
+      const backoff = retryDelays[attempt - 1];
+      if (backoff === undefined) {
+        throw new Error(
+          `Download failed (${String(error)}). Place ${url} in the directory set by SWARMREADY_ACTIONLINT_CACHE and rerun ${rerun}`,
+        );
+      }
+      await delay(backoff);
     }
   }
 }
@@ -57,11 +76,25 @@ async function archivePath(cache: string, scratch: string): Promise<string> {
   return input;
 }
 
+async function cleanStaleRuns(cache: string): Promise<void> {
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  const entries = await readdir(cache, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(".run-")) continue;
+    const directory = path.join(cache, entry.name);
+    const info = await stat(directory).catch(() => undefined);
+    if (info !== undefined && info.mtimeMs < cutoff) {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}
+
 async function lint(): Promise<void> {
   const cache =
     process.env.SWARMREADY_ACTIONLINT_CACHE ??
     path.join(homedir(), ".cache", "swarmready-actionlint");
   await mkdir(cache, { recursive: true });
+  await cleanStaleRuns(cache);
   const scratch = await mkdtemp(path.join(cache, ".run-"));
   try {
     const archive = await archivePath(cache, scratch);
@@ -85,10 +118,18 @@ async function lint(): Promise<void> {
         result.error?.message ?? `actionlint exited with ${result.signal ?? result.status}`,
       );
     }
-    for (const line of output.split("\n").filter(Boolean)) {
-      console.error(
-        `${line}. Correct the reported workflow syntax or expression, then run node tools/ci/actionlint.ts.`,
-      );
+    const findings = output.split("\n").filter(Boolean);
+    const full = process.argv.includes("--full");
+    const shown = full ? findings : findings.slice(0, 10);
+    const suffix = `. Correct the workflow and run ${rerun}.`;
+    const limit = 200 - suffix.length;
+    for (const line of shown) {
+      const message = !full && line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+      console.error(message + suffix);
+    }
+    const omitted = findings.length - shown.length;
+    if (!full && (omitted > 0 || shown.some((line) => line.length > limit))) {
+      console.error(`${omitted} findings omitted. Run ${rerun} --full for complete diagnostics.`);
     }
     process.exitCode = result.status ?? 1;
   } finally {
@@ -99,7 +140,7 @@ async function lint(): Promise<void> {
 if (import.meta.main) {
   await lint().catch((error: unknown) => {
     console.error(
-      `tools/ci/actionlint.ts:1: ${String(error).replaceAll(/\s+/gu, " ")}. Run pnpm check with tar and GitHub release access on Linux or macOS (x64 or ARM64).`,
+      `tools/lint-checks/actionlint.ts:1: ${String(error).replaceAll(/\s+/gu, " ")}. Run ${rerun} with tar on Linux or macOS (x64 or ARM64).`,
     );
     process.exitCode = 1;
   });

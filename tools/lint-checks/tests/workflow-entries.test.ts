@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { checkWorkflowEntries } from "./workflow-entries.ts";
+import { checkWorkflowEntries } from "../workflow-entries.ts";
 
 await test("checks static workflow and composite action entries, ignoring quoted examples", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "workflow-entries-"));
@@ -63,3 +63,43 @@ await test("checks static workflow and composite action entries, ignoring quoted
     ],
   );
 });
+
+for (const [name, run] of Object.entries({
+  recursive: "pnpm -r run missing",
+  "recursive long flag": "pnpm --recursive run missing",
+  directory: "pnpm --dir other run missing",
+  "directory short flag": "pnpm -C other run missing",
+  optional: "pnpm run --if-present missing",
+  parallel: "pnpm --parallel run missing",
+  stream: "pnpm --stream run missing",
+  "repeated filters": "pnpm --filter example -F example run missing",
+  "directory change": "cd other && pnpm run missing",
+  "generated dist": "node dist/missing.js",
+  "generated build": "node src/../build/missing.js",
+  "generated out": "./out/missing",
+  "generated dependency": "node node_modules/example/missing.js",
+  heredoc: "cat <<'EOF'\npnpm run missing\nEOF",
+})) {
+  await test(`skips ${name}`, async (t) => {
+    const root = await mkdtemp(path.join(tmpdir(), "workflow-entries-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await mkdir(path.join(root, ".github/workflows"), { recursive: true });
+    await writeFile(path.join(root, "package.json"), '{"name":"example","scripts":{}}');
+    const steps = [
+      run,
+      "pnpm --silent run missing-real",
+      "pnpm --filter=example run missing-filter",
+      "pnpm -F example run missing-short",
+    ];
+    await writeFile(
+      path.join(root, ".github/workflows/test.yml"),
+      `jobs:\n  check:\n    steps:\n${steps.map((step) => `      - run: ${JSON.stringify(step)}\n`).join("")}`,
+    );
+    assert.deepEqual(
+      (await checkWorkflowEntries(root)).map(
+        (error) => error.match(/package script "([^"]+)"/u)?.[1],
+      ),
+      ["missing-real", "missing-filter", "missing-short"],
+    );
+  });
+}

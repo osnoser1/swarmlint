@@ -36,7 +36,7 @@
       "files": [
         "tools/git.ts",
         "tools/lint.ts",
-        "tools/ci/actionlint.ts",
+        "tools/lint-checks/actionlint.ts",
         "tools/**/*.process.test.ts",
         "packages/swarmready/src/test/rule-harness.ts"
       ],
