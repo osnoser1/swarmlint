@@ -12,7 +12,7 @@ An agent gets a check failure with no source location or repair path and has to 
 
 ## Configuration
 
-Print one line per custom finding as `file:line: tool(rule): <what fails>. <admissible alternative or exact command>`. Use `oxlint --format=agent` in agent loops. JSON may expose the same fields for automation. Exit 1 on blocking violations. Keep headroom notices advisory, and configure lint rules as errors or off.
+Print one line per custom finding as `file:line: tool(rule): <what fails>. <admissible alternative or exact command>`. Use `oxlint --format=agent` in agent loops. Use a shared tool prefix and end failed runs with a `Next:` line naming the admissible alternative or exact command. Keep successful checks silent, except for a one-line aggregate summary when useful. Cap long lists and provide a full-output option or log path. Offer `--json` for automation. Exit 0 for advisory findings and 1 for blocking findings.
 
 ## Message contract
 
@@ -20,11 +20,11 @@ Show the observed value and limit when applicable. Example output: `src/parser.t
 
 ## Evidence
 
-[External checker study](https://arxiv.org/abs/2611.29162) measured valid repair rising from 39% to 84%. [Ablation study](https://arxiv.org/abs/2607.14167) found that admissible alternatives accounted for most of the gain in its TextWorld tasks. [t3code's severity decision](https://github.com/pingdotgg/t3code/pull/53486) treats rules as errors or off.
+[External checker study](https://arxiv.org/abs/2611.29162) measured valid repair rising from 39% to 84%. [Ablation study](https://arxiv.org/abs/2607.14167) measured a 42–44 percentage-point repair gain from admissible alternatives, with similar results for JSON and concise prose. [t3code's severity decision](https://github.com/pingdotgg/t3code/pull/53486) treats rules as errors or off.
 
 ## Cost
 
-[The engine had four diagnostic styles](https://github.com/osnoser1/agent-orchestration/issues/739) to normalize. t3code counted 93 non-blocking lint warnings before its migration. Lint runtime delta: not measured.
+[The engine had four diagnostic styles](https://github.com/osnoser1/agent-orchestration/issues/739) to normalize. t3code counted 93 non-blocking lint warnings before its migration. In a 13-finding fixture, the repository check printed 10 findings, one omission notice, and two closing lines. The median wall time for three local `pnpm --silent check` runs was 0.35 s with compact output and 0.40 s before the change.
 
 ## Exceptions
 

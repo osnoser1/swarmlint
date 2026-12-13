@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export function repositoryRoot(): string {
@@ -35,4 +35,18 @@ export function runCommand(command: string, args: string[], cwd: string): Comman
     );
   }
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+export async function runCommandAsync(
+  command: string,
+  args: string[],
+  cwd: string,
+): Promise<CommandResult> {
+  return new Promise((resolve) => {
+    execFile(command, args, { cwd, maxBuffer: 128 * 1024 * 1024 }, (error, stdout, stderr) => {
+      const status = typeof error?.code === "number" ? error.code : error === null ? 0 : 1;
+      const detail = error !== null && typeof error.code !== "number" ? error.message : "";
+      resolve({ status, stdout, stderr: [stderr, detail].filter(Boolean).join("\n") });
+    });
+  });
 }
