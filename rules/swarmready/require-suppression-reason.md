@@ -21,7 +21,7 @@ An agent suppresses a checker to get green CI and leaves future editors unable t
 }
 ```
 
-Load the [`@osnoser1/swarmready` JS plugin](../../packages/swarmready/src/index.ts), set `swarmready/require-suppression-reason` to `error`, and set the required `options.respectEslintDisableDirectives` to `false` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule requires a nonempty inline `-- <reason>` on `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error` directives. It rejects directives that disable the reason check itself, including blanket disables. Pair it with unused-directive reporting and `swarmready/no-policy-suppression`.
+Load the [`@swarm-ax/swarmready` JS plugin](../../packages/swarmready/src/index.ts), set `swarmready/require-suppression-reason` to `error`, and set the required `options.respectEslintDisableDirectives` to `false` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule requires a nonempty inline `-- <reason>` on `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error` directives. It rejects directives that disable the reason check itself, including blanket disables. Pair it with unused-directive reporting and `swarmready/no-policy-suppression`.
 
 ## Message contract
 
@@ -29,7 +29,7 @@ Point at the directive. Append `-- <reason>` to explain the blocked repair or re
 
 ## Evidence
 
-[t3code implementation](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/require-suppression-reason.ts) is the port target and also accepts an explanation on the preceding line. [Engine scope](https://github.com/osnoser1/agent-orchestration/issues/738) specifies the inline format.
+[t3code implementation](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/require-suppression-reason.ts) is the port target and also accepts an explanation on the preceding line. [Engine scope](https://github.com/swarm-ax/agent-orchestration/issues/738) specifies the inline format.
 
 ## Cost
 

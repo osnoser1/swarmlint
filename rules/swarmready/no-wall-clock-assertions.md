@@ -19,7 +19,7 @@ An agent checks elapsed wall time in a test and creates a failure when parallel 
 }
 ```
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-wall-clock-assertions` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Trace elapsed durations computed by subtracting a live timestamp into Node assertions (including `t.assert`), `assert`, and `expect` matchers. Locally bound durations and comparisons are covered. Checks of timestamp types, date values, and injected clocks are allowed. The rule recognizes `Date` samples under an explicitly enabled and advanced mock in the same block.
+Load the `@swarm-ax/swarmready` JS plugin and set `swarmready/no-wall-clock-assertions` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Trace elapsed durations computed by subtracting a live timestamp into Node assertions (including `t.assert`), `assert`, and `expect` matchers. Locally bound durations and comparisons are covered. Checks of timestamp types, date values, and injected clocks are allowed. The rule recognizes `Date` samples under an explicitly enabled and advanced mock in the same block.
 
 For measured runs, `runtimeFilePattern` replaces the default `.perf.test.*` and `.perf.spec.*` filename pattern. Supply a regular expression string matched against the file path in the rule options.
 
@@ -29,7 +29,7 @@ Name the elapsed-time assertion. Inject a clock, advance mock timers, and assert
 
 ## Evidence
 
-[t3code wall-clock rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-wall-clock-in-tests.ts). [Engine test-timing rules and follow-ups](https://github.com/osnoser1/agent-orchestration/issues/716).
+[t3code wall-clock rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-wall-clock-in-tests.ts). [Engine test-timing rules and follow-ups](https://github.com/swarm-ax/agent-orchestration/issues/716).
 
 ## Cost
 

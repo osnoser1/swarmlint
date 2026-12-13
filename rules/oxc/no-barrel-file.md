@@ -37,7 +37,7 @@ Name the barrel and the affected import. Replace wildcard re-exports with explic
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics at threshold 10 in a repeat probe at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). Lint runtime delta: not measured.
+Oxlint 1.97.0 reported 0 diagnostics at threshold 10 in a repeat probe at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). Lint runtime delta: not measured.
 
 ## Exceptions
 

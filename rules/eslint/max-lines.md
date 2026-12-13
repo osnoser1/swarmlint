@@ -33,11 +33,11 @@ Print the path, line count and limit. Split the file at a responsibility boundar
 
 ## Evidence
 
-[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-lines). [The engine's file-size check](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/max-lines.ts) used the same ceiling. A sibling repo applied 400 lines of code with different counting options (PR #814).
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-lines). [The engine's file-size check](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/max-lines.ts) used the same ceiling. A sibling repo applied 400 lines of code with different counting options (PR #814).
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics at 400 lines at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.043 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+Oxlint 1.97.0 reported 0 diagnostics at 400 lines at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.043 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
 
 ## Exceptions
 

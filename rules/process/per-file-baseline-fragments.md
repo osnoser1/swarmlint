@@ -20,7 +20,7 @@ Name the source path, threshold, and fragment when present. Refactor to meet the
 
 ## Evidence
 
-A sibling repo's shared baseline caused 6 of 10 recent merge-queue conflict ejections (PR #814, commit `684199e689`). [Engine policy decision](https://github.com/osnoser1/agent-orchestration/issues/729) removes baselines from its small TypeScript engine.
+A sibling repo's shared baseline caused 6 of 10 recent merge-queue conflict ejections (PR #814, commit `684199e689`). [Engine policy decision](https://github.com/swarm-ax/agent-orchestration/issues/729) removes baselines from its small TypeScript engine.
 
 ## Cost
 

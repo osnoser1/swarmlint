@@ -22,7 +22,7 @@ Agents running the same integration tests on a shared host collide on a fixed TC
 }
 ```
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-fixed-listen-ports` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to tests and fixture listeners. The rule resolves local compile-time constants, including strings and options objects with a `port` property. Port zero and nonnumeric socket paths are allowed.
+Load the `@swarm-ax/swarmready` JS plugin and set `swarmready/no-fixed-listen-ports` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to tests and fixture listeners. The rule resolves local compile-time constants, including strings and options objects with a `port` property. Port zero and nonnumeric socket paths are allowed.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
 
@@ -32,7 +32,7 @@ Name the fixed port. Call `server.listen(0)`, await the listening event, and rea
 
 ## Evidence
 
-A sibling repo enforces ephemeral listeners in PR #815. [Engine test-timing rules and follow-ups](https://github.com/osnoser1/agent-orchestration/issues/716) records additional cases involving constants and strings.
+A sibling repo enforces ephemeral listeners in PR #815. [Engine test-timing rules and follow-ups](https://github.com/swarm-ax/agent-orchestration/issues/716) records additional cases involving constants and strings.
 
 ## Cost
 

@@ -20,11 +20,11 @@ Name the type-only import. Use `import type { Name }` and run the compiler check
 
 ## Evidence
 
-[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/consistent-type-imports). [The engine compiler configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tsconfig.json) sets `verbatimModuleSyntax`. [Engine rollout discussion](https://github.com/osnoser1/agent-orchestration/issues/735) records why the extra lint gate was omitted.
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/consistent-type-imports). [The engine compiler configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tsconfig.json) sets `verbatimModuleSyntax`. [Engine rollout discussion](https://github.com/swarm-ax/agent-orchestration/issues/735) records why the extra lint gate was omitted.
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). Lint runtime delta: not measured.
+Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). Lint runtime delta: not measured.
 
 ## Exceptions
 

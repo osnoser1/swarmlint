@@ -22,7 +22,7 @@ An agent starts an external process in a unit test, making the test depend on ex
 }
 ```
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-unit-child-processes` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to unit tests and test helpers. Detect actual Node child-process calls through named, namespace, CommonJS, and dynamic import bindings, and the `Bun.spawn` and `Bun.spawnSync` APIs. The rule also follows aliases created with `node:util`’s `promisify`.
+Load the `@swarm-ax/swarmready` JS plugin and set `swarmready/no-unit-child-processes` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to unit tests and test helpers. Detect actual Node child-process calls through named, namespace, CommonJS, and dynamic import bindings, and the `Bun.spawn` and `Bun.spawnSync` APIs. The rule also follows aliases created with `node:util`’s `promisify`.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
 
@@ -32,7 +32,7 @@ Name the process call. Inject a process adapter and assert against a fake, or mo
 
 ## Evidence
 
-[Engine test-timing plugin](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs) includes this check. [t3code's integration test guidance](https://github.com/pingdotgg/t3code/pull/53201) shows how to cover real process behavior in a dedicated harness.
+[Engine test-timing plugin](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs) includes this check. [t3code's integration test guidance](https://github.com/pingdotgg/t3code/pull/53201) shows how to cover real process behavior in a dedicated harness.
 
 ## Cost
 

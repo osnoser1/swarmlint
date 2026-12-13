@@ -19,7 +19,7 @@ An agent uses a file's presence as a readiness signal and a concurrent reader ob
 }
 ```
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-file-handoff-by-existence` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to tests that coordinate subprocesses or asynchronous work. The rule recognizes filesystem existence and access checks in loop conditions, retry loops that break on readiness, and callbacks to `waitFor`, `waitUntil`, and `poll`.
+Load the `@swarm-ax/swarmready` JS plugin and set `swarmready/no-file-handoff-by-existence` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to tests that coordinate subprocesses or asynchronous work. The rule recognizes filesystem existence and access checks in loop conditions, retry loops that break on readiness, and callbacks to `waitFor`, `waitUntil`, and `poll`.
 
 ## Message contract
 
@@ -27,7 +27,7 @@ Name the existence poll. Await a readiness message from the writer on IPC or pub
 
 ## Evidence
 
-[Engine scope and false-positive inventory](https://github.com/osnoser1/agent-orchestration/issues/716). A sibling repo ported a matching test rule in PR #815.
+[Engine scope and false-positive inventory](https://github.com/swarm-ax/agent-orchestration/issues/716). A sibling repo ported a matching test rule in PR #815.
 
 ## Cost
 

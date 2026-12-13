@@ -19,7 +19,7 @@ An agent inserts a large fixed delay in a real-runtime test, raising its CI cost
 }
 ```
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-long-fixed-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Report statically resolved real timer delays of 1,000 ms or more, including in process and integration tests. The rule follows aliases created with `node:util`’s `promisify`. Override the threshold with `["error", {"maxFixedSleepMs": 1500}]`. Use a positive finite number of milliseconds.
+Load the `@swarm-ax/swarmready` JS plugin and set `swarmready/no-long-fixed-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Report statically resolved real timer delays of 1,000 ms or more, including in process and integration tests. The rule follows aliases created with `node:util`’s `promisify`. Override the threshold with `["error", {"maxFixedSleepMs": 1500}]`. Use a positive finite number of milliseconds.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
 
@@ -29,7 +29,7 @@ Name the sleep and duration. Await a completion signal or use bounded backoff wi
 
 ## Evidence
 
-[Engine timing plugin](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs) sets the default threshold. [t3code's real-time wait rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-real-time-wait-in-tests.ts) covers the broader unit-test case.
+[Engine timing plugin](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs) sets the default threshold. [t3code's real-time wait rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-real-time-wait-in-tests.ts) covers the broader unit-test case.
 
 ## Cost
 

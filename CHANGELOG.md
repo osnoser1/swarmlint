@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+### Changed
+
+- Rename the npm package from `@osnoser1/swarmready` to `@swarm-ax/swarmready`.
+- **BREAKING:** Replace the dev dependency, update Oxlint `extends` paths to use `node_modules/@swarm-ax/swarmready/presets/`, and update any package-specific release-age exclusions. The `swarmready/...` rule IDs stay the same.
+
 ## 0.1.1
 
 ### Fixed

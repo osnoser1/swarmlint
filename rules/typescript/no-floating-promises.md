@@ -35,7 +35,7 @@ Name the promise-producing expression. Await or return it, or attach a rejection
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 additional diagnostics with the rule already enabled by correctness at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.313 ms in one combined-rule run on `92b121a`. The base run recorded 0.293 ms for the same rule.
+Oxlint 1.97.0 reported 0 additional diagnostics with the rule already enabled by correctness at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.313 ms in one combined-rule run on `92b121a`. The base run recorded 0.293 ms for the same rule.
 
 ## Exceptions
 

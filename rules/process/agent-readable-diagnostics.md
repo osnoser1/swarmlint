@@ -24,7 +24,7 @@ Show the observed value and limit when applicable. Example output: `src/parser.t
 
 ## Cost
 
-[The engine had four diagnostic styles](https://github.com/osnoser1/agent-orchestration/issues/739) to normalize. t3code counted 93 non-blocking lint warnings before its migration. Lint runtime delta: not measured.
+[The engine had four diagnostic styles](https://github.com/swarm-ax/agent-orchestration/issues/739) to normalize. t3code counted 93 non-blocking lint warnings before its migration. Lint runtime delta: not measured.
 
 ## Exceptions
 

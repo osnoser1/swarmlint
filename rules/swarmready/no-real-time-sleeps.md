@@ -19,7 +19,7 @@ An agent adds a fixed wait to a unit test, consuming CI wall time and still raci
 }
 ```
 
-Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-real-time-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Detect global and Node callback or promise timers, including aliased `scheduler.wait()` and `scheduler.yield()`. The rule follows aliases created with `node:util`’s `promisify`. A global timer is controlled when its block sets up the matching Node, Vitest, or Jest mock, schedules the timer, and advances the mock in the next statement.
+Load the `@swarm-ax/swarmready` JS plugin and set `swarmready/no-real-time-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Detect global and Node callback or promise timers, including aliased `scheduler.wait()` and `scheduler.yield()`. The rule follows aliases created with `node:util`’s `promisify`. A global timer is controlled when its block sets up the matching Node, Vitest, or Jest mock, schedules the timer, and advances the mock in the next statement.
 
 Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
 
@@ -29,7 +29,7 @@ Name the wait. Advance a fake timer with the test runner or await a readiness pr
 
 ## Evidence
 
-[t3code's real-time wait rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-real-time-wait-in-tests.ts). [Engine test-timing rules and follow-ups](https://github.com/osnoser1/agent-orchestration/issues/716).
+[t3code's real-time wait rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-real-time-wait-in-tests.ts). [Engine test-timing rules and follow-ups](https://github.com/swarm-ax/agent-orchestration/issues/716).
 
 ## Cost
 

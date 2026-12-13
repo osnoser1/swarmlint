@@ -14,7 +14,7 @@ An agent ports a compatibility-sensitive pattern directly to JavaScript and chan
 
 Configure this rule locally. Its settings depend on the repository.
 
-Load `@osnoser1/swarmready` in `jsPlugins` and set `"swarmready/no-raw-regex": "error"` in an override for parity-sensitive modules. See [this repository's Oxlint config](../../.oxlintrc.json) for scoped activation. The rule checks regex literals and reads of the global `RegExp` constructor, including dot access, static bracket access, and destructuring from `globalThis`, Node's `global`, `window`, or `self`. Aliases are reported where they acquire the constructor. Set `["error", {"alternative": "compatPattern from './patterns.ts'"}]` to name the project's wrapper in the diagnostic. The default refers to the project's compatibility wrapper.
+Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/no-raw-regex": "error"` in an override for parity-sensitive modules. See [this repository's Oxlint config](../../.oxlintrc.json) for scoped activation. The rule checks regex literals and reads of the global `RegExp` constructor, including dot access, static bracket access, and destructuring from `globalThis`, Node's `global`, `window`, or `self`. Aliases are reported where they acquire the constructor. Set `["error", {"alternative": "compatPattern from './patterns.ts'"}]` to name the project's wrapper in the diagnostic. The default refers to the project's compatibility wrapper.
 
 String literals and templates in the first argument to `match`, `matchAll`, and `search` bypass the wrapper. The check also covers literal separators and search strings in `split`, `replace`, and `replaceAll` to surface native matching choices during a parity port. JavaScript treats those string arguments as literal text. The rule matches method names syntactically and does not resolve receiver types or trace pattern variables.
 
@@ -24,7 +24,7 @@ Point to the pattern or constructor access and name the configured compatibility
 
 ## Evidence
 
-[Engine parity guard](https://github.com/osnoser1/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/regex-rule.mjs). [Known gaps](https://github.com/osnoser1/agent-orchestration/issues/673).
+[Engine parity guard](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/regex-rule.mjs). [Known gaps](https://github.com/swarm-ax/agent-orchestration/issues/673).
 
 ## Cost
 
