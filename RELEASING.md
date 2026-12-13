@@ -20,6 +20,8 @@ Use an authorized npm account and complete the interactive 2FA/OTP prompt. After
 
 ## Tag releases
 
+Ship a release whenever `main` contains a releasable change.
+
 Before the first tag release, the release coordinator configures two GitHub prerequisites. npm checks the repository, workflow, and environment, so GitHub must enforce access to the release tags.
 
 - Under **Settings** → **Environments**, create `npm-release`. Under **Deployment branches and tags**, select **Selected branches and tags**. Use **Add deployment branch or tag rule**, set **Ref type** to **Tag**, enter `v*`, and click **Add rule**. Keep `v*` as the only deployment rule. [Managing GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
@@ -34,7 +36,3 @@ git tag vX.Y.Z <sha> && git push origin vX.Y.Z
 ```
 
 The workflow verifies the tag and tests the tarball before the `npm-release` job publishes it with OIDC and provenance. Once trusted publishing works, enable **Require two-factor authentication and disallow tokens** under **Publishing access** in the npm package settings.
-
-## Release timing
-
-After publishing, record the registry publish time in UTC and the earliest time the release clears pnpm's default release-age check (publish time plus 24 hours) in the GitHub release notes or the changelog. Use `npm view @osnoser1/swarmready time --json` to get the registry timestamp. Avoid publishing a patch shortly before a consumer rollout unless it fixes a defect that affects that rollout.

@@ -4,6 +4,7 @@ This repository is maintained by agents, for agents. It is public.
 
 - **Privacy:** never name private repositories, customers, people, or internal hosts. Cite incidents from other projects anonymized ("a sibling repo"), with their numbers. Before every commit, run `grep -ci -f ~/.config/agent-orchestration/private-terms.txt` over the diff; the result must be 0.
 - **One file per rule under `rules/`.** Never add a central list that every change must edit; indexes are generated.
+- **Swarm compatibility:** every rule, check, template, and documented procedure must work while many agents change the repository concurrently. Avoid manual coordination steps, timing etiquette, and central lists. Prefer generated files, per-file fragments, CI checks, and automated updates. A suggestion that requires people or agents to coordinate by hand is `discourage` at most.
 - **Evidence:** every `adopt` or `avoid` verdict cites evidence and a measured cost. Opinions without evidence are `discourage` at most.
 - **Messages:** a rule's diagnostic must name the admissible alternative or the exact command, not just the failure.
 - **No baselines by default.** Adopters fix violations outright when the codebase is small enough. A baseline, if unavoidable, is one fragment per source file, and on a merge conflict the lower value wins.

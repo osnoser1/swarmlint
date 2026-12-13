@@ -33,6 +33,7 @@ Links to sources: papers, vendor guidance, or anonymized incidents with numbers.
 ## Cost
 
 Measured violations or failures found when adopted in a real codebase, plus runtime cost if any.
+Include friction for concurrent agents, such as merge conflicts and serialized steps.
 
 ## Exceptions
 

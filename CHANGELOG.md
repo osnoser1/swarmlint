@@ -10,6 +10,8 @@
 
 - Explain why consumers need an explicit dependency exclusion and include compact block directives in the migration inventory (#26).
 
+- Document package-specific release-age exemptions for pnpm and Bun, grouped updates for exact pins, and guardrail costs for concurrent agents.
+
 ## 0.1.0
 
 - Add the evidence-backed guardrail catalog covering lint, repository checks, and agent workflows.

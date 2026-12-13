@@ -1,19 +1,31 @@
 # Adopt swarmready
 
-Use Node.js 22.17 or later and a project `tsconfig.json`. Install the plugin and its Oxlint peers with one of these commands. The presets enable type-aware lint, which uses the `tsrs` runner.
+Use Node.js 22.17 or later and a project `tsconfig.json`. The presets enable type-aware lint, which uses the `tsrs` runner.
+
+Exempt `@osnoser1/swarmready` from your package manager's release-age gate. Starting with 0.1.1, releases come only from tag-triggered CI with OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).
+
+For pnpm, add the package to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. [pnpm settings](https://pnpm.io/settings#minimumreleaseageexclude)
+
+```yaml
+minimumReleaseAgeExclude:
+  - "@osnoser1/swarmready"
+```
+
+For Bun, add the package to `minimumReleaseAgeExcludes` in the `[install]` section of `bunfig.toml`. [Bun settings](https://bun.com/docs/runtime/bunfig#install-minimumreleaseageexcludes)
+
+```toml
+[install]
+minimumReleaseAgeExcludes = ["@osnoser1/swarmready"]
+```
+
+Install the plugin with an exact version and use [grouped Dependabot updates](#keep-the-lint-toolchain-together) to bump the pin automatically.
 
 ```sh
 pnpm add -DE @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 ```sh
-npm install -D @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
-```
-
-With pnpm 11 or later, plan for a new Swarmready release to clear the default `minimumReleaseAge` after 24 hours. Each patch starts a new 24-hour window for consumers tracking `latest`. Keep the exact version you piloted in your manifest and upgrade deliberately. Check the registry publish time for a version with the command below. [pnpm 11 release notes](https://pnpm.io/blog/releases/11.0)
-
-```sh
-npm view @osnoser1/swarmready time --json
+npm install --save-dev --save-exact @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 Use `base` for TypeScript projects. Add this to the project's `.oxlintrc.json`:
@@ -123,8 +135,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    cooldown:
-      default-days: 7
     groups:
       oxlint:
         patterns:
