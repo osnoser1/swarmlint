@@ -4,7 +4,6 @@ kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
 blocking: true
-status: planned
 ---
 
 ## Agent failure it prevents
@@ -13,7 +12,9 @@ An agent inserts a large fixed delay in a real-runtime test, raising its CI cost
 
 ## Configuration
 
-Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-long-fixed-sleeps` to `error`. Detect fixed timer delays in runtime tests. The reference engine flags delays at or above 1,000 ms. Keep this rule useful in opt-in process tests where unit-test timer bans do not apply.
+Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-long-fixed-sleeps` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Report statically resolved real timer delays of 1,000 ms or more, including in process and integration tests. The rule follows aliases created with `node:util`’s `promisify`. Override the threshold with `["error", {"maxFixedSleepMs": 1500}]`. Use a positive finite number of milliseconds.
+
+Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
 
 ## Message contract
 
@@ -25,8 +26,8 @@ Name the sleep and duration. Await a completion signal or use bounded backoff wi
 
 ## Cost
 
-The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. A sibling repo found fixed timers in 44 test files and attributed 14% of red CI minutes to flaky tests (PR #815, commit `9be57cce1`). Lint runtime delta: not measured.
+A sibling repo found fixed timers in 44 test files and attributed 14% of red CI minutes to flaky tests (PR #815, commit `9be57cce1`). Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 0 in the public t3code checkout (`9742513fc9`, excluding `.repos/`), and 5 in a sibling repo. Median `pnpm lint` across five interleaved runs rose from 0.69 s on `5941a87` to 0.75 s with all eight rules enabled. The first scope-aware callback can absorb Oxlint’s shared scope construction, so use the whole-preset delta for comparison.
 
 ## Exceptions
 
-Permit a fixed delay only in a dedicated test of real timer or timeout behavior, with a documented reason.
+A process, integration, end-to-end, or performance test of real timer behavior can place `// timing-exception: no-long-fixed-sleeps #1234 <reason>` on the line immediately before the wait. Each marker applies to the single call named by its rule and location.

@@ -4,7 +4,6 @@ kind: lint
 verdict: adopt
 applies-to: [typescript, node, tests]
 blocking: true
-status: planned
 ---
 
 ## Agent failure it prevents
@@ -13,7 +12,9 @@ An agent starts an external process in a unit test, making the test depend on ex
 
 ## Configuration
 
-Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/no-unit-child-processes` to `error`. Apply to unit tests and test helpers that execute external processes. Keep explicit process contract tests in the process-test lane.
+Load the `@osnoser1/swarmready` JS plugin and set `swarmready/no-unit-child-processes` to `error` in test overrides, as in [the repository Oxlint configuration](../../.oxlintrc.json). Apply to unit tests and test helpers. Detect actual Node child-process calls through named, namespace, CommonJS, and dynamic import bindings, and the `Bun.spawn` and `Bun.spawnSync` APIs. The rule also follows aliases created with `node:util`’s `promisify`.
+
+Set `runtimeFilePattern` to a regular expression string in the rule options to match a custom runtime lane by file path. The default matches `.process`, `.integration`, `.e2e`, and `.perf` before `.test.*` or `.spec.*`.
 
 ## Message contract
 
@@ -25,8 +26,8 @@ Name the process call. Inject a process adapter and assert against a fake, or mo
 
 ## Cost
 
-The existing engine rule reported 0 diagnostics over `src` and `tooling` at `92b121a` in an Oxlint 1.97.0 probe. Lint runtime delta: not measured.
+Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc772276`, `src` and `tooling`), 119 in the public t3code checkout (`9742513fc9`, excluding `.repos/`), and 256 in a sibling repo. Median `pnpm lint` across five interleaved runs rose from 0.69 s on `5941a87` to 0.75 s with all eight rules enabled. The first scope-aware callback can absorb Oxlint’s shared scope construction, so use the whole-preset delta for comparison.
 
 ## Exceptions
 
-Tests that specifically validate the process contract belong in the process lane and must own cleanup.
+Keep explicit process contracts in `*.process.test.ts` and own teardown. The rule also permits child-process calls in integration, end-to-end, and performance test files.
