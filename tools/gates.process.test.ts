@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { runCommandAsync } from "./git.ts";
 
@@ -88,56 +91,147 @@ await test("gates summarize success and retain capped failure output", async (t)
   t.after(() => rm(path.dirname(testFailure.log), { recursive: true, force: true }));
 });
 
-await test(
-  "gates time out sleeping scripts and their descendants",
-  { timeout: 5000 },
-  async (t) => {
-    const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-gates-timeout-"));
-    t.after(() => rm(cwd, { recursive: true, force: true }));
-    assert.equal((await runCommandAsync("git", ["init", "--quiet"], cwd)).status, 0);
-    for (const file of ["gates.ts", "git.ts", "diagnostic.ts"]) {
-      await copyFile(new URL(`./${file}`, import.meta.url), path.join(cwd, file));
-    }
-    await writeFile(
-      path.join(cwd, "fixture.js"),
-      `import { spawn } from "node:child_process";
+async function processFixture(t: TestContext): Promise<string> {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-gates-timeout-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  assert.equal((await runCommandAsync("git", ["init", "--quiet"], cwd)).status, 0);
+  for (const file of ["gates.ts", "git.ts", "diagnostic.ts"]) {
+    await copyFile(new URL(`./${file}`, import.meta.url), path.join(cwd, file));
+  }
+  await writeFile(
+    path.join(cwd, "fixture.js"),
+    `import { spawn } from "node:child_process";
      import { writeFileSync } from "node:fs";
      const name = process.argv[2];
-     writeFileSync(name + ".pid", String(process.pid));
-     if (name === "parent") spawn(process.execPath, ["fixture.js", "grandchild"], { stdio: "inherit" });
-     setTimeout(() => {}, 4500);`,
-    );
-    await writeFile(
-      path.join(cwd, "package.json"),
-      JSON.stringify({
-        type: "module",
-        scripts: {
-          "format:check": "node fixture.js direct",
-          lint: "node fixture.js parent",
-          typecheck: "node -e ''",
-          check: "node -e ''",
-          test: "node -e ''",
-        },
-      }),
-    );
-    const result = await runCommandAsync(
-      "env",
-      ["SWARMREADY_GATE_TIMEOUT_MS=1000", process.execPath, "gates.ts", "--json"],
-      cwd,
-    );
-    assert.equal(result.status, 2, result.stdout + result.stderr);
-    for (const check of ["format:check", "lint"]) {
-      assert.match(
-        result.stdout,
-        new RegExp(`"check":"${check}","severity":"error","problem":"Timed out after 1000 ms`, "u"),
-      );
+     if (name === "parent") {
+       spawn(process.execPath, ["fixture.js", "grandchild"], { stdio: "inherit" });
+     }
+     if (name === "escape-parent" && process.env.GATE_TEST_ESCAPE === "1") {
+       // On Linux, detached starts the child in a new session (setsid).
+       const escaped = spawn(process.execPath, ["fixture.js", "escaped"], {
+         detached: true, stdio: "inherit",
+       });
+       writeFileSync("escaped.pid", String(escaped.pid));
+       escaped.unref();
+     }
+     if (name !== "escaped") writeFileSync(name + ".pid", String(process.pid));
+     setTimeout(() => {}, 60000);`,
+  );
+  await writeFile(
+    path.join(cwd, "package.json"),
+    JSON.stringify({
+      type: "module",
+      scripts: {
+        "format:check": "node fixture.js direct",
+        lint: "node fixture.js parent",
+        typecheck: "node fixture.js escape-parent",
+        check: "node -e ''",
+        test: "node -e ''",
+      },
+    }),
+  );
+  return cwd;
+}
+
+async function fixturePid(cwd: string, name: string): Promise<number | undefined> {
+  try {
+    const pid = Number(await readFile(path.join(cwd, `${name}.pid`), "utf8"));
+    return pid > 0 ? pid : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+async function assertStopped(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    // A container's PID 1 may leave killed descendants as zombies.
+    const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "");
+    if (/^State:\s+Z/mu.test(status)) return;
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      throw error;
     }
-    for (const name of ["direct", "parent", "grandchild"]) {
-      const pid = Number(await readFile(path.join(cwd, `${name}.pid`), "utf8"));
-      // A container's PID 1 may leave killed descendants as zombies.
-      const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "");
-      if (status !== "") assert.match(status, /^State:\s+Z/mu);
-      else assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    await delay(20);
+  }
+  assert.fail(`Fixture process ${pid} survived gate shutdown.`);
+}
+
+await test(
+  "gates time out even when a descendant in a new session holds the pipes",
+  {
+    timeout: 25000,
+  },
+  async (t) => {
+    const cwd = await processFixture(t);
+    try {
+      const result = await runCommandAsync(
+        "env",
+        [
+          "SWARMREADY_GATE_TIMEOUT_MS=5000",
+          "GATE_TEST_ESCAPE=1",
+          process.execPath,
+          "gates.ts",
+          "--json",
+        ],
+        cwd,
+        15000,
+      );
+      assert.equal(result.timedOut, false, result.stdout + result.stderr);
+      assert.equal(result.status, 2, result.stdout + result.stderr);
+      for (const check of ["format:check", "lint", "typecheck"]) {
+        assert.match(
+          result.stdout,
+          new RegExp(
+            `"check":"${check}","severity":"error","problem":"Timed out after 5000 ms`,
+            "u",
+          ),
+        );
+      }
+      for (const name of ["direct", "parent", "grandchild", "escape-parent"]) {
+        const pid = await fixturePid(cwd, name);
+        if (pid !== undefined) await assertStopped(pid);
+      }
+      const escaped = await fixturePid(cwd, "escaped");
+      assert.ok(
+        escaped !== undefined,
+        "The escaped process must start to exercise inherited pipes.",
+      );
+      process.kill(escaped, 0);
+    } finally {
+      const escaped = await fixturePid(cwd, "escaped");
+      if (escaped !== undefined) process.kill(escaped, "SIGKILL");
     }
   },
 );
+
+await test("SIGTERM shuts down all active gate groups", { timeout: 25000 }, async (t) => {
+  const cwd = await processFixture(t);
+  const controller = new AbortController();
+  const gate = spawn(process.execPath, ["gates.ts"], {
+    cwd,
+    env: { ...process.env, SWARMREADY_GATE_TIMEOUT_MS: "60000", GATE_TEST_ESCAPE: "0" },
+    stdio: "ignore",
+  });
+  const exited = once(gate, "exit");
+  t.after(() => {
+    controller.abort();
+    gate.kill("SIGTERM");
+  });
+  const deadline = performance.now() + 15000;
+  const pids: number[] = [];
+  for (const name of ["direct", "parent", "grandchild", "escape-parent"]) {
+    let pid = await fixturePid(cwd, name);
+    while (pid === undefined && performance.now() < deadline) {
+      await delay(20, undefined, { signal: controller.signal });
+      pid = await fixturePid(cwd, name);
+    }
+    assert.ok(pid !== undefined, `The ${name} process did not become ready.`);
+    pids.push(pid);
+  }
+  assert.ok(gate.kill("SIGTERM"));
+  assert.deepEqual(await exited, [143, null]);
+  await Promise.all(pids.map(assertStopped));
+});

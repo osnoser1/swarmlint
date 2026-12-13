@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { parseOptions, printReport, reportCliError } from "./diagnostic.ts";
-import { repositoryRoot, runCommandAsync } from "./git.ts";
+import { killActiveCommandGroups, repositoryRoot, runCommandAsync } from "./git.ts";
 
 const cheapGates = ["format:check", "lint", "typecheck", "check"];
 const lineLimit = 40;
@@ -126,5 +126,19 @@ async function reportResults(
 }
 
 if (import.meta.main) {
-  await main().catch((error: unknown) => reportCliError("gates", error));
+  const stop = (exitCode: number) => {
+    killActiveCommandGroups();
+    // An escaped descendant may still hold the pipes open after the signal.
+    process.exit(exitCode);
+  };
+  const interrupt = () => stop(130);
+  const terminate = () => stop(143);
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  try {
+    await main().catch((error: unknown) => reportCliError("gates", error));
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+  }
 }

@@ -24,6 +24,12 @@
   },
   "overrides": [
     {
+      "files": ["tools/gates.ts"],
+      "rules": {
+        "unicorn/no-process-exit": "off"
+      }
+    },
+    {
       "files": ["tools/git.ts"],
       "rules": {
         "swarmready/no-direct-process-group-signals": "off"

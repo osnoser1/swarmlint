@@ -3,6 +3,19 @@ import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const maxBuffer = 128 * 1024 * 1024;
+const activeGroups = new Set<number>();
+
+function kill(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+export function killActiveCommandGroups(): void {
+  for (const pid of activeGroups) kill(-pid);
+}
 
 export function repositoryRoot(): string {
   const root = git(
@@ -49,16 +62,22 @@ export async function runCommandAsync(
   return new Promise((resolve) => {
     const child = spawn(command, args, { cwd, detached: timeout > 0 });
     const pid = child.pid;
+    if (pid !== undefined && timeout > 0) activeGroups.add(pid);
     let timedOut = false;
     let executionError: Error | undefined;
+    let drainTimer: NodeJS.Timeout | undefined;
     const stop = () => {
-      if (pid === undefined) return;
-      try {
-        if (timeout > 0) process.kill(-pid, "SIGKILL");
-        else process.kill(pid, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
+      if (pid !== undefined) kill(timeout > 0 ? -pid : pid);
+      // A descendant outside the group can keep the pipes open after the child exits.
+      drainTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        if (child.exitCode !== null || child.signalCode !== null) {
+          finish(child.exitCode, child.signalCode);
+        } else {
+          child.once("exit", finish);
+        }
+      }, 500);
     };
     const capture = (stream: Readable, name: string) =>
       captureOutput(stream, () => {
@@ -75,11 +94,15 @@ export async function runCommandAsync(
       timeout > 0 && pid !== undefined
         ? setTimeout(() => {
             timedOut = true;
-            stop();
+            if (drainTimer === undefined) stop();
           }, timeout)
         : undefined;
-    child.once("close", (status, signal) => {
+    function finish(status: number | null, signal: NodeJS.Signals | null) {
+      child.off("close", finish);
+      child.off("exit", finish);
       clearTimeout(timer);
+      clearTimeout(drainTimer);
+      if (pid !== undefined && timeout > 0) activeGroups.delete(pid);
       const detail = executionError?.message ?? (signal === null ? "" : `Terminated by ${signal}.`);
       resolve({
         status: timedOut || executionError !== undefined ? 2 : (status ?? 1),
@@ -88,7 +111,8 @@ export async function runCommandAsync(
         executionError: timedOut || executionError !== undefined || status === null,
         timedOut,
       });
-    });
+    }
+    child.once("close", finish);
   });
 }
 
