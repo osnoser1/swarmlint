@@ -15,7 +15,7 @@ type Harness = {
   valid: (name: string, source: string) => void;
   invalid: (name: string, source: string, message: string) => void;
   expectValid: (source: string) => void;
-  expectInvalid: (source: string, message: string) => void;
+  expectInvalid: (source: string, message: string, report?: "diagnostic" | "plugin-error") => void;
 };
 
 export function ruleHarness(
@@ -57,11 +57,17 @@ export function ruleHarness(
     assert.equal(output, "");
   }
 
-  function expectInvalid(source: string, message: string): void {
+  function expectInvalid(
+    source: string,
+    message: string,
+    report?: "diagnostic" | "plugin-error",
+  ): void {
     const { status, output } = run(source);
     assert.equal(status, 1, output);
     assert.ok(output.includes(`swarmready(${rule})`) || output.includes(id), output);
     assert.ok(output.includes(message), output);
+    if (report === "diagnostic") assert.doesNotMatch(output, /Error running JS plugin/u);
+    if (report === "plugin-error") assert.match(output, /Error running JS plugin/u);
   }
 
   return {

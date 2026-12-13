@@ -34,3 +34,7 @@ git tag vX.Y.Z <sha> && git push origin vX.Y.Z
 ```
 
 The workflow verifies the tag and tests the tarball before the `npm-release` job publishes it with OIDC and provenance. Once trusted publishing works, enable **Require two-factor authentication and disallow tokens** under **Publishing access** in the npm package settings.
+
+## Release timing
+
+After publishing, record the registry publish time in UTC and the earliest time the release clears pnpm's default release-age check (publish time plus 24 hours) in the GitHub release notes or the changelog. Use `npm view @osnoser1/swarmready time --json` to get the registry timestamp. Avoid publishing a patch shortly before a consumer rollout unless it fixes a defect that affects that rollout.

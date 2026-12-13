@@ -1,6 +1,6 @@
 {
   "name": "@osnoser1/swarmready",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Make your repo swarm-ready with an Oxlint plugin and generated presets.",
   "keywords": [
     "agents",

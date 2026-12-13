@@ -161,3 +161,25 @@ rule.valid(
   "ignores JSDoc text that Oxlint does not treat as a directive",
   "/** oxlint-disable */\nexport {};",
 );
+
+void test("reports a bare ESLint block without a plugin error", () => {
+  rule.expectInvalid(
+    "/* eslint-disable */\nexport {};",
+    "Replace the blanket disable",
+    "diagnostic",
+  );
+});
+
+void test("reports all bare ESLint directive forms as normal diagnostics", () => {
+  const fixtures = [
+    "/* eslint-disable*/\r\nexport {};",
+    "// eslint-disable -- fixture\r\nexport {};",
+    "export {}; // eslint-disable-line",
+    "export {}; /* eslint-disable-line*/",
+    "// eslint-disable-next-line\r\nexport {};",
+    "/* eslint-disable-next-line -- fixture*/\r\nexport {};",
+  ];
+  for (const fixture of fixtures) {
+    rule.expectInvalid(fixture, "Replace the blanket disable", "diagnostic");
+  }
+});

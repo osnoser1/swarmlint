@@ -3,11 +3,17 @@
 Use Node.js 22.17 or later and a project `tsconfig.json`. Install the plugin and its Oxlint peers with one of these commands. The presets enable type-aware lint, which uses the `tsrs` runner.
 
 ```sh
-pnpm add -D @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+pnpm add -DE @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 ```sh
-npm install -D @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+npm install -D @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+```
+
+With pnpm 11 or later, plan for a new Swarmready release to clear the default `minimumReleaseAge` after 24 hours. Each patch starts a new 24-hour window for consumers tracking `latest`. Keep the exact version you piloted in your manifest and upgrade deliberately. Check the registry publish time for a version with the command below. [pnpm 11 release notes](https://pnpm.io/blog/releases/11.0)
+
+```sh
+npm view @osnoser1/swarmready time --json
 ```
 
 Use `base` for TypeScript projects. Add this to the project's `.oxlintrc.json`:
@@ -28,22 +34,22 @@ For a Node.js CLI or library, use `node-cli` to include the Node-specific rules:
 }
 ```
 
-Keep the explicit `node_modules` ignore. When scanning a pnpm project from its root, Oxlint 1.97 can otherwise descend into the dependency store under `node_modules/.pnpm` and report diagnostics in installed dependencies.
+Keep the explicit `node_modules` ignore in the consumer config. Oxlint 1.97 does not inherit `ignorePatterns` from extended configs. When `.gitignore` leaves `node_modules` unexcluded, Oxlint can scan installed dependencies with any package manager.
 
 Both presets load the swarmready plugin and change three options project-wide. Set overrides in your own config's `options` object.
 
-| Preset option                            | Effect                                                               | Override                                                                                      |
-| ---------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                |
-| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. |
-| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                        |
+| Preset option                            | Effect                                                               | Override                                                                                                                                         |
+| ---------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                                                                   |
+| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. They can also suppress the Swarmready diagnostics. |
+| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                                                                           |
 
 ## pnpm workspaces
 
 Install the tooling at the workspace root:
 
 ```sh
-pnpm add -Dw @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+pnpm add -DEw @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 Keep one `.oxlintrc.json` at the root so `extends` resolves relative to the root install. Apply package-specific rules with root-relative `overrides`:
@@ -95,7 +101,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
 1. Before enabling the preset in CI, inventory the existing directives in tracked source files:
 
    ```sh
-   git grep -n -E 'eslint-disable(-next-line|-line)?([[:space:]]|$)' -- '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts'
+   git grep -n -E 'eslint-disable(-next-line|-line)?([[:space:]]|\*/|$)' -- '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts'
    ```
 
 2. Fix the underlying code and remove the directive where possible. For a necessary exception, narrow it to the rule and line and use `// oxlint-disable-next-line <plugin/rule> -- <reason>`. For example:

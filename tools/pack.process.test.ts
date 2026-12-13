@@ -83,6 +83,8 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
     );
     await writeFile(path.join(cwd, "clean.ts"), "export const clean = 1 === Number(1);\n");
 
+    await writeFile(path.join(cwd, "blanket.ts"), "/* eslint-disable */\nexport {};\n");
+
     const lint = ["run", "--silent", "lint", "--"];
     for (const preset of ["base", "node-cli"]) {
       await configure(cwd, preset);
@@ -96,6 +98,13 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
         preset === "node-cli",
         output,
       );
+
+      const blanket = runCommand("npm", [...lint, "blanket.ts"], cwd);
+      const blanketOutput = blanket.stdout + blanket.stderr;
+      assert.equal(blanket.status, 1, blanketOutput);
+      assert.doesNotMatch(blanketOutput, /Error running JS plugin/u);
+      assert.match(blanketOutput, /swarmready\(no-policy-suppression\)/u);
+      assert.match(blanketOutput, /swarmready\(require-suppression-reason\)/u);
 
       assertSuccess(runCommand("npm", [...lint, "clean.ts"], cwd));
     }

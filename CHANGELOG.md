@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+### Fixed
+
+- Report bare ESLint disable directives through both suppression rules in the default presets without aborting the JS plugin (#25).
+
+### Changed
+
+- Explain why consumers need an explicit dependency exclusion and include compact block directives in the migration inventory (#26).
+
 ## 0.1.0
 
 - Add the evidence-backed guardrail catalog covering lint, repository checks, and agent workflows.
