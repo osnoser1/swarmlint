@@ -1,1 +1,1 @@
-use the repository's signalGroup function and keep direct signals in the process-group owner
+use the process-group owner's signaling function and keep direct group signals in the owner

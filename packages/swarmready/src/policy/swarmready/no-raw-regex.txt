@@ -1,1 +1,1 @@
-use the compatibility wrapper for pattern matching or configure the owning wrapper as the reviewed exception
+use the project's configured compatibility wrapper for patterns, or move an intentional literal separator or search string to a named constant

@@ -26,7 +26,7 @@ Name the index and re-exported module. Replace the internal barrel dependency wi
 
 ## Cost
 
-A sibling audit counted 279 re-exports in 92 application indexes. An Oxlint 1.97.0 inventory for all index files in the scanned paths reported 0 diagnostics in the agent-orchestration engine at `cc772276` and 135 in t3code application and tooling at `9742513fc9`. The scans covered 35 and 6,605 files respectively before public-entrypoint exclusions. The rule took 0.542 ms over 10 callbacks in this repository's `oxlint --debug=timings` run.
+A sibling audit counted 279 re-exports in 92 application indexes. An Oxlint 1.97.0 inventory for all index files in the scanned paths reported 0 diagnostics in the agent-orchestration engine at `cc772276` and 135 in t3code application and tooling at `9742513fc9`. The scans covered 35 and 6,605 files respectively before public-entrypoint exclusions. In a standalone t3code inventory run, `oxlint --debug=timings` reported 0.640 ms over 155 callbacks. This repository's exact public-entrypoint exclusion leaves no internal indexes to time locally.
 
 ## Exceptions
 

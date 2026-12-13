@@ -141,10 +141,7 @@
   },
   "overrides": [
     {
-      "files": [
-        "**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
-        "packages/swarmready/src/{policy,rule-id,suppression}.ts"
-      ],
+      "files": ["**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
       "excludeFiles": ["packages/swarmready/src/index.ts"],
       "rules": { "swarmready/no-internal-barrels": "error" }
     },

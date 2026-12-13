@@ -1,8 +1,7 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-const patternMethods = new Set(["match", "matchAll", "search", "split", "replace", "replaceAll"]);
-const message =
-  "Use the compatibility wrapper for pattern matching, such as pythonRegex from src/parity/regex.ts.";
+const patternMethods = new Set(["match", "matchAll", "search"]);
+const globalObjects = new Set(["globalThis", "global", "window", "self"]);
 
 function propertyName(node: ESTree.Node, computed: boolean): string | undefined {
   if (!computed && node.type === "Identifier") return node.name;
@@ -10,16 +9,52 @@ function propertyName(node: ESTree.Node, computed: boolean): string | undefined 
   return undefined;
 }
 
+function isInstanceCheck(node: ESTree.Node): boolean {
+  const parent = node.parent;
+  if (parent?.type === "BinaryExpression")
+    return parent.operator === "instanceof" && parent.right === node;
+  return (
+    (parent?.type === "TSAsExpression" ||
+      parent?.type === "TSNonNullExpression" ||
+      parent?.type === "TSSatisfiesExpression" ||
+      parent?.type === "TSTypeAssertion" ||
+      parent?.type === "ParenthesizedExpression") &&
+    parent.expression === node &&
+    isInstanceCheck(parent)
+  );
+}
+
+function patternMessage(method: string | undefined, wrapperMessage: string): string | undefined {
+  if (method === undefined) return undefined;
+  if (patternMethods.has(method)) return wrapperMessage;
+  if (method === "split")
+    return "Use a named string constant for the literal separator passed to split.";
+  if (method === "replace" || method === "replaceAll") {
+    return `Use a named string constant for the literal search text passed to ${method}.`;
+  }
+  return undefined;
+}
+
 export default defineRule({
   meta: {
     type: "problem",
     docs: { description: "Use a compatibility wrapper for regular expressions and patterns." },
+    schema: [
+      {
+        type: "object",
+        properties: { alternative: { type: "string", pattern: "\\S" } },
+        additionalProperties: false,
+      },
+    ],
   },
   create(context) {
+    const option = context.options[0] as { alternative?: string } | undefined;
+    const alternative = option?.alternative?.trim() ?? "";
+    const wrapper = alternative === "" ? "the project's compatibility wrapper" : alternative;
+    const message = `Use ${wrapper} for pattern matching.`;
     const { sourceCode } = context;
 
-    function isGlobal(node: ESTree.Node | null, name: string): boolean {
-      if (node?.type !== "Identifier" || node.name !== name) return false;
+    function isGlobal(node: ESTree.Node): boolean {
       return sourceCode
         .getScope(node)
         .references.some(
@@ -30,8 +65,12 @@ export default defineRule({
         );
     }
 
+    function isGlobalObject(node: ESTree.Node | null): boolean {
+      return node?.type === "Identifier" && globalObjects.has(node.name) && isGlobal(node);
+    }
+
     function checkDestructure(pattern: ESTree.Node, value: ESTree.Node | null): void {
-      if (pattern.type !== "ObjectPattern" || !isGlobal(value, "globalThis")) return;
+      if (pattern.type !== "ObjectPattern" || !isGlobalObject(value)) return;
       for (const property of pattern.properties) {
         if (
           property.type === "Property" &&
@@ -52,15 +91,17 @@ export default defineRule({
         if (
           parent === "TSTypeReference" ||
           parent === "TSTypeQuery" ||
-          parent === "TSQualifiedName"
+          parent === "TSQualifiedName" ||
+          isInstanceCheck(node)
         )
           return;
-        if (isGlobal(node, "RegExp")) context.report({ node, message });
+        if (isGlobal(node)) context.report({ node, message });
       },
       MemberExpression(node) {
         if (
           propertyName(node.property, node.computed) === "RegExp" &&
-          isGlobal(node.object, "globalThis")
+          !isInstanceCheck(node) &&
+          isGlobalObject(node.object)
         ) {
           context.report({ node, message });
         }
@@ -81,9 +122,8 @@ export default defineRule({
         }
         const { callee } = node;
         if (callee.type !== "MemberExpression") return;
-        const method = propertyName(callee.property, callee.computed);
-        if (method !== undefined && patternMethods.has(method))
-          context.report({ node: pattern, message });
+        const diagnostic = patternMessage(propertyName(callee.property, callee.computed), message);
+        if (diagnostic !== undefined) context.report({ node: pattern, message: diagnostic });
       },
     };
   },

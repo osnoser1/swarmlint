@@ -32,27 +32,43 @@ function isProperty(node: ESTree.MemberExpression, name: string): boolean {
     : property.type === "Identifier" && property.name === name;
 }
 
-function isProcessObject(source: SourceCode, node: ESTree.Expression): boolean {
-  if (node.type === "MemberExpression") {
+function unwrap(node: ESTree.Node | undefined): ESTree.Node | undefined {
+  if (
+    node?.type === "TSAsExpression" ||
+    node?.type === "TSNonNullExpression" ||
+    node?.type === "TSSatisfiesExpression" ||
+    node?.type === "TSTypeAssertion" ||
+    node?.type === "ParenthesizedExpression"
+  ) {
+    return unwrap(node.expression);
+  }
+  return node;
+}
+
+function isProcessObject(source: SourceCode, receiver: ESTree.Expression): boolean {
+  const node = unwrap(receiver);
+  if (node?.type === "MemberExpression") {
+    const object = unwrap(node.object);
     return (
       isProperty(node, "process") &&
-      node.object.type === "Identifier" &&
-      node.object.name === "globalThis" &&
-      definitionOf(source, node.object) === undefined
+      object?.type === "Identifier" &&
+      object.name === "globalThis" &&
+      definitionOf(source, object) === undefined
     );
   }
-  if (node.type !== "Identifier") return false;
+  if (node?.type !== "Identifier") return false;
   const definition = definitionOf(source, node);
   if (node.name === "process" && definition === undefined) return true;
   const binding = processImport(definition);
   return binding?.type === "ImportDefaultSpecifier" || binding?.type === "ImportNamespaceSpecifier";
 }
 
-function isKill(source: SourceCode, callee: ESTree.Node): boolean {
-  if (callee.type === "MemberExpression") {
+function isKill(source: SourceCode, expression: ESTree.Node): boolean {
+  const callee = unwrap(expression);
+  if (callee?.type === "MemberExpression") {
     return isProperty(callee, "kill") && isProcessObject(source, callee.object);
   }
-  if (callee.type !== "Identifier") return false;
+  if (callee?.type !== "Identifier") return false;
   const binding = processImport(definitionOf(source, callee));
   if (binding?.type !== "ImportSpecifier") return false;
   return (
@@ -65,21 +81,34 @@ export default defineRule({
   meta: {
     type: "problem",
     docs: { description: "Route direct process-group signals through the teardown owner." },
+    schema: [
+      {
+        type: "object",
+        properties: { ownerFunction: { type: "string", pattern: "\\S" } },
+        additionalProperties: false,
+      },
+    ],
   },
   create(context) {
+    const option = context.options[0] as { ownerFunction?: string } | undefined;
+    const configuredOwner = option?.ownerFunction?.trim() ?? "";
+    const owner =
+      configuredOwner === "" ? "the process-group owner's signaling function" : configuredOwner;
     const { sourceCode } = context;
     return {
       CallExpression(node) {
         const [pid] = node.arguments;
+        if (pid === undefined) return;
+        const target = unwrap(pid);
         if (
-          pid?.type !== "UnaryExpression" ||
-          pid.operator !== "-" ||
+          target?.type !== "UnaryExpression" ||
+          target.operator !== "-" ||
           !isKill(sourceCode, node.callee)
         )
           return;
         context.report({
           node,
-          message: `Direct process-group signal via ${sourceCode.getText(node.callee)}(${sourceCode.getText(pid)}). Use the repository's signalGroup function.`,
+          message: `Direct process-group signal via ${sourceCode.getText(node.callee)}(${sourceCode.getText(pid)}). Use ${owner}.`,
         });
       },
     };
