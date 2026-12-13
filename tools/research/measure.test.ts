@@ -30,6 +30,8 @@ void test("measures only the candidate in a detached worktree and preserves exis
     assert.notEqual(worktree, repo);
     assert.equal(git(cwd, "rev-parse", "HEAD").trim(), commit);
     if (args[0] === "install") return { status: 0, stdout: "", stderr: "" };
+    if (args.includes("--version"))
+      return { status: 0, stdout: `${args[1] ?? ""} version\n`, stderr: "" };
     const temporary = path.join(cwd, args[3] ?? "");
     const base = object(parseJson(readText(temporary), temporary));
     assert.deepEqual(base.jsPlugins, [plugin]);
@@ -58,7 +60,17 @@ void test("measures only the candidate in a detached worktree and preserves exis
     },
   ]);
   assert.deepEqual(calls[0], ["install", "--frozen-lockfile"]);
-  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.slice(1, 4), [
+    ["exec", "node", "--version"],
+    ["exec", "oxlint", "--version"],
+    ["exec", "tsrs", "--version"],
+  ]);
+  assert.deepEqual(result.versions, {
+    node: "node version",
+    oxlint: "oxlint version",
+    tsrs: "tsrs version",
+  });
+  assert.equal(calls.length, 6);
   assert.equal(existsSync(worktree), false);
   assert.equal(git(repo, "worktree", "list", "--porcelain"), before);
   assert.equal(git(repo, "status", "--porcelain"), "");
@@ -67,18 +79,20 @@ void test("measures only the candidate in a detached worktree and preserves exis
 void test("collects metric values and measures one compiler flag per run without installing", (context) => {
   const dir = fixture(context);
   const target = repoFixture(dir, { [config]: "{ // JSONC\n }\n" });
-  const candidates = write(dir, "candidates.txt", 'eslint/complexity {"variant":"modified"}');
+  const candidates = write(dir, "candidates.txt", '@eslint/complexity {"variant":"modified"}');
   const tsconfigFlags = write(dir, "flags.txt", "strict\nnoUnusedLocals false\n");
   const calls: string[][] = [];
-  const run: Runner = (_program, args, cwd) => {
-    calls.push(args);
-    if (args[1] === "tsrs")
+  const run: Runner = (program, args, cwd) => {
+    assert.notEqual(program, "pnpm");
+    calls.push([program, ...args]);
+    if (args[0] === "--version") return { status: 0, stdout: `${program} version\n`, stderr: "" };
+    if (program === "tsrs")
       return {
         status: 2,
         stdout: "test.ts(1,1): error TS7006: Parameter implicitly has an any type.\n",
         stderr: "",
       };
-    const temporary = path.join(cwd, args[3] ?? "");
+    const temporary = path.join(cwd, args[1] ?? "");
     const temporaryConfig = object(parseJson(readText(temporary), temporary));
     assert.deepEqual(temporaryConfig.rules, {
       "eslint/complexity": ["error", { max: 1, variant: "modified" }],
@@ -101,9 +115,9 @@ void test("collects metric values and measures one compiler flag per run without
     { flag: "strict", value: true, count: 1 },
     { flag: "noUnusedLocals", value: false, count: 1 },
   ]);
-  assert.deepEqual(calls.slice(1), [
-    ["exec", "tsrs", "--strict", "true", "--noEmit", "--pretty", "false"],
-    ["exec", "tsrs", "--noUnusedLocals", "false", "--noEmit", "--pretty", "false"],
+  assert.deepEqual(calls.slice(4), [
+    ["tsrs", "--strict", "true", "--noEmit", "--pretty", "false"],
+    ["tsrs", "--noUnusedLocals", "false", "--noEmit", "--pretty", "false"],
   ]);
   const value = result.rules[0]?.values?.[0];
   assert.deepEqual(value, {
@@ -123,8 +137,10 @@ void test("removes the detached worktree after command failure", (context) => {
   let worktree = "";
   assert.throws(
     () =>
-      measure({ ...target, config, candidates, noInstall: true }, (_program, _args, cwd) => {
+      measure({ ...target, config, candidates, noInstall: true }, (program, args, cwd) => {
         worktree = path.dirname(cwd);
+        if (args[0] === "--version")
+          return { status: 0, stdout: `${program} version\n`, stderr: "" };
         return { status: 1, stdout: "", stderr: "Unknown plugin." };
       }),
     /Check the base config and rule/u,
@@ -143,7 +159,7 @@ void test(
     const target = repoFixture(dir, {
       [config]: '{"plugins":["typescript"]}',
       "engine/test.ts":
-        "export function lengths(a: number, b: number) { if (a) return a; return b; }\n",
+        "export function lengths(a: number, b: number) { if (a) return a; return b; }\nexport const probe: any = 1;\n",
     });
     const candidates = write(dir, "candidates.txt", "eslint/max-params\neslint/complexity");
     const result = measure({
@@ -163,5 +179,12 @@ void test(
       [2, 2],
     );
     assert.match(result.rules[0]?.timings?.output ?? "", /Rule timings:/u);
+    assert.match(result.versions.oxlint ?? "", /1\.97\.0/u);
+
+    const alias = write(dir, "alias.txt", "@typescript-eslint/no-explicit-any");
+    const aliasRun = measure({ ...target, config, candidates: alias, noInstall: true });
+    assert.deepEqual(aliasRun.rules, [
+      { id: "typescript/no-explicit-any", count: 1, files: { "test.ts": 1 } },
+    ]);
   },
 );

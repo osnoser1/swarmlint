@@ -2,10 +2,11 @@ import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+import { normalizeRuleId } from "../../packages/swarmready/src/rule-id.ts";
 import { repositoryRoot } from "../git.ts";
 import { parseFrontmatter } from "../schema/frontmatter.ts";
 import { git } from "./git.ts";
-import { array, cell, object, parseJson, readText, required, runCli } from "./io.ts";
+import { array, cell, object, parseJson, privateOutput, readText, required, runCli } from "./io.ts";
 
 interface CatalogRule {
   id: string;
@@ -60,6 +61,8 @@ export function gap(root: string, findings: string[], commit?: string): string {
     "# Catalog gap",
     "",
     ...(commit === undefined ? [] : [`Catalog commit: ${commit}`, ""]),
+    "Consumer comparisons use explicit inventory settings. Rules enabled by categories, defaults, or inherited presets require manual review. The unused-directive check is included when inventory can read its explicit configuration.",
+    "",
     ...sections,
     "## Planned rules",
     "",
@@ -84,7 +87,7 @@ function renderFindings(file: string, known: Set<string>, adopted: CatalogRule[]
         );
       }
       const candidate = options === undefined ? id : `${id} ${JSON.stringify(options)}`;
-      return `| ${cell(candidate)} | ${count} | ${known.has(id) ? "present" : "absent"} |`;
+      return `| ${cell(candidate)} | ${count} | ${known.has(normalizeRuleId(id)) ? "present" : "absent"} |`;
     });
     const name = typeof data.repo === "string" ? cell(data.repo) : cell(path.basename(file));
     return [
@@ -110,7 +113,11 @@ function consumer(
   if (typeof repo !== "string" || !Array.isArray(data.enabledRules)) {
     throw new Error("Invalid consumer findings. Regenerate them with pnpm research:inventory.");
   }
-  const enabled = new Set(array(data.enabledRules).filter((value) => typeof value === "string"));
+  const enabled = new Set(
+    array(data.enabledRules)
+      .filter((value) => typeof value === "string")
+      .map(normalizeRuleId),
+  );
   return [
     `## ${cell(repo)}`,
     "",
@@ -147,6 +154,7 @@ function main(): void {
   });
   const inputs = values.findings ?? [];
   required(inputs[0], "--findings");
+  const out = privateOutput(values.out);
   const root = repositoryRoot();
   const ref = values["catalog-commit"];
   const commit =
@@ -154,8 +162,8 @@ function main(): void {
       ? undefined
       : git(root, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim();
   const report = gap(root, inputs, commit);
-  if (values.out === undefined) process.stdout.write(report);
-  else writeFileSync(values.out, report, { flag: "wx" });
+  if (out === undefined) process.stdout.write(report);
+  else writeFileSync(out, report, { flag: "wx" });
 }
 
 if (import.meta.main) runCli(main, usage);

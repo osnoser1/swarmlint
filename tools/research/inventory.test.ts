@@ -87,3 +87,29 @@ void test("reads literal JavaScript settings without evaluating the config or it
   assert.deepEqual(config.jsPlugins[0]?.rules, ["known", "shorthand"]);
   assert.match(config.action ?? "", /Inspect this config/u);
 });
+
+void test("recognizes Oxlint severities, built-in aliases, and the unused-directive check", (context) => {
+  const dir = fixture(context);
+  const { repo } = repoFixture(dir, {
+    ".oxlintrc.json": JSON.stringify({
+      options: { reportUnusedDisableDirectives: "deny" },
+      rules: {
+        "no-console": "deny",
+        "@typescript-eslint/no-explicit-any": "error",
+        "typescript/no-floating-promises": ["deny"],
+        "@eslint/no-debugger": 2,
+        "@n/no-process-env": [1],
+        "eslint/no-alert": "allow",
+      },
+    }),
+  });
+  const repos = write(dir, "repos.txt", repo);
+  assert.deepEqual(inventory(repos).repositories[0]?.enabledRules, [
+    "eslint/no-console",
+    "eslint/no-debugger",
+    "node/no-process-env",
+    "oxlint/report-unused-disable-directives",
+    "typescript/no-explicit-any",
+    "typescript/no-floating-promises",
+  ]);
+});

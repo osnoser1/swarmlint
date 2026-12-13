@@ -5,7 +5,16 @@ import { parseArgs } from "node:util";
 
 import { runCommand } from "../git.ts";
 import { git } from "./git.ts";
-import { cell, listEntries, parseJson, printReport, required, runCli } from "./io.ts";
+import {
+  cell,
+  inside,
+  listEntries,
+  parseJson,
+  printReport,
+  privateOutput,
+  required,
+  runCli,
+} from "./io.ts";
 import type { RuleMeasurement, Runner } from "./measure-rules.ts";
 import { candidates, commandDetails, measureRules, splitEntry } from "./measure-rules.ts";
 
@@ -30,13 +39,9 @@ interface Measurement {
   repo: string;
   commit: string;
   config: string;
+  versions: { node: string; oxlint: string | null; tsrs: string | null };
   rules: RuleMeasurement[];
   tsconfigFlags: FlagMeasurement[];
-}
-
-function inside(root: string, file: string): boolean {
-  const relative = path.relative(root, file);
-  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 export function measure(options: Options, run: Runner = runCommand): Measurement {
@@ -86,10 +91,25 @@ function measureCheckout(
       );
     }
   }
+  const tool: Runner =
+    options.noInstall === true
+      ? run
+      : (command, args, directory) => run("pnpm", ["exec", command, ...args], directory);
+  const node = tool("node", ["--version"], cwd);
+  if (node.status !== 0 || node.stdout.trim() === "") {
+    throw new Error(
+      `Cannot record the Node version. ${commandDetails(node)} Check node --version and retry.`,
+    );
+  }
   return {
     repo: location.source,
     commit: location.commit,
     config: options.config,
+    versions: {
+      node: node.stdout.trim(),
+      oxlint: toolVersion("oxlint", cwd, tool, inputs.entries.length > 0),
+      tsrs: toolVersion("tsrs", cwd, tool, inputs.flags.length > 0),
+    },
     rules: measureRules(
       inputs.entries,
       {
@@ -98,10 +118,24 @@ function measureCheckout(
         perFunction: options.perFunction ?? false,
         timings: options.timings ?? false,
       },
-      run,
+      tool,
     ),
-    tsconfigFlags: inputs.flags.map((entry) => measureFlag(entry, cwd, run)),
+    tsconfigFlags: inputs.flags.map((entry) => measureFlag(entry, cwd, tool)),
   };
+}
+
+function toolVersion(command: string, cwd: string, run: Runner, needed: boolean): string | null {
+  try {
+    const result = run(command, ["--version"], cwd);
+    const version = result.stdout.trim() || result.stderr.trim();
+    if (result.status === 0 && version !== "") return version;
+    throw new Error(
+      `Cannot record the ${command} version. ${commandDetails(result)} Check ${command} --version and retry.`,
+    );
+  } catch (error) {
+    if (needed) throw error;
+    return null;
+  }
 }
 
 function findConfig(checkout: string, relative: string): string {
@@ -132,11 +166,7 @@ function measureFlag(entry: string, cwd: string, run: Runner): FlagMeasurement {
   if (typeof value !== "boolean" && typeof value !== "string" && typeof value !== "number") {
     throw new Error(`Invalid value for ${flag}. Use a JSON string, number, or boolean.`);
   }
-  const result = run(
-    "pnpm",
-    ["exec", "tsrs", `--${flag}`, String(value), "--noEmit", "--pretty", "false"],
-    cwd,
-  );
+  const result = run("tsrs", [`--${flag}`, String(value), "--noEmit", "--pretty", "false"], cwd);
   const output = `${result.stdout}\n${result.stderr}`;
   const errors = [...output.matchAll(/^(?<location>.*?)(?:error TS(?<code>\d+):)/gmu)];
   if (
@@ -148,7 +178,7 @@ function measureFlag(entry: string, cwd: string, run: Runner): FlagMeasurement {
     (result.status !== 0 && errors.length === 0)
   ) {
     throw new Error(
-      `tsrs failed for ${flag}. ${commandDetails(result)} Check the option with pnpm exec tsrs --help.`,
+      `tsrs failed for ${flag}. ${commandDetails(result)} Check the option with tsrs --help.`,
     );
   }
   return { flag, value, count: errors.length };
@@ -188,12 +218,11 @@ function main(): void {
     },
   });
   const repo = required(values.repo, "--repo");
-  if (values.out !== undefined) {
-    const root = realpathSync(git(realpathSync(repo), "rev-parse", "--show-toplevel").trim());
-    const out = path.join(realpathSync(path.dirname(values.out)), path.basename(values.out));
-    if (inside(root, out))
-      throw new Error("Output is inside the target repo. Choose an --out file outside it.");
-  }
+  const target =
+    values.out === undefined
+      ? undefined
+      : git(realpathSync(repo), "rev-parse", "--show-toplevel").trim();
+  const out = privateOutput(values.out, target);
   const result = measure({
     repo,
     commit: required(values.commit, "--commit"),
@@ -204,7 +233,7 @@ function main(): void {
     perFunction: values["per-function"] ?? false,
     timings: values.timings ?? false,
   });
-  printReport(result, markdown(result), values.out);
+  printReport(result, markdown(result), out);
 }
 
 if (import.meta.main) runCli(main, usage);

@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { normalizeRuleId } from "../../packages/swarmready/src/rule-id.ts";
 import { git } from "./git.ts";
 import { array, object, parseJsonc } from "./io.ts";
 
@@ -63,6 +64,15 @@ export function lintConfig(snapshot: Snapshot, file: string, text: string): Lint
     extends: typeof config.extends === "string" ? [config.extends] : array(config.extends),
     categories: object(config.categories),
   };
+  if (oxlint) {
+    const options = script
+      ? object(staticValue(propertyBlocks(text, "options", "{")[0] ?? [], file))
+      : object(config.options);
+    const setting = options.reportUnusedDisableDirectives;
+    if (setting !== undefined) {
+      result.rules.push({ id: "oxlint/report-unused-disable-directives", setting, scope: [] });
+    }
+  }
   if (!json)
     result.action =
       "Inspect this config at the pinned commit for inherited or evaluated rules and options.";
@@ -100,14 +110,14 @@ function rules(config: Record<string, unknown>, scope: string[], oxlint: boolean
 
 function normalizeRule(id: string, oxlint: boolean): string {
   if (!id.includes("/")) return `eslint/${id}`;
-  if (!oxlint && id.startsWith("@typescript-eslint/"))
-    return id.replace("@typescript-eslint/", "typescript/");
+  if (oxlint) return normalizeRuleId(id);
+  if (id.startsWith("@typescript-eslint/")) return id.replace("@typescript-eslint/", "typescript/");
   return id;
 }
 
 export function enabled(setting: unknown): boolean {
   const level: unknown = Array.isArray(setting) ? setting[0] : (object(setting).level ?? setting);
-  return level === "error" || level === "warn" || level === 1 || level === 2;
+  return level === "error" || level === "warn" || level === "deny" || level === 1 || level === 2;
 }
 
 function plugin(snapshot: Snapshot, file: string, entry: unknown): Plugin {

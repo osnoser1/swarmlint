@@ -1,4 +1,26 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+import { repositoryRoot } from "../git.ts";
+
+export function inside(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+export function privateOutput(out: string | undefined, target?: string): string | undefined {
+  if (out === undefined) return undefined;
+  const file = path.join(realpathSync(path.dirname(out)), path.basename(out));
+  if (inside(realpathSync(repositoryRoot()), file)) {
+    throw new Error(
+      "Output is inside the swarmready checkout. Choose an --out file in your private research directory.",
+    );
+  }
+  if (target !== undefined && inside(realpathSync(target), file)) {
+    throw new Error("Output is inside the target repo. Choose an --out file outside it.");
+  }
+  return file;
+}
 
 export function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)

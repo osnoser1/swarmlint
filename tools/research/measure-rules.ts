@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 
+import { normalizeRuleId } from "../../packages/swarmready/src/rule-id.ts";
 import type { CommandResult } from "../git.ts";
-import { runCommand } from "../git.ts";
 import { array, listEntries, object, parseJson, parseJsonc, readText } from "./io.ts";
 
 export type Runner = (command: string, args: string[], cwd: string) => CommandResult;
@@ -38,9 +38,10 @@ const metricPatterns = new Map([
 
 export function candidates(file: string, perFunction: boolean): Candidate[] {
   return listEntries(file).map((entry) => {
-    const [id, raw] = splitEntry(entry);
-    if (!/^(?:@?[\w.-]+\/)*[\w.-]+$/u.test(id)) {
-      throw new Error(`Invalid candidate ${id}. Use an Oxlint rule ID in ${file}.`);
+    const [name, raw] = splitEntry(entry);
+    const id = normalizeRuleId(name);
+    if (!/^(?:@?[\w.-]+\/)*[\w.-]+$/u.test(name)) {
+      throw new Error(`Invalid candidate ${name}. Use an Oxlint rule ID in ${file}.`);
     }
     const options = raw === undefined ? undefined : parseJson(raw, entry);
     if (options !== undefined && object(options) !== options) {
@@ -71,7 +72,7 @@ interface RuleRun {
 export function measureRules(
   entries: Candidate[],
   settings: RuleRun,
-  run: Runner = runCommand,
+  run: Runner,
 ): RuleMeasurement[] {
   const raw = parseJsonc(readText(settings.config), settings.config);
   const base = object(raw);
@@ -80,10 +81,13 @@ export function measureRules(
   }
   const config = `.swarmready-oxlint-${randomUUID()}.json`;
   return entries.map((candidate) => {
-    const rules = { ...object(base.rules), [candidate.id]: setting(candidate) };
+    const rules = Object.fromEntries(
+      Object.entries(object(base.rules)).filter(([id]) => normalizeRuleId(id) !== candidate.id),
+    );
+    rules[candidate.id] = setting(candidate);
     writeFileSync(`${settings.cwd}/${config}`, JSON.stringify({ ...base, rules }));
-    const args = ["exec", "oxlint", "-c", config];
-    const result = run("pnpm", [...args, "-f", "json", "."], settings.cwd);
+    const args = ["-c", config];
+    const result = run("oxlint", [...args, "-f", "json", "."], settings.cwd);
     const measurement = countDiagnostics(candidate, result, settings.perFunction);
     if (settings.timings) measurement.timings = captureTimings(args, settings.cwd, run);
     return measurement;
@@ -101,7 +105,7 @@ function countDiagnostics(
 ): RuleMeasurement {
   if (![0, 1].includes(result.status) || !result.stdout.trimStart().startsWith("{")) {
     throw new Error(
-      `Oxlint failed for ${candidate.id}. ${commandDetails(result)} Check the base config and rule with pnpm exec oxlint --rules.`,
+      `Oxlint failed for ${candidate.id}. ${commandDetails(result)} Check the base config and rule with oxlint --rules.`,
     );
   }
   const output = object(parseJson(result.stdout, `Oxlint output for ${candidate.id}`));
@@ -127,7 +131,7 @@ function countDiagnostics(
 
 function matches(code: unknown, id: string): boolean {
   if (typeof code !== "string") return false;
-  const normalized = code.replace(/^(.+)\(([^()]+)\)$/u, "$1/$2");
+  const normalized = normalizeRuleId(code.replace(/^(.+)\(([^()]+)\)$/u, "$1/$2"));
   if (normalized === id) return true;
   return !id.includes("/") && normalized.slice(normalized.lastIndexOf("/") + 1) === id;
 }
@@ -161,13 +165,12 @@ function captureTimings(
   cwd: string,
   run: Runner,
 ): NonNullable<RuleMeasurement["timings"]> {
-  const result = run("pnpm", [...args, "--debug", "timings", "-f", "default", "."], cwd);
+  const result = run("oxlint", [...args, "--debug", "timings", "-f", "default", "."], cwd);
   const report = `${result.stdout}\n${result.stderr}`.trim();
   const section = report.match(/^Rule timings:.*[^]*/mu)?.[0];
   if ([0, 1].includes(result.status) && section !== undefined) return { output: section };
   return {
-    action:
-      "Timing output unavailable. Run pnpm exec oxlint --debug timings --help to check support.",
+    action: "Timing output unavailable. Run oxlint --debug timings --help to check support.",
   };
 }
 

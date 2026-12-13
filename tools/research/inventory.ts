@@ -7,7 +7,16 @@ import { runCommand } from "../git.ts";
 import { git } from "./git.ts";
 import type { LintConfig } from "./inventory-source.ts";
 import { enabled, lintConfig, readBlob } from "./inventory-source.ts";
-import { cell, listEntries, object, parseJsonc, printReport, required, runCli } from "./io.ts";
+import {
+  cell,
+  listEntries,
+  object,
+  parseJsonc,
+  printReport,
+  privateOutput,
+  required,
+  runCli,
+} from "./io.ts";
 
 interface Tsconfig {
   path: string;
@@ -183,8 +192,9 @@ const usage = "pnpm --silent research:inventory --repos <file> [--out <file>]";
 
 function main(): void {
   const { values } = parseArgs({ options: { repos: { type: "string" }, out: { type: "string" } } });
+  const out = privateOutput(values.out);
   const result = inventory(required(values.repos, "--repos"));
-  printReport(result, markdown(result), values.out);
+  printReport(result, markdown(result), out);
 }
 
 if (import.meta.main) runCli(main, usage);

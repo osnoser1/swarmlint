@@ -34,6 +34,7 @@ void test("compares consumers and candidate counts to a pinned catalog", (contex
   );
   const markdown = gap(repo, [inventory, measure], commit);
   assert.ok(markdown.includes(commit));
+  assert.match(markdown, /categories, defaults, or inherited presets require manual review/u);
   assert.match(markdown, /consumer and absent from the catalog\n\n- another\/unknown/u);
   assert.match(markdown, /absent from the consumer inventory\n\n- eslint\/adopted/u);
   assert.match(markdown, /\| eslint\/candidate \{"max":2\} \| 3 \| absent \|/u);
