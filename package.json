@@ -6,7 +6,7 @@
     "check": "node tools/check.ts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "lint": "pnpm run build && node tools/lint.ts",
+    "lint": "node tools/lint.ts",
     "typecheck": "tsrs --noEmit",
     "test": "node --test \"tools/**/*.test.ts\" \"packages/**/*.test.ts\"",
     "research:measure": "node tools/research/measure.ts",

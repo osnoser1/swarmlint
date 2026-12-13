@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "extends": ["./packages/swarmready/presets/node-cli.json"],
+  "extends": ["./packages/swarmready/presets/node-cli.source.json"],
   "ignorePatterns": ["packages/swarmready/dist/"],
   "options": {
     "typeCheck": true
@@ -23,12 +23,6 @@
     ]
   },
   "overrides": [
-    {
-      "files": ["packages/swarmready/src/index.ts"],
-      "rules": {
-        "swarmready/no-internal-barrels": "off"
-      }
-    },
     {
       "files": [
         "packages/swarmready/src/index.ts",

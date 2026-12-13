@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,12 @@ function assertSuccess(result: CommandResult): void {
 }
 
 async function pack(cwd: string): Promise<string> {
+  const packedTarball = process.env.SWARMREADY_PACK_TARBALL;
+  if (packedTarball !== undefined && packedTarball !== "") {
+    const archive = path.basename(packedTarball);
+    await copyFile(packedTarball, path.join(cwd, archive));
+    return archive;
+  }
   assertSuccess(
     runCommand(
       "pnpm",
@@ -62,7 +68,9 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
         compilerOptions: { strict: true },
       }),
     );
-    assertSuccess(runCommand("npm", ["install", "--no-audit", "--no-fund"], cwd));
+    assertSuccess(
+      runCommand("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], cwd),
+    );
 
     await writeFile(
       path.join(cwd, "bad.ts"),

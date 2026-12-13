@@ -52,7 +52,15 @@ Install `@osnoser1/swarmready`, `oxlint@~1.97.0`, `@oxlint/plugins@~1.97.0`, and
 }
 ```
 
-Use `node-cli.json` for Node.js CLIs and libraries. Both presets load the Swarmready plugin and enable type-aware linting. For release instructions, see [RELEASING.md](RELEASING.md).
+Use `node-cli.json` for Node.js CLIs and libraries. Both presets load the Swarmready plugin and set three global Oxlint options. Override any of them under `options` in your own `.oxlintrc.json`:
+
+| Preset option                            | Behavior                                                                               | Opt out                                                                                                    |
+| ---------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `typeAware: true`                        | Runs rules that use TypeScript types. Install `tsrs` to provide the type-aware runner. | Set `options.typeAware` to `false`.                                                                        |
+| `respectEslintDisableDirectives: false`  | Existing `eslint-disable` comments stop suppressing Oxlint diagnostics.                | Set `options.respectEslintDisableDirectives` to `true`. Swarmready's suppression policy rules still apply. |
+| `reportUnusedDisableDirectives: "error"` | Reports unused disable directives as errors.                                           | Set `options.reportUnusedDisableDirectives` to `"off"`.                                                    |
+
+For release instructions, see [RELEASING.md](RELEASING.md).
 
 ## Checks
 

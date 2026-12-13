@@ -8,7 +8,13 @@ import { readCatalog } from "./schema.ts";
 type Entries = Awaited<ReturnType<typeof readCatalog>>["presets"];
 type Rules = Record<string, unknown>;
 
-function render(entries: Entries, node: boolean): string {
+const variants = [
+  { name: "base", node: false, plugin: "../dist/index.js" },
+  { name: "node-cli", node: true, plugin: "../dist/index.js" },
+  { name: "node-cli.source", node: true, plugin: "../src/index.ts" },
+];
+
+function render(entries: Entries, { node, plugin }: (typeof variants)[number]): string {
   const plugins = new Set<string>();
   const rules: Rules = {};
   const options: Record<string, unknown> = {};
@@ -52,7 +58,7 @@ function render(entries: Entries, node: boolean): string {
           },
         },
         plugins: [...plugins].sort(),
-        jsPlugins: ["../dist/index.js"],
+        jsPlugins: [plugin],
         options,
         rules,
         overrides: [...overrides.values()],
@@ -71,10 +77,10 @@ export async function syncPresets(
   const output = "packages/swarmready/presets";
   const errors: string[] = [];
   if (write) await mkdir(path.join(root, output), { recursive: true });
-  for (const name of ["base", "node-cli"]) {
-    const pathname = `${output}/${name}.json`;
+  for (const preset of variants) {
+    const pathname = `${output}/${preset.name}.json`;
     const file = path.join(root, pathname);
-    const expected = render(entries, name === "node-cli");
+    const expected = render(entries, preset);
     if (write) {
       await writeFile(file, expected);
     } else if ((await readPreset(file)) !== expected) {

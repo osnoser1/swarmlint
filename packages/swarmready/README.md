@@ -1,0 +1,19 @@
+# @osnoser1/swarmready
+
+Make your repo swarm-ready with Oxlint guardrails for suppression policy, module boundaries, and deterministic tests.
+
+Use Node.js 22.17 or later and install the plugin with its TypeScript lint tooling:
+
+```sh
+npm install -D @osnoser1/swarmready oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+```
+
+Add the preset to `.oxlintrc.json` alongside your project `tsconfig.json`:
+
+```json
+{
+  "extends": ["./node_modules/@osnoser1/swarmready/presets/base.json"]
+}
+```
+
+Use `node-cli.json` for Node.js libraries and CLIs. See the [preset options](https://github.com/osnoser1/swarmready#oxlint-presets) and [guardrail catalog](https://github.com/osnoser1/swarmready/tree/main/rules) for details.

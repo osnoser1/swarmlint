@@ -243,6 +243,8 @@ importers:
       '@oxlint/plugins':
         specifier: 1.97.0
         version: 1.97.0
+    linkDirectory: false
+    publishDirectory: .pack
 
 packages:
 

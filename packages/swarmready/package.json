@@ -2,6 +2,16 @@
   "name": "@osnoser1/swarmready",
   "version": "0.1.0",
   "description": "Make your repo swarm-ready with an Oxlint plugin and generated presets.",
+  "keywords": [
+    "agents",
+    "lint",
+    "oxlint",
+    "typescript"
+  ],
+  "homepage": "https://github.com/osnoser1/swarmready#readme",
+  "bugs": {
+    "url": "https://github.com/osnoser1/swarmready/issues"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -10,13 +20,19 @@
   },
   "files": [
     "dist/",
-    "presets/"
+    "presets/base.json",
+    "presets/node-cli.json"
   ],
   "type": "module",
   "exports": {
     ".": "./dist/index.js",
     "./presets/base.json": "./presets/base.json",
-    "./presets/node-cli.json": "./presets/node-cli.json"
+    "./presets/node-cli.json": "./presets/node-cli.json",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "directory": ".pack",
+    "linkDirectory": false
   },
   "scripts": {
     "build": "node ../../tools/package-assets.ts --clean && tsrs -p tsconfig.build.json && node ../../tools/package-assets.ts",
