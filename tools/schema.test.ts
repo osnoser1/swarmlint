@@ -235,5 +235,6 @@ await test("valid frontmatter preserves the rule ID across line endings", () => 
       const content = validRule.replace("typescript/no-console", id).replaceAll("\n", newline);
       assert.deepEqual(validateRule(content, `rules/${id}.md`), { errors: [], id });
     }),
+    { seed: 20261213 },
   );
 });

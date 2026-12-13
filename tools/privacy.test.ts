@@ -129,5 +129,6 @@ await test("diagnostics redact generated private terms irrespective of casing", 
         'fixture.txt:1: swarmready-check(privacy): private term. Replace it with an anonymized reference ("a sibling repo").',
       ]);
     }),
+    { seed: 20261213 },
   );
 });
