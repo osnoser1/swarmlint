@@ -102,7 +102,12 @@ async function processFixture(t: TestContext): Promise<string> {
   await writeFile(
     path.join(cwd, "fixture.js"),
     `import { spawn } from "node:child_process";
-     import { writeFileSync } from "node:fs";
+     import { renameSync, writeFileSync } from "node:fs";
+     // Write then rename so pollers never read a truncated PID file.
+     const writePid = (file, pid) => {
+       writeFileSync(file + ".tmp", String(pid));
+       renameSync(file + ".tmp", file);
+     };
      const name = process.argv[2];
      if (name === "parent") {
        spawn(process.execPath, ["fixture.js", "grandchild"], { stdio: "inherit" });
@@ -112,10 +117,10 @@ async function processFixture(t: TestContext): Promise<string> {
        const escaped = spawn(process.execPath, ["fixture.js", "escaped"], {
          detached: true, stdio: "inherit",
        });
-       writeFileSync("escaped.pid", String(escaped.pid));
+       writePid("escaped.pid", escaped.pid);
        escaped.unref();
      }
-     if (name !== "escaped") writeFileSync(name + ".pid", String(process.pid));
+     if (name !== "escaped") writePid(name + ".pid", process.pid);
      if (name !== "escape-parent" || process.env.GATE_TEST_EXIT !== "1") {
        setTimeout(() => {}, 60000);
      }`,
