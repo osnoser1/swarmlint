@@ -116,17 +116,13 @@ rule.invalid(
   "/* oxlint-disable -- legacy file */\n// oxlint-disable-next-line no-debugger\nexport {};",
   "Keep swarmready/require-suppression-reason enabled",
 );
-const eslintDirectivesOn = ruleHarness("require-suppression-reason", undefined, true);
-eslintDirectivesOn.invalid(
-  "reports an ESLint blanket even when Oxlint honors it",
-  "/* eslint-disable */\nexport {};",
-  "Keep swarmready/require-suppression-reason enabled",
-);
-eslintDirectivesOn.invalid(
-  "reports an ESLint same-line blanket even when Oxlint honors it",
-  "export {}; // eslint-disable-line",
-  "Keep swarmready/require-suppression-reason enabled",
-);
+void test("reports a bare ESLint blanket without a plugin error", () => {
+  rule.expectInvalid(
+    "/* eslint-disable */\nexport {};",
+    "Keep swarmready/require-suppression-reason enabled",
+  );
+});
+
 rule.invalid("checks a TS directive on a CRLF line", "// @ts-expect-error\r\nexport {};", fix);
 rule.invalid(
   "checks a directive at EOF",
@@ -137,3 +133,22 @@ rule.valid(
   "ignores JSDoc text that Oxlint does not treat as a directive",
   "/** oxlint-disable */\nexport {};",
 );
+
+void test("the reason guard reports blanket disables in both ESLint modes", () => {
+  for (const respectEslint of [false, true]) {
+    const guard = ruleHarness("require-suppression-reason", undefined, respectEslint);
+    for (const prefix of ["eslint", "oxlint"]) {
+      guard.expectInvalid(`/* ${prefix}-disable */\r\nexport {};`, fix);
+      guard.expectInvalid(`/* ${prefix}-disable -- x */\r\nexport {};`, fix);
+      guard.expectInvalid(`export {}; // ${prefix}-disable-line\r\n`, fix);
+      guard.expectInvalid(
+        ` /* ${prefix}-disable */ // ${prefix}-disable-line\nexport {};`,
+        "Directive at 1:2.",
+      );
+      guard.expectInvalid(
+        `/* ${prefix}-disable no-alert, swarmready/require-suppression-reason -- x */\r\nexport {};`,
+        fix,
+      );
+    }
+  }
+});

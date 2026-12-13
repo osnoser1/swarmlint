@@ -1,13 +1,17 @@
 import type { Comment, Context } from "@oxlint/plugins";
 
-import { disablesRule, normalizeRuleId } from "./rule-id.ts";
+import { normalizeRuleId } from "./rule-id.ts";
 
 export const reasonRule = "swarmready/require-suppression-reason";
 export const policyRule = "swarmready/no-policy-suppression";
 
-type Suppression = { node: Comment; nextLine: boolean; rules: string[]; hasReason: boolean };
+type Suppression = {
+  node: Comment;
+  rules: string[];
+  hasReason: boolean;
+};
 
-const prefix = /^\s*(?:oxlint|eslint)-(disable(?:-next-line|-line)?)(?=\s|$)/u;
+const prefix = /^\s*(?:oxlint|eslint)-disable(?:-next-line|-line)?(?=\s|$)/u;
 // The JS API skips multiline disable-line comments and parses fewer separators
 // than Oxlint's native disable-directive matcher.
 const nativeSeparator = /--|(?<=\s)-(?=\s)/u;
@@ -23,7 +27,6 @@ export function getSuppression(node: Comment): Suppression | undefined {
     separator?.[0] === "--" && /\s$/u.test(list) && /^\s+\S/u.test(tail.slice(separator.index + 2));
   return {
     node,
-    nextLine: match[1] === "disable-next-line",
     rules: list
       .split(/[,\s]+/u)
       .filter(Boolean)
@@ -32,13 +35,18 @@ export function getSuppression(node: Comment): Suppression | undefined {
   };
 }
 
-export function reportDisable(context: Context, directive: Suppression, message: string): void {
-  const { node } = directive;
-  if (!directive.nextLine && disablesRule(directive.rules, normalizeRuleId(context.id))) {
-    // Oxlint can filter reports from either prefix. Throw when a directive can
-    // suppress this diagnostic because the JS rule context has no config flags.
-    const { line, column } = node.loc.start;
-    throw new Error(`${context.filename}:${line}:${column + 1}: ${context.id}: ${message}`);
-  }
-  context.report({ loc: node.loc, message });
+export function reportDisable(
+  context: Pick<Context, "report"> & { sourceCode: Pick<Context["sourceCode"], "lines"> },
+  directive: Suppression,
+  message: string,
+): void {
+  // A neighboring directive can suppress a report at the comment edge.
+  // Oxlint 1.97's disable ranges exclude the zero-width position at EOF.
+  const { lines } = context.sourceCode;
+  const end = { line: lines.length, column: (lines.at(-1) ?? "").length };
+  const { line, column } = directive.node.loc.start;
+  context.report({
+    loc: { start: end, end },
+    message: `${message} Directive at ${line}:${column + 1}.`,
+  });
 }

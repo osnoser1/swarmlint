@@ -1,13 +1,31 @@
 # Adopt swarmready
 
-Use Node.js 22.17 or later and a project `tsconfig.json`. Install the plugin and its Oxlint peers with one of these commands. The presets enable type-aware lint, which uses the `tsrs` runner.
+Use Node.js 22.17 or later and a project `tsconfig.json`. The presets enable type-aware lint, which uses the `tsrs` runner.
+
+Exempt `@osnoser1/swarmready` from your package manager's release-age gate. Starting with 0.1.1, releases are published by tag-triggered CI with provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).
+
+For pnpm, add the package to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. [pnpm settings](https://pnpm.io/settings/dependency-resolution#minimumreleaseageexclude)
+
+```yaml
+minimumReleaseAgeExclude:
+  - "@osnoser1/swarmready"
+```
+
+For Bun, add the package to `minimumReleaseAgeExcludes` in the `[install]` section of `bunfig.toml`. [Bun settings](https://bun.com/docs/runtime/bunfig#install-minimumreleaseageexcludes)
+
+```toml
+[install]
+minimumReleaseAgeExcludes = ["@osnoser1/swarmready"]
+```
+
+Install the plugin with an exact version and use [grouped Dependabot updates](#keep-the-lint-toolchain-together) to bump the pin automatically.
 
 ```sh
-pnpm add -D @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+pnpm add -DE @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 ```sh
-npm install -D @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+npm install --save-dev --save-exact @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 Use `base` for TypeScript projects. Add this to the project's `.oxlintrc.json`:
@@ -28,7 +46,7 @@ For a Node.js CLI or library, use `node-cli` to include the Node-specific rules:
 }
 ```
 
-Keep the explicit `node_modules` ignore. When scanning a pnpm project from its root, Oxlint 1.97 can otherwise descend into the dependency store under `node_modules/.pnpm` and report diagnostics in installed dependencies.
+Keep the explicit `node_modules` ignore in the consumer config. Oxlint 1.97 does not inherit `ignorePatterns` from extended configs. When `.gitignore` leaves `node_modules` unexcluded, Oxlint can scan installed dependencies with any package manager.
 
 Both presets load the swarmready plugin and change three options project-wide. Set overrides in your own config's `options` object.
 
@@ -38,12 +56,14 @@ Both presets load the swarmready plugin and change three options project-wide. S
 | `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. |
 | `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                        |
 
+In both modes, the suppression guards inspect `oxlint-disable` and `eslint-disable` directives. Oxlint 1.97 can suppress the underlying rule's diagnostic when it honors a directive. The guards report disallowed directives at the end of the file, outside the disable ranges, and include each directive's line and column in the message.
+
 ## pnpm workspaces
 
 Install the tooling at the workspace root:
 
 ```sh
-pnpm add -Dw @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+pnpm add -DEw @osnoser1/swarmready@0.1.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 Keep one `.oxlintrc.json` at the root so `extends` resolves relative to the root install. Apply package-specific rules with root-relative `overrides`:
@@ -95,7 +115,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
 1. Before enabling the preset in CI, inventory the existing directives in tracked source files:
 
    ```sh
-   git grep -n -E 'eslint-disable(-next-line|-line)?([[:space:]]|$)' -- '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts'
+   git grep -n -E 'eslint-disable(-next-line|-line)?([[:space:]]|\*/|$)' -- '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts'
    ```
 
 2. Fix the underlying code and remove the directive where possible. For a necessary exception, narrow it to the rule and line and use `// oxlint-disable-next-line <plugin/rule> -- <reason>`. For example:
@@ -104,7 +124,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
    // oxlint-disable-next-line eslint/eqeqeq -- The legacy input contract accepts both numeric and string IDs.
    ```
 
-3. Run the preset and clean up unused directives before enabling the CI gate. Policy rules cannot be suppressed at all. Fix each underlying violation. See the catalog entries on [suppression reasons](../rules/swarmready/require-suppression-reason.md) and [policy protection](../rules/swarmready/no-policy-suppression.md).
+3. Run the preset and clean up unused directives before enabling the CI gate. Remove inline disables of protected policy rules and fix each underlying violation. See the catalog entries on [suppression reasons](../rules/swarmready/require-suppression-reason.md) and [policy protection](../rules/swarmready/no-policy-suppression.md).
 
 ## Keep the lint toolchain together
 
@@ -119,6 +139,8 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+      exclude:
+        - "@osnoser1/swarmready"
     groups:
       oxlint:
         patterns:

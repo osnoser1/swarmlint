@@ -60,6 +60,7 @@ export function ruleHarness(
   function expectInvalid(source: string, message: string): void {
     const { status, output } = run(source);
     assert.equal(status, 1, output);
+    assert.doesNotMatch(output, /Error running JS plugin/u);
     assert.ok(output.includes(`swarmready(${rule})`) || output.includes(id), output);
     assert.ok(output.includes(message), output);
   }
