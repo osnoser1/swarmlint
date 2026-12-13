@@ -107,6 +107,8 @@ test('detects each generic privacy pattern and allows noreply addresses', async 
     ['lan hostname', ['db','.','example','.','lan'].join(''), /private hostname/],
     ['hostname in URL path', ['https://','db','.','internal','/x'].join(''), /private hostname/],
     ['hostname with port', ['http://','printer','.','lan',':80'].join(''), /private hostname/],
+    ['URL host with an inner private label', ['https://','db','.','internal','.example/x'].join(''), /private hostname/],
+    ['ssh URL host with an inner private label', ['ssh://','git','.','lan','.example.org/repo'].join(''), /private hostname/],
     ['hostname at end of sentence', ['Connect to ','printer','.','lan','.'].join(''), /private hostname/],
     ['look-alike noreply domain', ['alice','@','example','.','noreply','.','com'].join(''), /email address/],
     ['nested look-alike noreply domain', ['a','@','evil','.','noreply','.','example','.','com'].join(''), /email address/],
