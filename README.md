@@ -35,7 +35,10 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
 
   See [`rules/_template.md`](rules/_template.md) for the format.
 
-- `packages/` (planned): an oxlint preset (`extends`) and a plugin with custom rules.
+- [`packages/swarmready/`](packages/swarmready/): the `@osnoser1/swarmready` Oxlint plugin.
+  Every non-test `.ts` file in `src/rules/` must default-export a rule.
+  Put tests beside their rules and helpers outside `src/rules/`.
+  To protect a rule by default, add its repair text in `src/policy/<plugin>/<rule-name>.txt`.
 - `docs/adopt.md` (planned): how a new or existing project adopts swarmready and records its deviations.
 
 ## Checks

@@ -1,0 +1,1 @@
+use the permitted entrypoint named by the lint diagnostic
