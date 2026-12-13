@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+### Changed
+
+- Publish from the release workflow with npm provenance. 0.2.0 was published manually without a provenance attestation; the package contents are unchanged.
+
 ## 0.2.0
 
 ### Changed
