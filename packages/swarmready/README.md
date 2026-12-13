@@ -12,7 +12,8 @@ Add the preset to `.oxlintrc.json` alongside your project `tsconfig.json`:
 
 ```json
 {
-  "extends": ["./node_modules/@osnoser1/swarmready/presets/base.json"]
+  "extends": ["./node_modules/@osnoser1/swarmready/presets/base.json"],
+  "ignorePatterns": ["**/node_modules/**"]
 }
 ```
 

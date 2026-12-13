@@ -1,0 +1,132 @@
+# Adopt swarmready
+
+Use Node.js 22.17 or later and a project `tsconfig.json`. Install the plugin and its Oxlint peers with one of these commands. The presets enable type-aware lint, which uses the `tsrs` runner.
+
+```sh
+pnpm add -D @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+```
+
+```sh
+npm install -D @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+```
+
+Use `base` for TypeScript projects. Add this to the project's `.oxlintrc.json`:
+
+```json
+{
+  "extends": ["./node_modules/@osnoser1/swarmready/presets/base.json"],
+  "ignorePatterns": ["**/node_modules/**"]
+}
+```
+
+For a Node.js CLI or library, use `node-cli` to include the Node-specific rules:
+
+```json
+{
+  "extends": ["./node_modules/@osnoser1/swarmready/presets/node-cli.json"],
+  "ignorePatterns": ["**/node_modules/**"]
+}
+```
+
+Keep the explicit `node_modules` ignore. When scanning a pnpm project from its root, Oxlint 1.97 can otherwise descend into the dependency store under `node_modules/.pnpm` and report diagnostics in installed dependencies.
+
+Both presets load the swarmready plugin and change three options project-wide. Set overrides in your own config's `options` object.
+
+| Preset option                            | Effect                                                               | Override                                                                                      |
+| ---------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                |
+| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. |
+| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                        |
+
+## pnpm workspaces
+
+Install the tooling at the workspace root:
+
+```sh
+pnpm add -Dw @osnoser1/swarmready@0.1.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+```
+
+Keep one `.oxlintrc.json` at the root so `extends` resolves relative to the root install. Apply package-specific rules with root-relative `overrides`:
+
+```json
+{
+  "extends": ["./node_modules/@osnoser1/swarmready/presets/base.json"],
+  "ignorePatterns": ["**/node_modules/**"],
+  "overrides": [
+    {
+      "files": ["packages/cli/**/*.ts"],
+      "rules": { "eslint/no-console": "error" }
+    }
+  ]
+}
+```
+
+Run the root binary from the workspace root. The ignore pattern excludes dependency directories at the root and inside packages.
+
+```sh
+./node_modules/.bin/oxlint --deny-warnings .
+```
+
+## Measure and migrate
+
+1. Run the installed binary from the directory containing the config and record the diagnostic counts and elapsed time. Repeat with the current configuration for comparison. The report contains diagnostics even when lint exits with failures. Run the counting command separately after lint completes.
+
+   ```sh
+   time ./node_modules/.bin/oxlint --deny-warnings --format json . > oxlint-report.json
+   ```
+
+   ```sh
+   node -e 'const counts = new Map(); for (const { code } of require("./oxlint-report.json").diagnostics) counts.set(code, (counts.get(code) ?? 0) + 1); for (const [code, count] of [...counts].sort((a, b) => b[1] - a[1])) console.log(count, code);'
+   ```
+
+2. Fix existing violations outright when practical. If the volume makes that impractical, roll out by package or rule. Use a baseline only when pre-existing debt would otherwise block adoption. Mirror the source path with one fragment per file, for example `.lint-baseline/src/parse.ts.json` containing `{"eslint/complexity": 2}` for two existing diagnostics in `src/parse.ts`. Have CI reject counts above the existing allowance, shrink allowances as violations are fixed, and take the lower value on merge conflict. Remove a fragment when the file passes or is deleted, and move it with a rename. For function-specific allowances, give each declaration a unique identity and use source positions to distinguish anonymous functions. The [baseline catalog entry](../rules/process/per-file-baseline-fragments.md) describes the policy. Implement enforcement in your consumer tooling.
+3. Add your local `jsPlugins`, `rules`, and `overrides` alongside `extends` in the same config. Keep repo-specific rules local. Compare options and file scopes before removing a duplicate. Propose reusable rules using the issue outline below. A temporary local rule can cite the upstream issue until a release covers it.
+4. [Migrate existing suppressions](#migrate-existing-suppressions) before turning on the CI gate.
+5. Run lint in CI after installing the lockfile's dependencies. Use the same root binary and source scope as in the measurement:
+
+   ```sh
+   ./node_modules/.bin/oxlint --deny-warnings .
+   ```
+
+## Migrate existing suppressions
+
+With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing `eslint/eqeqeq`. The directive also triggers `swarmready/require-suppression-reason` because it has no inline reason.
+
+1. Before enabling the preset in CI, inventory the existing directives in tracked source files:
+
+   ```sh
+   git grep -n -E 'eslint-disable(-next-line|-line)?([[:space:]]|$)' -- '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts'
+   ```
+
+2. Fix the underlying code and remove the directive where possible. For a necessary exception, narrow it to the rule and line and use `// oxlint-disable-next-line <plugin/rule> -- <reason>`. For example:
+
+   ```ts
+   // oxlint-disable-next-line eslint/eqeqeq -- The legacy input contract accepts both numeric and string IDs.
+   ```
+
+3. Run the preset and clean up unused directives before enabling the CI gate. Policy rules cannot be suppressed at all. Fix each underlying violation. See the catalog entries on [suppression reasons](../rules/swarmready/require-suppression-reason.md) and [policy protection](../rules/swarmready/no-policy-suppression.md).
+
+## Keep the lint toolchain together
+
+In `.github/dependabot.yml`, put all three packages in the same npm update group. The preset's Oxlint peer range is `~1.97.0`, so review peer compatibility when upgrading.
+
+```yaml
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      oxlint:
+        patterns:
+          - oxlint
+          - "@oxlint/plugins"
+          - "@osnoser1/swarmready"
+```
+
+## Report a false positive or propose a rule
+
+Open a [swarmready issue](https://github.com/osnoser1/swarmready/issues/new) with the rule ID, preset, tool versions, minimal configuration and source file, exact command, and expected and actual diagnostics. For a new rule, describe the failure it prevents, its scope, the diagnostic and suggested repair, and measured violation count or runtime cost. Use the [catalog entry template](../rules/_template.md) to organize the evidence.
