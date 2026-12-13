@@ -48,7 +48,8 @@ Install `@osnoser1/swarmready`, `oxlint@~1.97.0`, `@oxlint/plugins@~1.97.0`, and
 
 ```json
 {
-  "extends": ["./node_modules/@osnoser1/swarmready/presets/base.json"]
+  "extends": ["./node_modules/@osnoser1/swarmready/presets/base.json"],
+  "ignorePatterns": ["**/node_modules/**"]
 }
 ```
 
