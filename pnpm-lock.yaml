@@ -233,6 +233,9 @@ importers:
       tsrs:
         specifier: 7.1.0-rc.3
         version: 7.1.0-rc.3
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/swarmready:
     dependencies:
@@ -731,6 +734,11 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
 snapshots:
 
   '@oxfmt/binding-android-arm-eabi@0.82.0':
@@ -945,3 +953,5 @@ snapshots:
       '@tsrs/win32-x64': 7.1.0-rc.3
 
   undici-types@8.9.0: {}
+
+  yaml@2.9.1: {}
