@@ -28,4 +28,4 @@ On Linux x64 with Node 26, the check took 0.37 s including pnpm startup. It foun
 
 ## Exceptions
 
-The checker skips dynamic shell references, heredoc steps, commands after a directory change, and paths under `dist`, `build`, `out` or `node_modules`. It accepts a single literal `--filter NAME`, `-F NAME` or `--filter=NAME`, and recognizes `pnpm --silent run NAME`. Other flags and repeated filters fall outside the static contract.
+The checker skips dynamic shell references, heredoc steps, steps with shell groups or directory changes, script files that earlier commands could create, and paths under `dist`, `build`, `out` or `node_modules`. It accepts a single literal `--filter NAME`, `-F NAME` or `--filter=NAME`, and recognizes `pnpm --silent run <script>`. Other flags and repeated filters fall outside the static contract.

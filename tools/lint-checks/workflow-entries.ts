@@ -4,23 +4,29 @@ import path from "node:path";
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import type { YAMLMap } from "yaml";
 
-const builtins = new Set([
-  "add",
-  "audit",
-  "dlx",
-  "exec",
-  "fetch",
-  "install",
-  "list",
-  "outdated",
-  "pack",
-  "publish",
-  "remove",
-  "update",
-]);
+// Commands and aliases from pnpm 12 help.
+const builtins = new Set(
+  (
+    "access add adduser approve approve-builds audit bin bugs cache cat-file cat-index catalog " +
+    "change ci clean clean-install completion c config create dedupe deploy deprecate dist-tag dist-tags dislink " +
+    "dlx docs doctor edit env exec fetch find find-hash fund get " +
+    "help home ic ignored-builds issues import info init install i install-clean install-test it lane licenses licences " +
+    "link ln list ll la ls login logout m multi outdated owner owners pack pack-app " +
+    "patch patch-commit patch-remove peers permissions ping pipeline pkg pm prefix profile " +
+    "prune publish purge rb rebuild recursive remove repo restart rm root " +
+    "run run-script runtime rt s sbom se search self-update set set-script setup shim " +
+    "show ss stage star stars start stop store t tasks team test " +
+    "token tst un undeprecate uni uninstall unlink unpublish unstar up update " +
+    "upgrade v version view whoami why with x"
+  ).split(" "),
+);
 const shellSegments = /(?:'[^'\n]*'|"[^"\n]*"|\\.|[^'";&|\n])+/gu;
 const commands =
-  /^(?:(?:if|then|elif|else|do|command|exec|[A-Za-z_][\w]*=\S+)\s+)*(?<command>cd(?=\s|$)|pnpm\s+.+|(?:node|bash|sh)\s+["']?[\w./-]+\.(?:[cm]?js|[cm]?ts|sh)["']?(?=\s|$)|["']?\.\/[\w./-]+["']?(?=\s|$))/u;
+  /^(?:(?:if|then|elif|else|do|command|exec|[A-Za-z_][\w]*=\S+)\s+)*(?<command>(?:cd|pushd|popd)(?=\s|$)|pnpm\s+.+|(?:node|bash|sh)\s+["']?[\w./-]+\.(?:[cm]?js|[cm]?ts|sh)["']?(?=\s|$)|["']?\.\/[\w./-]+["']?(?=\s|$))/u;
+
+const quotedShellText = /'[^'\n]*'|"[^"\n]*"|\\./gu;
+const dynamicDirectory = /(?<![<>])\(|^\{(?=\s|$)/u;
+const downloadOrExtract = /(?:^|[\s(/])(?:curl|wget|tar|unzip|gh\s+release\s+download)(?=\s|$)/u;
 
 const generatedDirectories = ["dist", "build", "out", "node_modules"];
 
@@ -89,16 +95,19 @@ async function pnpmFix(
 
 async function scriptFix(
   command: string,
-  directory: string,
+  { directory, root }: { directory: string; root: string },
   packages: Map<string, string>,
+  earlier: string[],
 ): Promise<string | undefined> {
   const [tool, ...args] = command.replaceAll(/["']/gu, "").trim().split(/\s+/u);
   if (tool === "pnpm") return pnpmFix(command, args, directory, packages);
   const file = tool === "node" || tool === "bash" || tool === "sh" ? args[0] : tool;
   if (
     file !== undefined &&
-    !isGenerated(file) &&
-    !isGenerated(path.resolve(directory, file)) &&
+    !isGenerated(path.relative(root, path.resolve(directory, file))) &&
+    !earlier.some(
+      (segment) => segment.includes(path.basename(file)) || downloadOrExtract.test(segment),
+    ) &&
     !(await isFile(path.resolve(directory, file)))
   ) {
     return `script "${file}" is missing from "${directory}". Restore it or update the run command to an existing script.`;
@@ -131,8 +140,7 @@ function nodes(
 async function usesFix(uses: string, root: string): Promise<string | undefined> {
   if (!uses.startsWith("./") || uses.includes("${{")) return undefined;
   const target = path.resolve(root, uses);
-  if (isGenerated(`${uses}/action.yml`) || isGenerated(path.join(target, "action.yml")))
-    return undefined;
+  if (isGenerated(path.relative(root, path.join(target, "action.yml")))) return undefined;
   const exists = uses.startsWith("./.github/workflows/")
     ? await isFile(target)
     : (await isFile(path.join(target, "action.yml"))) ||
@@ -153,13 +161,28 @@ async function runFixes(
   // A heredoc can contain arbitrary text that looks like commands.
   if (run.includes("<<")) return fixes;
   const directory = path.resolve(root, cwd);
-  if (isGenerated(path.join(directory, "package.json"))) return fixes;
-  for (const [segment] of run.replaceAll("\\\n", "").matchAll(shellSegments)) {
-    const command = commands.exec(segment.trim())?.groups?.command;
-    if (command === "cd") break;
-    if (command === undefined || command.includes("${{")) continue;
-    const fix = await scriptFix(command, directory, packages);
-    if (fix !== undefined) fixes.add(fix);
+  if (isGenerated(path.join(path.relative(root, directory), "package.json"))) return fixes;
+  const segments = [...run.replaceAll("\\\n", "").matchAll(shellSegments)].map(([raw]) => {
+    const segment = raw.trim();
+    return { segment, command: commands.exec(segment)?.groups?.command };
+  });
+  if (
+    segments.some(
+      ({ segment, command }) =>
+        command === "cd" ||
+        command === "pushd" ||
+        command === "popd" ||
+        dynamicDirectory.test(segment.replaceAll(quotedShellText, '""')),
+    )
+  )
+    return fixes;
+  const earlier: string[] = [];
+  for (const { segment, command } of segments) {
+    if (command !== undefined && !command.includes("${{")) {
+      const fix = await scriptFix(command, { directory, root }, packages, earlier);
+      if (fix !== undefined) fixes.add(fix);
+    }
+    earlier.push(segment);
   }
   return fixes;
 }

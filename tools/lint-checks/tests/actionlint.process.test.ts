@@ -45,6 +45,12 @@ await test(
     assert.ok(full.stderr.trim().split("\n").length > lines.length);
     assert.doesNotMatch(full.stderr, /findings omitted/u);
 
+    await writeFile(file, source.replace("ubuntu-latest", "x".repeat(300)));
+    const truncated = run();
+    assert.equal(truncated.status, 1, truncated.stderr);
+    assert.match(truncated.stderr, /1 line truncated.*--full/u);
+    assert.doesNotMatch(truncated.stderr, /findings omitted/u);
+
     const cache = path.join(root, "cache");
     const stale = path.join(cache, ".run-stale");
     const fresh = path.join(cache, ".run-fresh");
@@ -66,8 +72,9 @@ await test(
     assert.equal(offline.status, 1, offline.stderr);
     assert.match(
       offline.stderr,
-      /https:\/\/github.com\/rhysd\/actionlint\/releases\/download\/v1\.7\.12\/actionlint_1\.7\.12_\w+\.tar\.gz.*SWARMREADY_ACTIONLINT_CACHE/u,
+      /https:\/\/github.com\/rhysd\/actionlint\/releases\/download\/v1\.7\.12\/actionlint_1\.7\.12_\w+\.tar\.gz.*cache/u,
     );
+    assert.ok(offline.stderr.includes(JSON.stringify(cache)));
     await assert.rejects(stat(stale), { code: "ENOENT" });
     assert.ok((await stat(fresh)).isDirectory());
 
@@ -77,3 +84,24 @@ await test(
     assert.equal(green.stdout + green.stderr, "");
   },
 );
+
+await test("actionlint offline guidance names the default cache and one rerun command", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "actionlint-offline-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const runner = fileURLToPath(new URL("../actionlint.ts", import.meta.url));
+  const fetchFailure = path.join(root, "no-network.mjs");
+  await writeFile(fetchFailure, 'globalThis.fetch = async () => { throw new Error("offline"); };');
+  const env = { ...process.env };
+  delete env.SWARMREADY_ACTIONLINT_CACHE;
+  const defaultOffline = spawnSync(process.execPath, ["--import", fetchFailure, runner], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...env, HOME: root },
+    timeout: 10_000,
+  });
+  assert.equal(defaultOffline.status, 1, defaultOffline.stderr);
+  assert.ok(defaultOffline.stderr.includes(path.join(root, ".cache", "swarmready-actionlint")));
+  assert.equal(defaultOffline.stderr.trimEnd().split("\n").length, 1);
+  assert.equal(defaultOffline.stderr.match(/node tools\/lint-checks\/actionlint\.ts/gu)?.length, 1);
+  assert.doesNotMatch(defaultOffline.stderr, /with tar/u);
+});

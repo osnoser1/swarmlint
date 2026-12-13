@@ -7,8 +7,9 @@ import { test } from "node:test";
 import { checkWorkflowEntries } from "../workflow-entries.ts";
 
 await test("checks static workflow and composite action entries, ignoring quoted examples", async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), "workflow-entries-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const parent = await mkdtemp(path.join(tmpdir(), "workflow-entries-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const root = path.join(parent, "build", "checkout");
   await mkdir(path.join(root, ".github/workflows"), { recursive: true });
   await mkdir(path.join(root, "packages/example/tools"), { recursive: true });
   await mkdir(path.join(root, ".github/actions/local"), { recursive: true });
@@ -73,6 +74,16 @@ for (const [name, run] of Object.entries({
   parallel: "pnpm --parallel run missing",
   stream: "pnpm --stream run missing",
   "repeated filters": "pnpm --filter example -F example run missing",
+  "pnpm builtins":
+    "pnpm i; pnpm up; pnpm rm; pnpm ls; pnpm why; pnpm rebuild; pnpm store path; pnpm env use; pnpm setup; pnpm config set; pnpm patch; pnpm deploy; pnpm import; pnpm link; pnpm init; pnpm create; pnpm approve-builds; pnpm dedupe; pnpm prune; pnpm bin; pnpm doctor; pnpm cache; pnpm licenses; pnpm self-update; pnpm x",
+  "downloaded script":
+    "bash <(curl -fsSL https://example.com/download-actionlint.bash)\n./actionlint",
+  "extracted script": "tar xf a.tgz\nnode extracted/x.js",
+  "created script": "touch tools/generated.js && node tools/generated.js",
+  subshell: "pnpm missing; (cd other && pnpm run missing)",
+  "brace group": "pnpm missing; { cd other && pnpm run missing; }",
+  pushd: "pnpm missing; pushd other && pnpm run missing",
+  "later cd": "pnpm missing; cd other && pnpm run missing",
   "directory change": "cd other && pnpm run missing",
   "generated dist": "node dist/missing.js",
   "generated build": "node src/../build/missing.js",

@@ -16,7 +16,7 @@ Run `node tools/lint-checks/actionlint.ts` from the repository root, or run `pnp
 
 ## Message contract
 
-Print up to ten findings with the workflow path, line, column, and repair command. Limit each finding to 200 characters and report how many were omitted. Run `node tools/lint-checks/actionlint.ts --full` for complete diagnostics. On download failure, print the pinned asset URL and name `SWARMREADY_ACTIONLINT_CACHE` for offline installation. Succeed silently.
+Print up to ten findings with the workflow path, line, column, and repair command. Limit each finding to 200 characters and report omitted findings and truncated lines. Run `node tools/lint-checks/actionlint.ts --full` for complete diagnostics. On download failure, print the pinned asset URL and the destination cache directory for offline installation (default `~/.cache/swarmready-actionlint`, configurable with `SWARMREADY_ACTIONLINT_CACHE`). Succeed silently.
 
 ## Evidence
 

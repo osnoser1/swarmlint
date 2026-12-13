@@ -25,11 +25,13 @@ const checksums: Record<string, string> = {
   darwin_arm64: "aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f",
 };
 
+class DownloadError extends Error {}
+
 function verified(bytes: Buffer, checksum: string): boolean {
   return createHash("sha256").update(bytes).digest("hex") === checksum;
 }
 
-async function download(archive: string, checksum: string): Promise<Buffer> {
+async function download(archive: string, checksum: string, cache: string): Promise<Buffer> {
   const url = `https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}`;
   for (let attempt = 1; ; attempt++) {
     try {
@@ -44,8 +46,8 @@ async function download(archive: string, checksum: string): Promise<Buffer> {
     } catch (error) {
       const backoff = retryDelays[attempt - 1];
       if (backoff === undefined) {
-        throw new Error(
-          `Download failed (${String(error)}). Place ${url} in the directory set by SWARMREADY_ACTIONLINT_CACHE and rerun ${rerun}`,
+        throw new DownloadError(
+          `Download failed (${String(error)}). Save ${url} in ${JSON.stringify(path.resolve(cache))} and run ${rerun}.`,
         );
       }
       await delay(backoff);
@@ -68,7 +70,7 @@ async function archivePath(cache: string, scratch: string): Promise<string> {
   if (bytes !== undefined && verified(bytes, checksum)) {
     await writeFile(input, bytes);
   } else {
-    await writeFile(input, await download(archive, checksum));
+    await writeFile(input, await download(archive, checksum, cache));
     const staging = path.join(scratch, "download");
     await copyFile(input, staging);
     await rename(staging, cached);
@@ -86,6 +88,26 @@ async function cleanStaleRuns(cache: string): Promise<void> {
     if (info !== undefined && info.mtimeMs < cutoff) {
       await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     }
+  }
+}
+
+function reportFindings(output: string, full: boolean): void {
+  const findings = output.split("\n").filter(Boolean);
+  const shown = full ? findings : findings.slice(0, 10);
+  const suffix = `. Correct the workflow and run ${rerun}.`;
+  const limit = 200 - suffix.length;
+  let truncated = 0;
+  for (const line of shown) {
+    if (!full && line.length > limit) truncated++;
+    const message = !full && line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+    console.error(message + suffix);
+  }
+  const omitted = findings.length - shown.length;
+  const summary = [];
+  if (omitted > 0) summary.push(`${omitted} ${omitted === 1 ? "finding" : "findings"} omitted`);
+  if (truncated > 0) summary.push(`${truncated} ${truncated === 1 ? "line" : "lines"} truncated`);
+  if (summary.length > 0) {
+    console.error(`${summary.join(", ")}. Run ${rerun} --full for complete diagnostics.`);
   }
 }
 
@@ -118,19 +140,7 @@ async function lint(): Promise<void> {
         result.error?.message ?? `actionlint exited with ${result.signal ?? result.status}`,
       );
     }
-    const findings = output.split("\n").filter(Boolean);
-    const full = process.argv.includes("--full");
-    const shown = full ? findings : findings.slice(0, 10);
-    const suffix = `. Correct the workflow and run ${rerun}.`;
-    const limit = 200 - suffix.length;
-    for (const line of shown) {
-      const message = !full && line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
-      console.error(message + suffix);
-    }
-    const omitted = findings.length - shown.length;
-    if (!full && (omitted > 0 || shown.some((line) => line.length > limit))) {
-      console.error(`${omitted} findings omitted. Run ${rerun} --full for complete diagnostics.`);
-    }
+    reportFindings(output, process.argv.includes("--full"));
     process.exitCode = result.status ?? 1;
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -139,9 +149,11 @@ async function lint(): Promise<void> {
 
 if (import.meta.main) {
   await lint().catch((error: unknown) => {
-    console.error(
-      `tools/lint-checks/actionlint.ts:1: ${String(error).replaceAll(/\s+/gu, " ")}. Run ${rerun} with tar on Linux or macOS (x64 or ARM64).`,
-    );
+    const message =
+      error instanceof DownloadError
+        ? error.message
+        : `${String(error)}. Run ${rerun} with tar on Linux or macOS (x64 or ARM64).`;
+    console.error(`tools/lint-checks/actionlint.ts:1: ${message.replaceAll(/\s+/gu, " ")}`);
     process.exitCode = 1;
   });
 }
