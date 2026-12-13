@@ -8,7 +8,7 @@
     "format:check": "oxfmt --check .",
     "lint": "node tools/lint.ts",
     "typecheck": "tsrs --noEmit",
-    "test": "node --test \"tools/**/*.test.ts\""
+    "test": "node --test \"tools/**/*.test.ts\" \"packages/**/*.test.ts\""
   },
   "devDependencies": {
     "@oxlint/plugins": "1.97.0",

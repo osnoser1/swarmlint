@@ -1,0 +1,12 @@
+{
+  "name": "@osnoser1/swarmready",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "devDependencies": {
+    "@oxlint/plugins": "1.97.0"
+  },
+  "peerDependencies": {
+    "@oxlint/plugins": "1.97.0"
+  }
+}

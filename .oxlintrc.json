@@ -1,10 +1,12 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["eslint", "import", "node", "oxc", "typescript", "unicorn"],
+  "jsPlugins": ["./packages/swarmready/src/index.ts"],
   "options": {
     "typeAware": true,
     "typeCheck": true,
-    "reportUnusedDisableDirectives": "error"
+    "reportUnusedDisableDirectives": "error",
+    "respectEslintDisableDirectives": false
   },
   "rules": {
     "eslint/complexity": [
@@ -131,11 +133,18 @@
     "unicorn/no-abusive-eslint-disable": "error",
     "unicorn/no-process-exit": "error",
     "unicorn/prefer-node-protocol": "error",
-    "unicorn/prefer-string-replace-all": "error"
+    "unicorn/prefer-string-replace-all": "error",
+    "swarmready/no-policy-suppression": "error",
+    "swarmready/require-suppression-reason": "error"
   },
   "overrides": [
     {
-      "files": ["tools/git.ts", "tools/lint.ts", "tools/**/*.process.test.ts"],
+      "files": [
+        "tools/git.ts",
+        "tools/lint.ts",
+        "tools/**/*.process.test.ts",
+        "packages/swarmready/src/test/rule-harness.ts"
+      ],
       "rules": {
         "eslint/no-restricted-imports": "off"
       }

@@ -4,7 +4,6 @@ kind: lint
 verdict: adopt
 applies-to: [javascript, typescript]
 blocking: true
-status: planned
 ---
 
 ## Agent failure it prevents
@@ -13,7 +12,7 @@ An agent suppresses a checker to get green CI and leaves future editors unable t
 
 ## Configuration
 
-Load the planned `@osnoser1/swarmready` JS plugin and set `swarmready/require-suppression-reason` to `error`. Inspect comments and parsed disable directives for `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error`. Require a nonempty inline `-- <reason>` and pair this rule with unused-directive reporting.
+Load the [`@osnoser1/swarmready` JS plugin](../../packages/swarmready/src/index.ts) and set `swarmready/require-suppression-reason` to `error` as in [the repository's Oxlint config](../../.oxlintrc.json). The rule requires a nonempty inline `-- <reason>` on `oxlint-disable*`, `eslint-disable*` and `@ts-expect-error` directives. Pair it with unused-directive reporting and `swarmready/no-policy-suppression`.
 
 ## Message contract
 
@@ -25,7 +24,7 @@ Point at the directive. Append `-- <reason>` to explain the blocked repair or re
 
 ## Cost
 
-[t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) added reasons to 104 suppressions and removed 71 unused ones. Lint runtime delta: not measured.
+[t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) added reasons to 104 suppressions and removed 71 unused ones. Oxlint 1.97 measured 0.402 ms across 40 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.53 s over five runs each.
 
 ## Exceptions
 
