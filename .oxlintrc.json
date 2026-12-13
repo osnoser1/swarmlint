@@ -134,10 +134,24 @@
     "unicorn/no-process-exit": "error",
     "unicorn/prefer-node-protocol": "error",
     "unicorn/prefer-string-replace-all": "error",
+    "swarmready/descriptor-lock-identity": "error",
+    "swarmready/no-direct-process-group-signals": "error",
     "swarmready/no-policy-suppression": "error",
     "swarmready/require-suppression-reason": "error"
   },
   "overrides": [
+    {
+      "files": ["**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
+      "excludeFiles": ["packages/swarmready/src/index.ts"],
+      "rules": { "swarmready/no-internal-barrels": "error" }
+    },
+    {
+      "files": [
+        "packages/swarmready/src/index.ts",
+        "packages/swarmready/src/rules/no-raw-regex.ts"
+      ],
+      "rules": { "swarmready/no-raw-regex": "error" }
+    },
     {
       "files": [
         "tools/git.ts",

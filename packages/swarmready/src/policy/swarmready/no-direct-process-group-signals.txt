@@ -1,0 +1,1 @@
+use the process-group owner's signaling function and keep direct group signals in the owner

@@ -1,0 +1,1 @@
+capture lock identity from the opened descriptor with fstatSync(fd), handle.stat(), or the repository's descriptor-based helper
