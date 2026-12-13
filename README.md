@@ -9,15 +9,17 @@ When many coding agents edit one repository in parallel, the code fails in new w
 - flaky tests burn CI time;
 - error messages say what broke but not how to fix it.
 
-swarmlint collects the rules that prevent these failures. Each rule comes with the agent failure it prevents, the evidence behind it, its measured cost, and a ready-to-use implementation.
+swarmlint collects guardrails for lint rules, repo checks, test determinism, CI and landing templates, and agent-facing repo files. Each entry must be enforceable by a tool and backed by evidence and measured cost.
+
+If it runs in the consumer's CI, hooks, or tooling, it belongs here; runtime agent coordination stays in the [agent-orchestration skill](https://github.com/osnoser1/agent-orchestration).
 
 ## Status
 
-Early. The rule catalog comes first. Shareable oxlint presets and plugins follow.
+Early. The lint catalog comes first. Repo checks, test determinism, CI and landing templates, and agent-facing repo files follow.
 
 ## Layout
 
-- `rules/`: the catalog, one file per rule. Each file states the rule's verdict:
+- `rules/`: the catalog of lint rules and other consumer-repo checks, one file per guardrail. Each file states its kind and verdict:
   - `adopt`: use it;
   - `discourage`: costs agent turns without catching bugs;
   - `avoid`: actively harmful in multi-agent work.

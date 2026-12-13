@@ -14,10 +14,10 @@ const headings = [
 ];
 
 const patterns = [
-  ['absolute home path', new RegExp(String.raw`\/home\/[^/\s]+\/|\/Users\/[^/\s]+\/|[A-Za-z]:\\Users\\[^\\\s]+\\`, 'g')],
+  ['absolute home path', new RegExp(String.raw`\/home\/[^/\s]+(?:\/|(?=\s|$))|\/Users\/[^/\s]+(?:\/|(?=\s|$))|[A-Za-z]:\\Users\\[^\\\s]+(?:\\|(?=\s|$))`, 'g')],
   ['email address', /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi],
   ['private IPv4 address', /\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.(?:\d{1,3}\.)\d{1,3}|192\.168\.(?:\d{1,3}\.)\d{1,3})\b/g],
-  ['private hostname', /\b(?:[a-z0-9-]+\.)+(?:local|internal|lan)\b/gi],
+  ['private hostname', /(?<![A-Z0-9_./-])(?:[A-Z0-9-]+\.)+(?:local|internal|lan)(?![A-Z0-9_.-])/gi],
 ];
 
 function diag(pathname, line, check, what, fix) {
@@ -62,11 +62,11 @@ function validateRule(text, pathname) {
   const parsed = parseFrontmatter(text, pathname, errors);
   if (!parsed) return { errors, id: null };
   const { fields, body, bodyLine } = parsed;
-  const allowed = new Set(['id', 'verdict', 'applies-to', 'blocking', 'status']);
+  const allowed = new Set(['id', 'kind', 'verdict', 'applies-to', 'blocking', 'status']);
   for (const [key, item] of fields) {
-    if (!allowed.has(key)) errors.push(diag(pathname, item.line, 'schema', `unknown frontmatter key ${key}`, 'Remove the key; only id, verdict, applies-to, blocking, and status are supported.'));
+    if (!allowed.has(key)) errors.push(diag(pathname, item.line, 'schema', `unknown frontmatter key ${key}`, 'Remove the key; only id, kind, verdict, applies-to, blocking, and status are supported.'));
   }
-  for (const key of ['id', 'verdict', 'applies-to', 'blocking']) {
+  for (const key of ['id', 'kind', 'verdict', 'applies-to', 'blocking']) {
     if (!fields.has(key)) errors.push(diag(pathname, 1, 'schema', `missing required frontmatter key ${key}`, `Add ${key}: with a valid value to frontmatter.`));
   }
   const id = fields.get('id')?.value;
@@ -75,15 +75,19 @@ function validateRule(text, pathname) {
     errors.push(diag(pathname, line, 'schema', `id must match path (${match[1]}/${match[2]})`, `Set id: ${match[1]}/${match[2]}.`));
   }
   const verdict = fields.get('verdict')?.value;
-  if (verdict && !['adopt', 'discourage', 'avoid'].includes(verdict)) {
+  const kind = fields.get('kind')?.value;
+  if (fields.has('kind') && !['lint', 'check', 'ci', 'template'].includes(kind)) {
+    errors.push(diag(pathname, fields.get('kind').line, 'schema', 'kind must be lint, check, ci, or template', 'Set kind to lint, check, ci, or template.'));
+  }
+  if (fields.has('verdict') && !['adopt', 'discourage', 'avoid'].includes(verdict)) {
     errors.push(diag(pathname, fields.get('verdict').line, 'schema', 'verdict must be adopt, discourage, or avoid', 'Set verdict to adopt, discourage, or avoid.'));
   }
   const applies = fields.get('applies-to')?.value;
-  if (applies && !/^\[\s*[^\],\s]+(?:\s*,\s*[^\],\s]+)*\s*\]$/.test(applies)) {
+  if (fields.has('applies-to') && !/^\[\s*[^\],\s]+(?:\s*,\s*[^\],\s]+)*\s*\]$/.test(applies)) {
     errors.push(diag(pathname, fields.get('applies-to').line, 'schema', 'applies-to must be a non-empty flow list', 'Use applies-to: [language, framework] with at least one item.'));
   }
   const blocking = fields.get('blocking')?.value;
-  if (blocking && !['true', 'false'].includes(blocking)) {
+  if (fields.has('blocking') && !['true', 'false'].includes(blocking)) {
     errors.push(diag(pathname, fields.get('blocking').line, 'schema', 'blocking must be true or false', 'Set blocking: true or blocking: false.'));
   }
   const status = fields.get('status');
@@ -91,7 +95,18 @@ function validateRule(text, pathname) {
 
   const sectionRanges = new Map();
   const found = [];
+  let fence = null;
   body.forEach((line, index) => {
+    if (fence) {
+      const close = line.match(/^ {0,3}(`+|~+)\s*$/);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
+      return;
+    }
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (open) {
+      fence = { char: open[1][0], length: open[1].length };
+      return;
+    }
     if (!line.startsWith('## ')) return;
     const title = line.slice(3).trim();
     found.push({ title, line: bodyLine + index });
@@ -113,8 +128,8 @@ function validateRule(text, pathname) {
       const next = found.find((heading) => heading.line > section.line)?.line ?? bodyLine + body.length;
       const content = body.slice(section.start, next - bodyLine).join('\n').trim();
       if (!content) errors.push(diag(pathname, section.line, 'schema', `${title} section must be non-empty for ${verdict}`, `Add measured ${title.toLowerCase()} details under ## ${title}.`));
-      if (title === 'Evidence' && content && !(/https?:\/\/\S+/.test(content) || /\bPR\s+#\d+\b/i.test(content) || /\bcommit\b/i.test(content))) {
-        errors.push(diag(pathname, section.line, 'schema', 'Evidence must contain a link or PR/commit reference', 'Add a source link or a PR #/commit reference under ## Evidence.'));
+      if (title === 'Evidence' && content && !(/https?:\/\/\S+/.test(content) || /(?:\bPR\s+)?#\d+\b/i.test(content) || /\bcommit\s+[0-9a-f]{7,}\b/i.test(content))) {
+        errors.push(diag(pathname, section.line, 'schema', 'Evidence must contain a link, PR/issue number, or commit hash', 'Add an http(s) link, PR #<n>, #<n>, or commit <7+ hex chars> under ## Evidence.'));
       }
     }
   }
@@ -124,7 +139,7 @@ function validateRule(text, pathname) {
 async function ruleFiles(root, dir = path.join(root, 'rules')) {
   let entries;
   try { entries = await readdir(dir, { withFileTypes: true }); } catch (error) {
-    if (error.code === 'ENOENT') return [];
+    if (error.code === 'ENOENT' && dir === path.join(root, 'rules')) throw new Error(`rules/ directory is missing from ${root}`);
     throw error;
   }
   const files = [];
@@ -164,7 +179,7 @@ export async function checkPrivacyFiles(files, privateTerms = []) {
       for (const [label, pattern] of patterns) {
         pattern.lastIndex = 0;
         for (const found of line.matchAll(pattern)) {
-          if (label === 'email address' && found[0].toLowerCase().startsWith('noreply@')) continue;
+          if (label === 'email address' && (/^noreply@/i.test(found[0]) || /^[^@\s]+@[^@\s]+\.noreply\.[^@\s]+$/i.test(found[0]))) continue;
           errors.push(diag(pathname, index + 1, 'privacy', label, 'Replace it with an anonymized reference or a public-safe value.'));
         }
       }
@@ -202,7 +217,9 @@ async function main() {
     if (args.length !== 2 || args[0] !== '--pr-body') throw new Error('usage: node tools/check.mjs [--pr-body <file>]');
     bodyPath = args[1];
   }
-  const root = process.cwd();
+  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: scriptDir }).toString('utf8').trim();
+  if (!root) throw new Error('cannot resolve the git repository root');
   const errors = await checkSchema(root);
   const { terms, skipped } = await termsFromEnvironment();
   const files = await trackedFiles(root);

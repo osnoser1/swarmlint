@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkPrivacyFiles, checkSchema, validateRule } from './check.mjs';
 
 const validRule = `---
 id: typescript/no-console
+kind: lint
 verdict: adopt
 applies-to: [typescript]
 blocking: true
@@ -41,12 +44,22 @@ test('accepts a valid rule and path', () => {
   assert.deepEqual(validateRule(validRule, 'rules/typescript/no-console.md').errors, []);
 });
 
+test('accepts issue, pull request, and commit hash evidence references', () => {
+  for (const reference of ['PR #12', '#12', 'commit 1a2b3c4']) {
+    const rule = validRule.replace('https://example.com/guide', reference);
+    assert.deepEqual(validateRule(rule, 'rules/typescript/no-console.md').errors, [], reference);
+  }
+});
+
 const badRules = [
   ['path format', validRule, 'rules/TypeScript/no-console.md', /rule path must be/],
   ['frontmatter delimiter', validRule.replace(/^---/, '+++'), 'rules/typescript/no-console.md', /missing opening frontmatter/],
   ['flat entry format', validRule.replace('id: typescript/no-console', '  id: typescript/no-console'), 'rules/typescript/no-console.md', /flat key: value/],
   ['duplicate key', validRule.replace('blocking: true', 'blocking: true\nblocking: false'), 'rules/typescript/no-console.md', /duplicate frontmatter key/],
   ['unknown key', validRule.replace('blocking: true', 'blocking: true\nowner: team'), 'rules/typescript/no-console.md', /unknown frontmatter key/],
+  ['missing kind', validRule.replace('kind: lint\n', ''), 'rules/typescript/no-console.md', /missing required frontmatter key kind/],
+  ['invalid kind', validRule.replace('kind: lint', 'kind: guideline'), 'rules/typescript/no-console.md', /kind must be lint, check, ci, or template/],
+  ['empty kind', validRule.replace('kind: lint', 'kind:'), 'rules/typescript/no-console.md', /kind must be lint, check, ci, or template/],
   ['required key', validRule.replace('blocking: true\n', ''), 'rules/typescript/no-console.md', /missing required frontmatter key blocking/],
   ['id/path match', validRule.replace('id: typescript/no-console', 'id: typescript/no-debug'), 'rules/typescript/no-console.md', /id must match path/],
   ['verdict enum', validRule.replace('verdict: adopt', 'verdict: allow'), 'rules/typescript/no-console.md', /verdict must be/],
@@ -59,6 +72,7 @@ const badRules = [
   ['section order', validRule.replace('## Configuration', '## Message contract\nUse the project logger.\n\n## Configuration').replace('## Message contract\nUse the project logger.\n\n## Evidence', '## Evidence'), 'rules/typescript/no-console.md', /out of order/],
   ['empty evidence', validRule.replace('https://example.com/guide', ''), 'rules/typescript/no-console.md', /Evidence section must be non-empty/],
   ['evidence reference', validRule.replace('https://example.com/guide', 'A study supports this.'), 'rules/typescript/no-console.md', /Evidence must contain a link/],
+  ['bare commit word', validRule.replace('https://example.com/guide', 'The commit supports this.'), 'rules/typescript/no-console.md', /Evidence must contain a link/],
   ['empty cost', validRule.replace('Measured 3 violations and 2 ms runtime.', ''), 'rules/typescript/no-console.md', /Cost section must be non-empty/],
 ];
 
@@ -79,8 +93,11 @@ test('reports duplicate ids across rule files', async (t) => {
 test('detects each generic privacy pattern and allows noreply addresses', async () => {
   const cases = [
     ['home path', ['/','home','/','alice','/work/file'].join(''), /absolute home path/],
+    ['home path at end of line', ['/','home','/','alice'].join(''), /absolute home path/],
+    ['home path before whitespace', ['/','home','/','alice',' '].join(''), /absolute home path/],
     ['macOS home path', ['/','Users','/','alice','/work/file'].join(''), /absolute home path/],
     ['Windows home path', 'C:\\Users\\alice\\work', /absolute home path/],
+    ['Windows home path at end of line', ['C:', '\\', 'Users', '\\', 'alice'].join(''), /absolute home path/],
     ['email', ['person','@','example','.','com'].join(''), /email address/],
     ['10/8', ['10','1','2','3'].join('.'), /private IPv4/],
     ['172.16/12', ['172','31','2','3'].join('.'), /private IPv4/],
@@ -93,7 +110,32 @@ test('detects each generic privacy pattern and allows noreply addresses', async 
     const errors = await checkPrivacyFiles([{ pathname: 'fixture.txt', contents: Buffer.from(value) }]);
     assert.match(errors.join('\n'), diagnostic, name);
   }
-  assert.deepEqual(await checkPrivacyFiles([{ pathname: 'fixture.txt', contents: Buffer.from(['noreply','@','example','.','com'].join('')) }]), []);
+  for (const address of [
+    ['noreply','@','example','.','com'].join(''),
+    ['12345+user','@','users','.','noreply','.','github','.','com'].join(''),
+    ['user','@','mail','.','noreply','.','example'].join(''),
+  ]) {
+    assert.deepEqual(await checkPrivacyFiles([{ pathname: 'fixture.txt', contents: Buffer.from(address) }]), []);
+  }
+});
+
+test('does not treat file extensions or slash paths as private hostnames', async () => {
+  const filenames = [
+    ['tsconfig','.','local','.','json'].join(''),
+    ['vite','.','internal','.','config'].join(''),
+    ['dir/','db','.','local'].join(''),
+  ];
+  for (const filename of filenames) {
+    assert.deepEqual(await checkPrivacyFiles([{ pathname: 'fixture.txt', contents: Buffer.from(filename) }]), []);
+  }
+});
+
+test('fenced headings do not count, and fenced Evidence and Cost content is non-empty', () => {
+  const content = validRule
+    .replace('## Configuration\nEnable the rule.', '## Configuration\nEnable the rule.\n\n~~~md\n## Cost\n## Extra\n~~~')
+    .replace('https://example.com/guide', '```text\nhttps://example.com/guide\n## Exceptions\n```')
+    .replace('Measured 3 violations and 2 ms runtime.', '```text\nMeasured 3 violations and 2 ms runtime.\n```');
+  assert.deepEqual(validateRule(content, 'rules/typescript/no-console.md').errors, []);
 });
 
 test('private term diagnostic never echoes the term', async () => {
@@ -117,4 +159,17 @@ test('schema scan ignores rules/_template.md', async (t) => {
   await mkdir(path.join(root, 'rules'), { recursive: true });
   await writeFile(path.join(root, 'rules/_template.md'), 'not a rule');
   assert.deepEqual(await checkSchema(root), []);
+});
+
+test('CLI resolves the repository root from its own location', async (t) => {
+  const cwd = await tempDir(t, 'swarmlint-cwd-');
+  const cli = fileURLToPath(new URL('./check.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [cli], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /all checks passed/);
+});
+
+test('schema scan fails when rules/ is missing', async (t) => {
+  const root = await tempDir(t, 'swarmlint-no-rules-');
+  await assert.rejects(checkSchema(root), /rules\/ directory is missing/);
 });
