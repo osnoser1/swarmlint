@@ -18,6 +18,17 @@ Print one line per custom finding as `file:line: tool(rule): <what fails>. <admi
 
 Show the observed value and limit when applicable. Example output: `src/parser.ts:40: oxlint(complexity): Modified complexity is 23 (limit 20). Extract the token validation paths into a named helper.`
 
+### CLI output
+
+`node tools/check.ts --json` writes one JSON object to stdout. `pnpm --silent gates --json` writes one JSON object per gate on its own line, in stage order, including a skipped test. An invocation that fails before reaching any gate writes a single object with `check: "gates"`.
+
+- `check` names the repository check or gate. `severity` is `ok`, `error`, or `skipped`.
+- `problem` describes an error or skip. `details`, when present, contains the displayed findings or gate output lines. `truncated` counts omitted lines or findings, including zero when all were shown. `log` gives the full output path for a truncated gate.
+- `next` provides a repair or reproduction command when available. The repository check offers `--full` only when findings were omitted.
+- The private-term scan writes a notice to stderr if its default terms file is unavailable, including in JSON mode.
+
+Both commands exit 0 on success, 1 on blocking findings or failed checks, and 2 on invalid usage or execution errors such as a timeout.
+
 ## Evidence
 
 [External checker study](https://arxiv.org/abs/2611.29162) measured valid repair rising from 39% to 84%. [Ablation study](https://arxiv.org/abs/2607.14167) measured a 42–44 percentage-point repair gain from admissible alternatives, with similar results for JSON and concise prose. [t3code's severity decision](https://github.com/pingdotgg/t3code/pull/53486) treats rules as errors or off.

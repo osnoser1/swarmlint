@@ -1,3 +1,6 @@
+import { parseArgs } from "node:util";
+import type { ParseArgsConfig } from "node:util";
+
 export function diagnostic(
   location: { pathname: string; line: number },
   check: "schema" | "privacy" | "presets",
@@ -9,20 +12,47 @@ export function diagnostic(
 
 interface Report {
   check: string;
-  problem: string;
-  next: string;
+  severity: "ok" | "error" | "skipped";
+  problem?: string;
+  next?: string;
   details?: string[];
+  truncated?: number;
+  log?: string;
 }
 
-export function reportFailure({ check, problem, next, details = [] }: Report, json = false): void {
+export function printReport(report: Report, json: boolean): void {
   if (json) {
-    console.log(JSON.stringify({ check, severity: "error", problem, next, details }));
-  } else {
-    for (const detail of details) console.error(detail);
-    console.error(`swarmready-check(${check}): ${singleLine(problem)}`);
-    console.error(`Next: ${next}`);
+    console.log(JSON.stringify(report));
+    return;
   }
-  process.exitCode = 1;
+  const { check, problem, next, details = [], truncated = 0, log } = report;
+  if (problem !== undefined) console.error(`swarmready-check(${check}): ${singleLine(problem)}`);
+  for (const detail of details) console.error(detail);
+  if (truncated > 0) {
+    const hint = log === undefined ? "rerun with --full" : `full output: ${log}`;
+    console.error(`… ${truncated} more (${hint})`);
+  }
+  if (next !== undefined) console.error(`Next: ${next}`);
+}
+
+export function parseOptions<T extends ParseArgsConfig>(
+  config: T,
+  usage: string,
+): ReturnType<typeof parseArgs<T>> {
+  try {
+    return parseArgs(config);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message.replaceAll(/\s+/gu, " ")}. Usage: ${usage}`);
+  }
+}
+
+export function reportCliError(check: string, error: unknown): void {
+  printReport(
+    { check, severity: "error", problem: error instanceof Error ? error.message : String(error) },
+    process.argv.includes("--json"),
+  );
+  process.exitCode = 2;
 }
 
 export function singleLine(message: string): string {

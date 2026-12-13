@@ -41,12 +41,29 @@ export async function runCommandAsync(
   command: string,
   args: string[],
   cwd: string,
-): Promise<CommandResult> {
+  timeout = 0,
+): Promise<CommandResult & { executionError: boolean }> {
   return new Promise((resolve) => {
-    execFile(command, args, { cwd, maxBuffer: 128 * 1024 * 1024 }, (error, stdout, stderr) => {
-      const status = typeof error?.code === "number" ? error.code : error === null ? 0 : 1;
-      const detail = error !== null && typeof error.code !== "number" ? error.message : "";
-      resolve({ status, stdout, stderr: [stderr, detail].filter(Boolean).join("\n") });
-    });
+    execFile(
+      command,
+      args,
+      { cwd, timeout, maxBuffer: 128 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        const status = typeof error?.code === "number" ? error.code : error === null ? 0 : 1;
+        const executionError = error !== null && typeof error.code !== "number";
+        const detail =
+          error?.killed === true && timeout > 0
+            ? `Timed out after ${timeout / 1000} seconds. Check for a stalled process before rerunning ${command} ${args.join(" ")}.`
+            : executionError
+              ? error.message
+              : "";
+        resolve({
+          status,
+          stdout,
+          stderr: [stderr, detail].filter(Boolean).join("\n"),
+          executionError,
+        });
+      },
+    );
   });
 }

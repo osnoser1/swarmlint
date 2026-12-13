@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { parseArgs } from "node:util";
 
-import { reportFailure, singleLine } from "./diagnostic.ts";
+import { parseOptions, printReport, reportCliError, singleLine } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot } from "./git.ts";
 import { syncPresets } from "./presets.ts";
 import { checkPrivacyFiles, termsFromEnvironment } from "./privacy.ts";
@@ -13,28 +12,32 @@ const categoryLimit = 10;
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const { values } = parseArgs({
-    args,
-    options: {
-      full: { type: "boolean" },
-      json: { type: "boolean" },
-      "pr-body": { type: "string" },
+  const { values } = parseOptions(
+    {
+      args,
+      options: {
+        full: { type: "boolean" },
+        json: { type: "boolean" },
+        "pr-body": { type: "string" },
+      },
     },
-  });
+    usage,
+  );
   const bodyPath = values["pr-body"];
+  const body = bodyPath === undefined ? undefined : await readBody(bodyPath);
   const root = repositoryRoot();
   const { errors, presets } = await readCatalog(root);
   const presetErrors = errors.length === 0 ? await syncPresets(root, presets, false) : [];
-  const { terms } = await termsFromEnvironment();
+  const { terms, skipped } = await termsFromEnvironment();
   const files = await Promise.all(
     gitFiles(root).map(async (pathname) => ({
       pathname,
       contents: await readFile(path.join(root, pathname)),
     })),
   );
-  if (bodyPath !== undefined && bodyPath !== "") {
-    files.push({ pathname: bodyPath, contents: await readFile(bodyPath) });
-  }
+  if (body !== undefined) files.push(body);
+  if (skipped)
+    console.error("swarmready-check(privacy): private-term scan skipped (no terms file found).");
 
   const privacyErrors = checkPrivacyFiles(files, terms);
   const categories = [errors, presetErrors, privacyErrors];
@@ -44,40 +47,45 @@ async function main(): Promise<void> {
     return;
   }
 
-  const details = categories.flatMap((category) => {
-    if (values.full === true || category.length <= categoryLimit) return category.map(singleLine);
-    return [
-      ...category.slice(0, categoryLimit).map(singleLine),
-      `… ${category.length - categoryLimit} more (rerun with --full)`,
-    ];
-  });
-  const next = nextAction({ count, presets: presetErrors.length, bodyPath });
-  reportFailure(
-    { check: "repository", problem: `${count} problem(s)`, next, details },
-    values.json,
+  const details = categories.flatMap((category) =>
+    (values.full === true ? category : category.slice(0, categoryLimit)).map(singleLine),
   );
+  const truncated = count - details.length;
+  const next = nextAction(truncated, count === presetErrors.length, bodyPath);
+  printReport(
+    {
+      check: "repository",
+      severity: "error",
+      problem: `${count} problem(s)`,
+      details,
+      truncated,
+      ...(next === undefined ? {} : { next }),
+    },
+    values.json === true,
+  );
+  process.exitCode = 1;
 }
 
-function nextAction({
-  count,
-  presets,
-  bodyPath,
-}: {
-  count: number;
-  presets: number;
-  bodyPath: string | undefined;
-}): string {
-  if (count === presets) return "pnpm presets:generate";
+async function readBody(pathname: string) {
+  if (pathname === "") throw new Error(`Empty path for --pr-body. Usage: ${usage}`);
+  try {
+    return { pathname, contents: await readFile(pathname) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`Missing file for --pr-body: ${pathname}. Usage: ${usage}`);
+    }
+    throw error;
+  }
+}
+
+function nextAction(truncated: number, onlyPresets: boolean, bodyPath: string | undefined) {
+  if (truncated === 0) return onlyPresets ? "pnpm presets:generate" : undefined;
   if (bodyPath === undefined) return "node tools/check.ts --full";
+  if (/[\r\n]/u.test(bodyPath)) return undefined;
   const quoted = bodyPath.replaceAll("'", "'\"'\"'");
   return `node tools/check.ts --full --pr-body='${quoted}'`;
 }
 
 if (import.meta.main) {
-  await main().catch((error: unknown) => {
-    reportFailure(
-      { check: "repository", problem: String(error), next: `Use ${usage}` },
-      process.argv.includes("--json"),
-    );
-  });
+  await main().catch((error: unknown) => reportCliError("repository", error));
 }

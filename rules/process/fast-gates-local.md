@@ -12,11 +12,11 @@ An agent pushes a change before running a cheap check and waits for CI to identi
 
 ## Configuration
 
-Expose a local command that runs independent, read-only checks in parallel. In this repository, run `pnpm --silent gates` for formatting, lint, typechecking, unit tests, and repository checks. This keeps the CI commands available individually.
+Run cheap local gates before pushing. In this repository, `pnpm --silent gates` runs formatting, lint, typechecking, and repository checks first. It runs unit tests only after those checks pass. Each gate has a ten-minute timeout. The individual commands are also available.
 
 ## Message contract
 
-Print one summary line on success. On failure, show up to 40 lines per failed gate, the full log path when truncated, and a final `Next:` line with a repair or reproduction command.
+Print one summary line on success. On failure, show up to 40 lines from the end of each failed gate, prioritizing the Node test failure summary. Print the full log path when truncated, a notice if tests were skipped, and a final `Next:` line with a repair or reproduction command.
 
 ## Evidence
 
@@ -24,8 +24,8 @@ A sibling repo's PR #810 found that local checks taking about one second could h
 
 ## Cost
 
-Two local Node 26 runs took 9.43–9.87 s through the gate runner and 9.25–9.39 s for the same five commands in sequence. Unit tests accounted for 7.76–7.97 s in the sequential runs. The gates use installed dependencies and write a uniquely named temporary log only for truncated failure output.
+Three paired local runs measured 0.82–0.91 s for concurrent prerequisite checks and 2.19–2.42 s in sequence. Three complete staged runs took 24.56–30.97 s through `pnpm --silent gates` on Node 26.15.0 and pnpm 12.29.0. The runner writes full logs for truncated failures in a single temporary directory per invocation and attempts to remove these directories after 24 hours.
 
 ## Exceptions
 
-Checks that share writable state must run independently in isolated directories or run outside the parallel group.
+Run checks that share writable state in isolation.
