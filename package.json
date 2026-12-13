@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "check": "node tools/check.ts",
+    "gates": "node tools/gates.ts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "node tools/lint.ts",

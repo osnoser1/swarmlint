@@ -1,5 +1,8 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
+
+const maxBuffer = 128 * 1024 * 1024;
 
 export function repositoryRoot(): string {
   const root = git(
@@ -28,11 +31,78 @@ export interface CommandResult {
 }
 
 export function runCommand(command: string, args: string[], cwd: string): CommandResult {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 128 * 1024 * 1024 });
+  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer });
   if (result.status === null) {
     throw new Error(
       `${command} could not finish (${result.error?.message ?? result.signal ?? "unknown cause"}). Check the executable and retry in ${cwd}.`,
     );
   }
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+export async function runCommandAsync(
+  command: string,
+  args: string[],
+  cwd: string,
+  timeout = 0,
+): Promise<CommandResult & { executionError: boolean; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { cwd, detached: timeout > 0 });
+    const pid = child.pid;
+    let timedOut = false;
+    let executionError: Error | undefined;
+    const stop = () => {
+      if (pid === undefined) return;
+      try {
+        if (timeout > 0) process.kill(-pid, "SIGKILL");
+        else process.kill(pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    };
+    const capture = (stream: Readable, name: string) =>
+      captureOutput(stream, () => {
+        if (executionError !== undefined) return;
+        executionError = new Error(`${name} exceeded the ${maxBuffer}-byte output limit.`);
+        stop();
+      });
+    const stdout = capture(child.stdout, "stdout");
+    const stderr = capture(child.stderr, "stderr");
+    child.on("error", (error) => {
+      executionError = error;
+    });
+    const timer =
+      timeout > 0 && pid !== undefined
+        ? setTimeout(() => {
+            timedOut = true;
+            stop();
+          }, timeout)
+        : undefined;
+    child.once("close", (status, signal) => {
+      clearTimeout(timer);
+      const detail = executionError?.message ?? (signal === null ? "" : `Terminated by ${signal}.`);
+      resolve({
+        status: timedOut || executionError !== undefined ? 2 : (status ?? 1),
+        stdout: stdout(),
+        stderr: [stderr(), detail].filter(Boolean).join("\n"),
+        executionError: timedOut || executionError !== undefined || status === null,
+        timedOut,
+      });
+    });
+  });
+}
+
+function captureOutput(stream: Readable, onOverflow: () => void): () => string {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  stream.on("data", (chunk: Buffer) => {
+    const remaining = maxBuffer - length;
+    if (remaining > 0) {
+      const captured = chunk.subarray(0, remaining);
+      chunks.push(captured);
+      length += captured.length;
+    }
+    if (chunk.length > remaining) onOverflow();
+  });
+  return () => Buffer.concat(chunks, length).toString("utf8");
 }
