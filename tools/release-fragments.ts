@@ -210,13 +210,14 @@ function guardedPath(
 ): string | undefined {
   const config = runCommand("git", ["show", `${base}:${configFile}`], root);
   const extra = config.status === 0 ? parseGuardedPaths(config.stdout) : [];
+  const matches = (file: string, entries: string[]) =>
+    entries.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry));
   return changed.find(
     (file) =>
-      [...defaultGuardedPaths, ...extra].some((guarded) =>
-        guarded.endsWith("/") ? file.startsWith(guarded) : file === guarded,
-      ) ||
-      ((file === "package.json" || file === "pnpm-lock.yaml") &&
-        rootInputChanged(root, base, file, read)),
+      matches(file, extra) ||
+      (file === manifest || file === "package.json" || file === "pnpm-lock.yaml"
+        ? rootInputChanged(root, base, file, read)
+        : matches(file, defaultGuardedPaths)),
   );
 }
 

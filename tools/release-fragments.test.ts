@@ -55,6 +55,7 @@ function fixture(t: TestContext) {
     "release-fragments.ts",
     "release-fragment-parser.ts",
     "release-inputs.ts",
+    "package-assets.ts",
     "git.ts",
     "diagnostic.ts",
   ])
@@ -285,8 +286,7 @@ await test("requires a fragment for root package inputs and configured additiona
     "pnpm-workspace.yaml",
     ".nvmrc",
   ];
-  for (const file of inputs)
-    write(file, file === "package.json" ? '{"type":"module"}\n' : "input\n");
+  for (const file of inputs) if (file !== "tools/package-assets.ts") write(file, "input\n");
   write("release-fragments.json", '{"guarded_paths":["docs/build-input.md","external/"]}\n');
   commit();
   for (const file of [...inputs, "release-fragments.json"]) {
