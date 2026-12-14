@@ -8,6 +8,7 @@ const headings = [
   "Cost",
   "Exceptions",
 ];
+const allowedHeadings = [...headings, "Bypass"];
 
 interface Heading {
   title: string;
@@ -42,13 +43,13 @@ export function validateSections(
   const errors: string[] = [];
   const found = findHeadings(body);
   for (const { title, index } of found) {
-    if (!headings.includes(title)) {
+    if (!allowedHeadings.includes(title)) {
       errors.push(
         diagnostic(
           { pathname, line: bodyLine + index },
           "schema",
           `unexpected level-two heading ${title}`,
-          `Use only these sections in order: ${headings.join(", ")}.`,
+          `Use only these sections in order: ${allowedHeadings.join(", ")} (Bypass is optional).`,
         ),
       );
     }
@@ -67,14 +68,28 @@ export function validateSections(
       );
     }
   }
-  const expected = found.filter(({ title }) => headings.includes(title)).map(({ title }) => title);
-  if (expected.join("\0") !== headings.join("\0")) {
+  const bypass = found.filter(({ title }) => title === "Bypass");
+  if (bypass.length > 1) {
+    errors.push(
+      diagnostic(
+        { pathname, line: bodyLine + (bypass[1]?.index ?? 0) },
+        "schema",
+        "section Bypass must appear at most once",
+        "Keep at most one ## Bypass heading.",
+      ),
+    );
+  }
+  const expected = found
+    .filter(({ title }) => allowedHeadings.includes(title))
+    .map(({ title }) => title);
+  const ordered = bypass.length > 0 ? [...headings, "Bypass"] : headings;
+  if (expected.join("\0") !== ordered.join("\0")) {
     errors.push(
       diagnostic(
         { pathname, line: bodyLine + (found[0]?.index ?? 0) },
         "schema",
         "required sections are out of order",
-        `Order the ## headings as: ${headings.join(", ")}.`,
+        `Order the ## headings as: ${allowedHeadings.join(", ")} (Bypass is optional).`,
       ),
     );
   }

@@ -50,6 +50,11 @@ await test("accepts a valid rule and path", () => {
   assert.deepEqual(validateRule(validRule, "rules/typescript/no-console.md").errors, []);
 });
 
+await test("accepts an optional Bypass section after Exceptions", () => {
+  const withBypass = `${validRule}\n## Bypass\nExercise the guarded behavior.\n`;
+  assert.deepEqual(validateRule(withBypass, "rules/typescript/no-console.md").errors, []);
+});
+
 await test("accepts issue, pull request, and commit hash evidence references", () => {
   for (const reference of ["PR #12", "#12", "commit 1a2b3c4"]) {
     const rule = validRule.replace("https://example.com/guide", reference);
@@ -142,6 +147,18 @@ const badRules: [string, string, string, RegExp][] = [
     validRule.replace("## Exceptions", "## Other\nStuff\n\n## Exceptions"),
     "rules/typescript/no-console.md",
     /unexpected level-two heading/u,
+  ],
+  [
+    "duplicate optional section",
+    `${validRule}\n## Bypass\nFirst.\n\n## Bypass\nSecond.\n`,
+    "rules/typescript/no-console.md",
+    /section Bypass must appear at most once/u,
+  ],
+  [
+    "optional section order",
+    validRule.replace("## Exceptions", "## Bypass\nExercise the guard.\n\n## Exceptions"),
+    "rules/typescript/no-console.md",
+    /out of order/u,
   ],
   [
     "missing section",
