@@ -274,3 +274,20 @@ await test("reports oversized Git blobs without reading them into Oxlint", (t) =
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /^large\.ts: .*skipped.*(?:size|MiB).*\n$/iu);
 });
+
+await test("checks multiple blob sizes across both snapshots", (t) => {
+  const { commit, write, check } = fixture(t);
+  write("large-before.ts", "x".repeat(9 * 1024 * 1024));
+  write("large-after.ts", "export {};\n");
+  write("normal.ts", "export {};\n");
+  const base = commit("Base");
+  write("large-before.ts", "export {};\n");
+  write("large-after.ts", "y".repeat(9 * 1024 * 1024));
+  write("normal.ts", "debugger;\n");
+  commit("Change sources");
+  const result = check(base);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /^large-before\.ts: .*skipped/mu);
+  assert.match(result.stderr, /^large-after\.ts: .*skipped/mu);
+  assert.equal(result.stderr.trimEnd().split("\n").length, 2);
+});
