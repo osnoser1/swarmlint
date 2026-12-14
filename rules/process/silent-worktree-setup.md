@@ -22,7 +22,7 @@ if pnpm install --frozen-lockfile --offline >/dev/null 2>&1 ||
    pnpm install --frozen-lockfile --prefer-offline >/dev/null 2>&1; then
   exit 0
 fi
-printf '%s\n' 'Dependency setup failed. Run pnpm install --frozen-lockfile to see the error.' >&2
+printf '%s\n' 'worktree dependencies are stale. Run pnpm install --frozen-lockfile in this worktree.' >&2
 exit 1
 ```
 
@@ -31,8 +31,9 @@ store. Both attempts use the committed lockfile.
 
 ## Message contract
 
-Success emits nothing. Failure emits one line on stderr with the full
-diagnostic command and exits nonzero.
+Success emits nothing. Failure emits the same line as the
+[dependency sync hook](worktree-dependency-sync.md) on stderr and exits nonzero:
+`worktree dependencies are stale. Run pnpm install --frozen-lockfile in this worktree.`
 
 ## Evidence
 
