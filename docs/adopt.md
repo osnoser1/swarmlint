@@ -25,11 +25,11 @@ minimumReleaseAgeExcludes = ["@swarm-ax/swarmready"]
 Install the plugin with an exact version and use [grouped Dependabot updates](#keep-the-lint-toolchain-together) to bump the pin automatically.
 
 ```sh
-pnpm add -DE @swarm-ax/swarmready@0.3.2 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+pnpm add -DE @swarm-ax/swarmready@0.4.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 ```sh
-npm install --save-dev --save-exact @swarm-ax/swarmready@0.3.2 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+npm install --save-dev --save-exact @swarm-ax/swarmready@0.4.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 Use `base` for TypeScript projects. Add this to the project's `.oxlintrc.json`:
@@ -93,7 +93,7 @@ In both modes, the suppression guards inspect `oxlint-disable` and `eslint-disab
 Install the tooling at the workspace root:
 
 ```sh
-pnpm add -DEw @swarm-ax/swarmready@0.3.2 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+pnpm add -DEw @swarm-ax/swarmready@0.4.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 Keep one `.oxlintrc.json` at the root so `extends` resolves relative to the root install. Apply package-specific rules with root-relative `overrides`:
@@ -210,7 +210,7 @@ updates:
 
 ## Migrating from @osnoser1/swarmready
 
-1. Replace the old dev dependency with `@swarm-ax/swarmready@0.3.2` and update your lockfile.
+1. Replace the old dev dependency with `@swarm-ax/swarmready@0.4.0` and update your lockfile.
 2. Update each Oxlint `extends` path to point to `node_modules/@swarm-ax/swarmready/presets/*.json`. The `swarmready/...` rule IDs stay the same.
 3. Replace the old package name in pnpm's `minimumReleaseAgeExclude`, Bun's `minimumReleaseAgeExcludes`, or Dependabot's `cooldown.exclude` where configured. Update any Dependabot group patterns that name the package.
 
