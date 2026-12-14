@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 
 import { parseOptions, printReport, reportCliError, singleLine } from "./diagnostic.ts";
@@ -52,10 +52,20 @@ async function main(): Promise<void> {
     console.error("swarmready-check(privacy): private-term scan skipped (no terms file found).");
 
   const privacyErrors = checkPrivacyFiles(files, terms);
-  const categories = [errors, presetErrors, privacyErrors];
+  const manifest = JSON.parse(
+    await readFile(path.join(root, "packages/swarmready/package.json"), "utf8"),
+  ) as { version: string };
+  const versionErrors = await checkDocumentation(root, manifest.version);
+  const categories = [errors, presetErrors, privacyErrors, versionErrors];
   const count = categories.reduce((total, category) => total + category.length, 0);
   if (count === 0) {
     if (values.json === true) console.log(JSON.stringify({ check: "repository", severity: "ok" }));
+    return;
+  }
+
+  if (count === 1 && versionErrors.length === 1 && values.json !== true) {
+    console.error(singleLine(versionErrors[0] ?? ""));
+    process.exitCode = 1;
     return;
   }
 
@@ -76,6 +86,91 @@ async function main(): Promise<void> {
     values.json === true,
   );
   process.exitCode = 1;
+}
+
+async function checkDocumentation(root: string, version: string): Promise<string[]> {
+  const docPaths = (await readdir(path.join(root, "docs")))
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => `docs/${name}`);
+  docPaths.push("packages/swarmready/README.md");
+  const files = await Promise.all(
+    docPaths
+      .sort()
+      .map(async (pathname) => ({ pathname, contents: await readFile(path.join(root, pathname)) })),
+  );
+  return checkDocVersions(files, version);
+}
+
+const semverPattern =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+
+function parseVersion(version: string) {
+  const match = semverPattern.exec(version);
+  if (!match || (match[4]?.split(".").some((part) => /^0\d+$/u.test(part)) ?? false))
+    return undefined;
+  return {
+    numbers: [BigInt(match[1] ?? "0"), BigInt(match[2] ?? "0"), BigInt(match[3] ?? "0")],
+    pre: match[4]?.split("."),
+  };
+}
+
+function compareVersions(
+  a: NonNullable<ReturnType<typeof parseVersion>>,
+  b: NonNullable<ReturnType<typeof parseVersion>>,
+) {
+  for (let i = 0; i < 3; i++) {
+    if ((a.numbers[i] ?? 0n) !== (b.numbers[i] ?? 0n))
+      return (a.numbers[i] ?? 0n) > (b.numbers[i] ?? 0n) ? 1 : -1;
+  }
+  return comparePrerelease(a.pre, b.pre);
+}
+
+function comparePrerelease(aPre: string[] | undefined, bPre: string[] | undefined) {
+  if (!aPre || !bPre) return aPre ? -1 : bPre ? 1 : 0;
+  for (let i = 0; i < Math.max(aPre.length, bPre.length); i++) {
+    const left = aPre[i],
+      right = bPre[i];
+    if (left === undefined || right === undefined) return left === undefined ? -1 : 1;
+    if (left === right) continue;
+    const ln = /^\d+$/u.test(left),
+      rn = /^\d+$/u.test(right);
+    if (ln && rn) return BigInt(left) > BigInt(right) ? 1 : -1;
+    if (ln !== rn) return ln ? -1 : 1;
+    return left > right ? 1 : -1;
+  }
+  return 0;
+}
+
+export function checkDocVersions(
+  files: { pathname: string; contents: Buffer }[],
+  version: string,
+): string[] {
+  const current = parseVersion(version);
+  if (!current)
+    throw new Error(
+      `Invalid package version ${version}; set a valid semantic version in packages/swarmready/package.json.`,
+    );
+  const errors: string[] = [];
+  for (const { pathname, contents } of files) {
+    if (!/^docs\/[^/]+\.md$/u.test(pathname) && pathname !== "packages/swarmready/README.md")
+      continue;
+    const lines = contents.toString("utf8").split(/\r?\n/u);
+    for (const [index, line] of lines.entries()) {
+      for (const match of line.matchAll(/@swarm-ax\/swarmready@([^\s`"'<>),;]+)/gu)) {
+        const pin = match[1] ?? "";
+        const parsed = parseVersion(pin);
+        if (!parsed || compareVersions(parsed, current) > 0) {
+          const problem = parsed
+            ? `pin ${pin} exceeds package version ${version}`
+            : `invalid pin ${pin}`;
+          errors.push(
+            `${pathname}:${index + 1}: swarmready-check(doc-version): ${problem}; use a valid version at or below ${version}.`,
+          );
+        }
+      }
+    }
+  }
+  return errors;
 }
 
 async function readBody(option: "pr-body" | "pr-sections", pathname: string) {
