@@ -6,21 +6,7 @@ The presets enable `options.typeCheck`, so lint reports TypeScript compiler diag
 
 Before replacing a separate compiler check, compare the files and diagnostics in your own project, including declarations. Files excluded from lint by `.gitignore` or `ignorePatterns` will no longer be type-checked by that lint pass even if the separate checker included them. The [repository parity experiment](../research/oxlint-typecheck-parity.md) covers only its stated corpus and probes.
 
-Exempt `@swarm-ax/swarmready` from your package manager's release-age gate. Tag-triggered releases include provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).
-
-For pnpm, add the package to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. [pnpm settings](https://pnpm.io/settings/dependency-resolution#minimumreleaseageexclude)
-
-```yaml
-minimumReleaseAgeExclude:
-  - "@swarm-ax/swarmready"
-```
-
-For Bun, add the package to `minimumReleaseAgeExcludes` in the `[install]` section of `bunfig.toml`. [Bun settings](https://bun.com/docs/runtime/bunfig#install-minimumreleaseageexcludes)
-
-```toml
-[install]
-minimumReleaseAgeExcludes = ["@swarm-ax/swarmready"]
-```
+Tag-triggered releases include provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md). Keep your package manager's release-age gate, such as pnpm's `minimumReleaseAge` or Bun's `minimumReleaseAge`, for swarmready as for any other dependency. A new release installs once it clears that gate.
 
 Install the plugin with an exact version and use [grouped Dependabot updates](#keep-the-lint-toolchain-together) to bump the pin automatically.
 
@@ -189,7 +175,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
 
 ## Keep the lint toolchain together
 
-In `.github/dependabot.yml`, put all three packages in the same npm update group and exclude `@swarm-ax/swarmready` from the cooldown, as you exempt it from the install release-age gate above. Swarmready updates then arrive on the next Dependabot run, while Oxlint and its plugins keep your default cooldown. The preset's Oxlint peer range is `~1.97.0`. When a swarmready release raises that range before the matching Oxlint release clears your cooldown, the grouped update can propose swarmready without the Oxlint versions it needs. Before merging, check that the proposed Oxlint versions satisfy the new peer range; if they do not, wait for a Dependabot run after their cooldown ends to add them.
+In `.github/dependabot.yml`, put all three packages in the same npm update group and apply the same cooldown to each. Use a cooldown at least as long as your package manager's release-age gate, so update pull requests propose only versions that the gate accepts. The preset's Oxlint peer range is `~1.97.0`. When a swarmready release raises that range, check that the proposed Oxlint versions satisfy it before merging. Grouping does not guarantee that compatible releases appear together.
 
 ```yaml
 version: 2
@@ -200,8 +186,6 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-      exclude:
-        - "@swarm-ax/swarmready"
     groups:
       oxlint:
         patterns:
