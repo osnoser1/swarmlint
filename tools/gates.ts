@@ -1,6 +1,7 @@
-import { mkdtemp, readdir, stat, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, stat, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { parseOptions, printReport, reportCliError } from "./diagnostic.ts";
 import { killActiveCommandGroups, repositoryRoot, runCommandAsync } from "./git.ts";
@@ -57,23 +58,52 @@ async function main(): Promise<void> {
   const root = repositoryRoot();
   const temp = os.tmpdir();
   await cleanLogs(temp).catch(() => {});
-  const run = async (check: string) => ({
+  const run = async (check: string, env: string[] = []) => ({
     check,
-    ...(await runCommandAsync("pnpm", ["--silent", "run", check], root, {
-      timeout,
-      maxBufferBytes: gateOutputLimit,
-    })),
+    ...(await runCommandAsync(
+      env.length === 0 ? "pnpm" : "env",
+      [...env, "pnpm", "--silent", "run", check].slice(env.length === 0 ? 1 : 0),
+      root,
+      {
+        timeout,
+        maxBufferBytes: gateOutputLimit,
+      },
+    )),
   });
 
-  const results = await Promise.all(cheapGates.map(run));
-  if (results.every(({ status }) => status === 0)) results.push(await run("test"));
+  const results = await Promise.all(cheapGates.map((check) => run(check)));
+  let logDir: string | undefined;
+  if (results.every(({ status }) => status === 0)) {
+    logDir = await mkdtemp(path.join(temp, logPrefix));
+    const reporter = fileURLToPath(new URL("./gates-reporter.ts", import.meta.url));
+    const previous = process.env.NODE_OPTIONS ?? "";
+    const options = [
+      previous,
+      "--test-reporter=spec",
+      "--test-reporter-destination=stdout",
+      `--test-reporter=${JSON.stringify(reporter)}`,
+      `--test-reporter-destination=${JSON.stringify(path.join(logDir, "test-failures.log"))}`,
+      `--import=${JSON.stringify(reporter)}`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    results.push(
+      await run("test", [
+        "-u",
+        "NODE_TEST_CONTEXT",
+        `NODE_OPTIONS=${options}`,
+        `SWARMREADY_GATE_NODE_OPTIONS=${previous}`,
+      ]),
+    );
+  }
   const lint = results.find(({ check, status }) => check === "lint" && status === 0);
   const advisories =
     lint?.stderr
       .split(/\r?\n/u)
       .filter((line) => /(?:^|: )swarmready-check\(line-headroom\): /u.test(line)) ?? [];
   for (const advisory of advisories) console.error(advisory);
-  const exitCode = await reportResults(results, temp, timeout, json);
+  const exitCode = await reportResults(results, temp, timeout, { json, logDir });
+  if (exitCode === 0 && logDir !== undefined) await rm(logDir, { recursive: true, force: true });
   if (!json && exitCode === 0) {
     console.log(
       `swarmready-check(gates): passed (${((performance.now() - started) / 1000).toFixed(2)}s)`,
@@ -86,9 +116,10 @@ async function reportResults(
   results: ({ check: string } & Awaited<ReturnType<typeof runCommandAsync>>)[],
   temp: string,
   timeout: number,
-  json: boolean,
+  options: { json: boolean; logDir: string | undefined },
 ): Promise<number> {
-  let logDir: string | undefined;
+  const { json } = options;
+  let { logDir } = options;
   let exitCode = 0;
   const commands: string[] = [];
   for (const { check, status, stdout, stderr, executionError, timedOut } of results) {
@@ -112,6 +143,7 @@ async function reportResults(
       continue;
     }
     const { output, details, truncated } = failureDetails(check, stdout, stderr);
+    details.unshift(...(await testFailures(check, logDir)));
     let log: string | undefined;
     if (truncated > 0) {
       logDir ??= await mkdtemp(path.join(temp, logPrefix));
@@ -140,6 +172,12 @@ async function reportResults(
     );
   if (!json && commands.length > 0) console.error(`Next: ${commands.join("; ")}`);
   return exitCode;
+}
+
+async function testFailures(check: string, logDir: string | undefined): Promise<string[]> {
+  if (check !== "test" || logDir === undefined) return [];
+  const failures = await readFile(path.join(logDir, "test-failures.log"), "utf8").catch(() => "");
+  return failures === "" ? [] : failures.trimEnd().split("\n");
 }
 
 if (import.meta.main) {

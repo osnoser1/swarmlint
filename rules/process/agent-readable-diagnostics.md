@@ -29,6 +29,12 @@ Show the observed value and limit when applicable. Example output: `src/parser.t
 
 Both commands exit 0 on success, 1 on blocking findings or failed checks, and 2 on invalid usage or execution errors such as a timeout. A timed-out gate reports one diagnostic naming the gate and its timeout, with the command to investigate.
 
+For `tools/check.ts`, this replaces the former exit code 1 for usage and runtime errors. An empty `--pr-body ""` is a usage error (exit 2), rather than a silent pass. Successful non-JSON runs print nothing instead of `all checks passed`.
+
+### Bypass
+
+Removing a check or weakening its findings is not an admissible repair. Contract tests exercise violations and assert their diagnostics and exit codes; review changes to those tests alongside any check changes.
+
 ## Evidence
 
 [External checker study](https://arxiv.org/abs/2611.29162) measured valid repair rising from 39% to 84%. [Ablation study](https://arxiv.org/abs/2607.14167) measured a 42–44 percentage-point repair gain from admissible alternatives, with similar results for JSON and concise prose. [t3code's severity decision](https://github.com/pingdotgg/t3code/pull/53486) treats rules as errors or off.

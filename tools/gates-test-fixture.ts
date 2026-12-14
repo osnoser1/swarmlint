@@ -11,7 +11,7 @@ export async function gateFixture(t: TestContext, fixtureRoot: string): Promise<
   t.after(() => rm(cwd, { recursive: true, force: true }));
   assert.equal((await runCommandAsync("git", ["init", "--quiet"], cwd)).status, 0);
   await Promise.all(
-    ["gates.ts", "git.ts", "diagnostic.ts"].map((file) =>
+    ["gates.ts", "git.ts", "diagnostic.ts", "gates-reporter.ts"].map((file) =>
       copyFile(new URL(`./${file}`, import.meta.url), path.join(cwd, file)),
     ),
   );
