@@ -10,6 +10,19 @@ import { runCommand } from "./git.ts";
 
 const script = fileURLToPath(new URL("./ratchet.ts", import.meta.url));
 
+async function assertStopped(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`Fixture process ${pid} survived ratchet shutdown.`);
+}
+
 function fixture(t: TestContext) {
   const root = mkdtempSync(path.join(os.tmpdir(), "ratchet-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -333,7 +346,7 @@ await test("bounds a stalled Oxlint process group and cleans up on SIGTERM", asy
   );
   assert.equal(result.code, 2, stderr);
   assert.match(stderr, /^.*(?:timed out|timeout).*\.(?:.*)(?:rerun|retry).*\n$/iu);
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  await assertStopped(pid);
   assert.deepEqual(readdirSync(tmp), []);
   rmSync(pidFile);
   const secondReady = waitForPid();
