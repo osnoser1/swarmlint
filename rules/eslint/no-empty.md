@@ -27,18 +27,22 @@ Set `"eslint/no-empty": ["error", {"allowEmptyCatch": false}]` under `rules` in 
 
 ## Message contract
 
-Identify the empty block. Remove dead control flow, handle the expected error, or rethrow it. Explain any intentionally empty block inside the block.
+Identify the empty block. Handle an expected error or rethrow it according to the caller's contract. Explain any intentionally empty block inside the block.
 
 ## Evidence
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-empty).
 
-[An evaluation of swallowed-error repairs](https://arxiv.org/abs/2612.02421) found that agents removed the warning while leaving the documented error swallowed in 9.7–51.5% of the real-code traps. Keep executable contract tests on critical rejection and error paths.
+[A study of Python swallowed-error repairs](https://arxiv.org/abs/2612.02421) found that strict exception lint still accepted 50% of broken repairs. Executable witnesses reduced swallowed errors to 0–6% on units with witnesses. This supports pairing static lint with contract tests. The study did not evaluate Oxlint or this rule.
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.006 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
 ## Exceptions
 
 An intentionally empty block needs a precise explanation. Exercise the error path with a contract test when the result matters.
+
+### Bypass
+
+Exercise the original failure path with an executable contract test. Assert the documented error reaches the caller or the documented recovery takes place. An added statement, an altered catch condition, or removed handling can clear the lint diagnostic while changing the contract.

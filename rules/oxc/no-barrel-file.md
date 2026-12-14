@@ -33,12 +33,16 @@ Name the barrel and the affected import. Replace wildcard re-exports with explic
 
 ## Evidence
 
-[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/oxc/no-barrel-file). A sibling repo enables the native rule at its default threshold. Another sibling's separate internal-barrel audit counted 279 re-exports in 92 application indexes (PR #1115). The audit measured a different, stricter policy.
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/oxc/no-barrel-file). A sibling repo's separate internal-barrel audit counted 279 re-exports in 92 application indexes (PR #1115). The audit measured a different, stricter policy.
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics at threshold 10 in a repeat probe at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). Lint runtime delta: not measured.
+Oxlint 1.97.0 reported 0 diagnostics at threshold 10 in a repeat probe at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). A three-file Oxlint 1.97.0 probe with one leaf, one wildcard barrel, and one importer reported one finding at threshold 0 and zero at threshold 10. Lint runtime delta is unmeasured.
 
 ## Exceptions
 
-A public package entrypoint can keep intentional re-exports after checking its graph. The rule detects oversized wildcard export graphs. Use a separate policy if small internal barrels also need to be prohibited.
+A public package entrypoint can keep intentional re-exports after checking its graph. For a public entrypoint that needs an exemption, set the rule to `off` in an override scoped to that exact entrypoint. The rule detects oversized wildcard export graphs. Use a separate policy if small internal barrels also need to be prohibited.
+
+### Bypass
+
+Run the scope probe with both a public entrypoint and an internal wildcard barrel. Ensure the internal fixture still reports at the configured threshold. Verify public imports against the package export contract so deleting a supported export cannot satisfy the policy.
