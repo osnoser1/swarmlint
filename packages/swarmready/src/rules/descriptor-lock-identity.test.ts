@@ -2,6 +2,18 @@ import { ruleHarness } from "../test/rule-harness.ts";
 
 const rule = ruleHarness("descriptor-lock-identity");
 const fix = "Capture lock identity from the opened descriptor";
+const commonjs = ruleHarness("descriptor-lock-identity", undefined, false, { path: "fixture.cjs" });
+for (const [name, escaped] of [
+  ["octal escape", "\\157penSync"],
+  ["line separator continuation", "op\\\u2028enSync"],
+  ["paragraph separator continuation", "op\\\u2029enSync"],
+]) {
+  commonjs.invalid(
+    `resolves a CommonJS operation with ${name}`,
+    `const fs = require("node:fs"); fs["${escaped}"](p, "wx"); fs.statSync(p);`,
+    fix,
+  );
+}
 const fs = "import { openSync, statSync, lstatSync, fstatSync } from 'node:fs';\n";
 
 rule.invalid(

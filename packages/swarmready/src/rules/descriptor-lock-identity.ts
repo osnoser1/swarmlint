@@ -11,6 +11,11 @@ const promiseLookups = new Set(["stat", "lstat"]);
 const identityFields = new Set(["ino", "dev"]);
 const fsModules = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"]);
 const openImports = new Set(["open", "openSync", "promises", "promises.open"]);
+// Escape introducers and line continuations that can encode part of a name or flag.
+const encodedEscape = String.raw`ux1-7\r\n\u2028\u2029`;
+const escapedOperation = new RegExp(String.raw`\\[opeSyc${encodedEscape}]`, "u");
+const escapedMode = new RegExp(String.raw`['"\x60](?:[aw][x\\]|\\[aw${encodedEscape}])`, "u");
+const escapedFlag = new RegExp(String.raw`['"](?:O[A-Z_]*)?\\[${encodedEscape}A-Z_]`, "u");
 
 function importsOpen(node: ESTree.ImportDeclaration): boolean {
   if (!fsModules.has(node.source.value)) return false;
@@ -30,13 +35,11 @@ function mayLoadFs(specifier: Node | undefined): boolean {
 
 function mayUseExclusiveFlags(text: string): boolean {
   // Literal and template modes start with wx or ax after decoding escapes.
-  if (/['"`](?:[aw][x\\]|\\[awux1-7\r\n\u2028\u2029])/u.test(text)) return true;
+  if (escapedMode.test(text)) return true;
   // Numeric flags need a bitwise OR and an O_CREAT identifier or string key.
   return (
     text.includes("|") &&
-    (text.includes("O_CREAT") ||
-      text.includes("\\u") ||
-      /['"](?:O[A-Z_]*)?\\[ux1-7A-Z_\r\n\u2028\u2029]/u.test(text))
+    (text.includes("O_CREAT") || text.includes("\\u") || escapedFlag.test(text))
   );
 }
 
@@ -269,8 +272,7 @@ export default defineRule({
   create(context) {
     const { sourceCode } = context;
     // Escaped identifiers or string keys can spell the operation without its raw name.
-    if (!sourceCode.text.includes("open") && !/\\(?:[opeSycux]|\r|\n)/u.test(sourceCode.text))
-      return {};
+    if (!sourceCode.text.includes("open") && !escapedOperation.test(sourceCode.text)) return {};
     if (!mayUseExclusiveFlags(sourceCode.text)) return {};
     const option = context.options.at(0) as { identityModules?: string[] } | undefined;
     let identityModules: Set<string> | undefined;
