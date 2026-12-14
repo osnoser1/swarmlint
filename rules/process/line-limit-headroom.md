@@ -12,9 +12,9 @@ Parallel edits push shared modules up against their file-size ceiling. An early 
 
 ## Configuration
 
-Compare editable JavaScript and TypeScript files against the merge base with the default branch. Include non-ignored untracked files and skip unchanged renames. For each candidate, use the effective physical line ceiling of its blocking size check, including per-file overrides. Count comments and blank lines. A trailing line terminator adds zero lines.
+Compare editable JavaScript and TypeScript files against the merge base with the default branch. Include non-ignored untracked files. Skip an unchanged rename only when both paths are sources under the same effective limit; a rename into a new limit, such as `.txt` to `.ts` or out of a looser override, is checked like an addition. For each candidate, use the effective physical line ceiling of its blocking size check, including per-file overrides. Count comments and blank lines. A trailing line terminator adds zero lines.
 
-For unstaged rename pairing, hash regular files in one batch with a one-second deadline. If hashing fails or reaches the deadline, check the candidates as additions.
+Every Git call runs with a 10-second process-group deadline; if one does not finish, for example because a clean filter blocks, the check prints one line naming the fix and exits zero. For unstaged rename pairing, hash regular files in one batch with a one-second deadline. If hashing fails or reaches the deadline, check the candidates as additions.
 
 In this repository, [the reference implementation](../../tools/lint-checks/line-headroom.ts) is discovered by `pnpm lint` and surfaced by `pnpm --silent gates`. It reads the root Oxlint configuration and applies matching overrides to each changed path. To choose a different base or explicitly set the same physical limit as the blocking check, run `node tools/lint-checks/line-headroom.ts --base <ref> --max <lines>`. If the merge base is missing, the check reports how to fetch it or provide a local ref and exits zero.
 
