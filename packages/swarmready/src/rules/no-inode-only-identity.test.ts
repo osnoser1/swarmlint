@@ -16,6 +16,11 @@ for (const source of [
   "a.dev === b.dev ? true : a.ino === b.ino;",
   "function same() { if (a.dev === b.dev) return false; return a.ino === b.ino; }",
   "function same() { if (a.dev !== b.dev) return false; refresh(); return a.ino === b.ino; }",
+  "function same() { if (a.dev !== c.dev) return true; return a.ino !== b.ino; }",
+  "function same() { if (a.dev === b.dev) return true; return a.ino !== b.ino; }",
+  "function same() { if (a.dev !== b.dev) { log(); } return a.ino !== b.ino; }",
+  "function same() { if (a.dev !== b.dev && flag) return false; return a.ino === b.ino; }",
+  "function same() { if (!(a.dev !== b.dev)) return false; return a.ino === b.ino; }",
 ]) {
   rule.invalid(source, source, fix);
 }
@@ -26,6 +31,14 @@ for (const source of [
   "a.ino !== b.ino || (a.dev !== b.dev || a.birthtimeMs !== b.birthtimeMs);",
   "Object.is(a.ino, b.ino) && Object.is(a.dev, b.dev);",
   "function same() { if (b.dev !== a.dev) { return false; } return a.ino === b.ino; }",
+  "function same() { if (a.dev !== b.dev) return true; return a.ino !== b.ino; }",
+  "function same() { if (a.dev !== b.dev) return false; return a.ino !== b.ino; }",
+  "function same() { if (a.dev !== b.dev) throw Error(); return a.ino !== b.ino; }",
+  "function same() { while (flag) { if (a.dev !== b.dev) continue; return a.ino !== b.ino; } }",
+  "function same() { while (flag) { if (a.dev !== b.dev) break; return a.ino !== b.ino; } }",
+  "function same() { if (!(a.dev === b.dev)) return true; return a.ino !== b.ino; }",
+  "function same() { if (a.dev !== b.dev || otherCheck()) return false; return a.ino === b.ino; }",
+  "function same() { if (a.dev !== b.dev || a.ino !== b.ino) return false; return true; }",
   "a.dev === b.dev ? a.ino === b.ino : false;",
   "a.dev !== b.dev ? false : a.ino === b.ino;",
   "a.ino === 0;",
