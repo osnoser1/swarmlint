@@ -251,6 +251,13 @@ function guardedPath(
 }
 
 function check(root: string, ref: string, read: Read) {
+  if (ref === "HEAD^1") {
+    const parents = git(root, ["rev-list", "--parents", "-n", "1", "HEAD"]).trim().split(/\s+/u);
+    if (parents.length !== 3)
+      throw new Error(
+        "Expected checkout refs/pull/N/merge with enough depth, or pass --base <ref> explicitly.",
+      );
+  }
   const tip = git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
   const base = git(root, ["merge-base", tip, "HEAD"]).trim();
   const diff = ["diff", "--no-renames", "--name-only", "-z"];
