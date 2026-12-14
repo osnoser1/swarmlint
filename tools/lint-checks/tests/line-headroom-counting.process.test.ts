@@ -101,6 +101,25 @@ await test("replaces default exclusions with repeatable globs", (t) => {
   assert.doesNotMatch(result, /first\.ts|second\.ts/u);
 });
 
+await test("normalizes a leading dot slash in exclusion globs", (t) => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "headroom-dot-exclude-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd });
+  git("init", "-q");
+  writeFileSync(path.join(cwd, "base.ts"), "export {};\n");
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  writeFileSync(path.join(cwd, "sub.ts"), "export {};\n".repeat(2));
+  const result = spawnSync(
+    process.execPath,
+    [script, "--base", "HEAD", "--max", "1", "--exclude", "./sub.ts"],
+    { cwd, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
+});
+
 await test("applies inherited and overridden options through direct and printed config", (t) => {
   const cwd = mkdtempSync(path.join(os.tmpdir(), "headroom-override-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
