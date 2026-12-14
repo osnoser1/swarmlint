@@ -45,6 +45,8 @@ Isolated runtime for this rule was not measured. The 42-rule overlay showed no s
 
 Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
 
+A local variable that only a callback reassigns is a known false positive: TypeScript keeps the narrowed literal type across the `await`, because [control flow does not track assignments inside callbacks](https://github.com/microsoft/TypeScript/issues/9998), so `if (cancelled)` reports as always falsy. Do not remove the check. Track cancellation with an `AbortController` and read `controller.signal.aborted`, which Oxlint 1.97.0 does not report ([#233](https://github.com/swarm-ax/swarmready/issues/233)).
+
 ## Bypass
 
 Test the public contract across valid runtime inputs before removing a branch. If the branch can occur, fix the input type and retain the handling.
