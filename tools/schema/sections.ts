@@ -15,7 +15,7 @@ interface Heading {
   index: number;
 }
 
-export function findHeadings(body: string[]): Heading[] {
+export function findHeadings(body: string[], includeBypassMistakes = false): Heading[] {
   const found: Heading[] = [];
   let fence: string | undefined;
   for (const [index, line] of body.entries()) {
@@ -28,6 +28,8 @@ export function findHeadings(body: string[]): Heading[] {
     const open = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
     if (open !== undefined) {
       fence = open;
+    } else if (includeBypassMistakes && /^### Bypass\s*$/u.test(line)) {
+      found.push({ title: "### Bypass", index });
     } else if (line.startsWith("## ")) {
       found.push({ title: line.slice(3).trim(), index });
     }
@@ -41,8 +43,19 @@ export function validateSections(
   verdict: string | undefined,
 ): string[] {
   const errors: string[] = [];
-  const found = findHeadings(body);
+  const found = findHeadings(body, true);
   for (const { title, index } of found) {
+    if (title === "### Bypass") {
+      errors.push(
+        diagnostic(
+          { pathname, line: bodyLine + index },
+          "schema",
+          "Bypass heading has the wrong level",
+          "Use ## Bypass.",
+        ),
+      );
+      continue;
+    }
     if (!allowedHeadings.includes(title)) {
       errors.push(
         diagnostic(
@@ -69,16 +82,7 @@ export function validateSections(
     }
   }
   const bypass = found.filter(({ title }) => title === "Bypass");
-  if (bypass.length > 1) {
-    errors.push(
-      diagnostic(
-        { pathname, line: bodyLine + (bypass[1]?.index ?? 0) },
-        "schema",
-        "section Bypass must appear at most once",
-        "Keep at most one ## Bypass heading.",
-      ),
-    );
-  }
+  errors.push(...validateBypass(body, found, { pathname, line: bodyLine }));
   const expected = found
     .filter(({ title }) => allowedHeadings.includes(title))
     .map(({ title }) => title);
@@ -95,6 +99,47 @@ export function validateSections(
   }
   if (verdict === "adopt" || verdict === "avoid") {
     errors.push(...validateEvidenceAndCost(body, found, { pathname, line: bodyLine }, verdict));
+  }
+  return errors;
+}
+
+function validateBypass(
+  body: string[],
+  found: Heading[],
+  { pathname, line: bodyLine }: { pathname: string; line: number },
+): string[] {
+  const errors: string[] = [];
+  const bypass = found.filter(({ title }) => title === "Bypass");
+  if (bypass.length > 1) {
+    errors.push(
+      diagnostic(
+        { pathname, line: bodyLine + (bypass[1]?.index ?? 0) },
+        "schema",
+        "section Bypass must appear at most once",
+        "Keep at most one ## Bypass heading.",
+      ),
+    );
+  }
+  if (bypass.length === 1) {
+    const section = bypass[0];
+    if (section !== undefined) {
+      const next = found.find((heading) => heading.index > section.index)?.index ?? body.length;
+      if (
+        body
+          .slice(section.index + 1, next)
+          .join("\n")
+          .trim() === ""
+      ) {
+        errors.push(
+          diagnostic(
+            { pathname, line: bodyLine + section.index },
+            "schema",
+            "Bypass section must be non-empty",
+            "Describe how to detect a bypass under ## Bypass.",
+          ),
+        );
+      }
+    }
   }
   return errors;
 }

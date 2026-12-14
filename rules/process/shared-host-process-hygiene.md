@@ -57,7 +57,7 @@ runner handle or shell job identity for each managed process.
 A service under a supervisor should use that supervisor's stop command for
 the specific owned instance.
 
-### Bypass
+## Bypass
 
 Review cleanup by starting two identical commands in separate sessions and
 stopping one with its recorded handle. Verify the owned command exits and

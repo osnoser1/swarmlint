@@ -30,6 +30,6 @@ Nine local Node CLI runs measured a median of 60 ms for an empty range and 68 ms
 
 History already reachable from the supplied base is outside the check. Swarmready CI skips this check for push and merge queue events.
 
-### Bypass
+## Bypass
 
 Renaming a merge commit cannot hide its multiple parents. CI checks actual commit objects, including commits created without hooks. Autosquash can fold temporary commits while retaining their changes. The check does not attempt to infer intent from an otherwise valid subject.

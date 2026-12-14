@@ -33,6 +33,6 @@ The incident fix kept the original blocked deadline and used the same tests for 
 
 Allow fixture seeding before the worker starts and deliberate writes in tests asserting writer contention. Keep both outside live observation helpers.
 
-### Bypass
+## Bypass
 
 A read-only SQLite handle rejects writes even when SQL is assembled dynamically. Keep a behavior fixture that fails when the production worker is disabled and passes only when it records a later committed value while the caller is blocked. A literal lint rule alone can miss indirect writes or a weakened assertion.

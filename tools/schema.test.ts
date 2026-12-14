@@ -55,6 +55,28 @@ await test("accepts an optional Bypass section after Exceptions", () => {
   assert.deepEqual(validateRule(withBypass, "rules/typescript/no-console.md").errors, []);
 });
 
+await test("rejects a level-three Bypass heading with an actionable diagnostic", () => {
+  const rule = `${validRule}\n### Bypass\nExercise the guarded behavior.\n`;
+  const errors = validateRule(rule, "rules/typescript/no-console.md").errors;
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /Use ## Bypass/u);
+});
+
+await test("rejects an empty Bypass section for any verdict", () => {
+  for (const verdict of ["adopt", "discourage", "avoid"]) {
+    const rule = `${validRule.replace("verdict: adopt", `verdict: ${verdict}`)}\n## Bypass\n`;
+    assert.match(
+      validateRule(rule, "rules/typescript/no-console.md").errors.join("\n"),
+      /Bypass section must be non-empty/u,
+    );
+  }
+});
+
+await test("ignores level-three Bypass examples in fenced code", () => {
+  const rule = `${validRule}\n\`\`\`md\n### Bypass\n\`\`\`\n`;
+  assert.deepEqual(validateRule(rule, "rules/typescript/no-console.md").errors, []);
+});
+
 await test("accepts issue, pull request, and commit hash evidence references", () => {
   for (const reference of ["PR #12", "#12", "commit 1a2b3c4"]) {
     const rule = validRule.replace("https://example.com/guide", reference);

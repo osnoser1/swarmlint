@@ -55,7 +55,7 @@ manual locking across agents is needed.
 An air-gapped environment can use only the first attempt and keep the
 failure status and a repair command that points to its local store setup.
 
-### Bypass
+## Bypass
 
 Run setup in a fresh worktree and exercise a command that imports an installed
 dependency. Force both install attempts to fail and check the exit status and

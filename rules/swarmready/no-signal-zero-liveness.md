@@ -30,6 +30,6 @@ An unscoped scan of this repository found 3 probes in process integration tests.
 
 Scope the rule to liveness decisions. Tests that check PID existence or probe signal delivery permission can use a reviewed scope exemption.
 
-### Bypass
+## Bypass
 
 Renaming an import or moving a statically known zero into a constant still triggers the check. `swarmready/no-policy-suppression` detects inline disables. An ownership recovery test with an unreaped child detects a removed, always-live, or always-dead check when it asserts that both live owners and zombies are handled correctly.

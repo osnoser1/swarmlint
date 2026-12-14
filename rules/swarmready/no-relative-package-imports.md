@@ -40,6 +40,6 @@ The rule treats unreadable manifests and non-regular entries (including director
 
 A nameless manifest used only to set the module type (such as `{"type":"commonjs"}`) inherits its enclosing package unless it is a package boundary. The pnpm reader supports a top-level `packages:` block list of plain or simply quoted patterns. Flow lists, anchors, and escaped or multiline scalars are outside its scope. Use a reviewed override for tooling that intentionally inspects pre-build package source.
 
-### Bypass
+## Bypass
 
 Rewriting an import as a re-export, static dynamic import, mock, or literal concatenation still goes through the same boundary check. `swarmready/no-policy-suppression` detects inline disables. Keep an executable consumer test for the imported behavior so deleting the dependency or its caller causes a failure.

@@ -49,7 +49,7 @@ The opt-in check runs a rule lookup, a one-file activation probe, and up to two 
 
 Use [per-file baseline fragments](per-file-baseline-fragments.md) only if a comparison against Git history is unavailable and violations cannot be fixed outright. For rules that depend on imports, types, or repository configuration, run the same pinned policy and dependencies over both complete snapshots.
 
-### Bypass
+## Bypass
 
 Counting occurrences of each `(file, rule, normalized message)` distinguishes different diagnostic text in the same file. Quoted identifiers are normalized, so a rename does not add a finding, but fixing one finding and introducing another with the same normalized message can pass. Review changes to existing findings as well as the count. Syntax diagnostics retain their full messages. For `max-lines`, the fingerprint is the file and rule, and the comparison uses the count reported by Oxlint. The check counts named or blanket Oxlint and ESLint disable directives separately from lint findings. Replacing a finding with a new directive therefore still fails. It reports one informational line per removed path with findings or directives at the merge base, including the old side of a rename. Review those lines against the behavior tests and protect the CI invocation and checker through review. A count cannot distinguish an exchange of two findings with the same fingerprint.
 

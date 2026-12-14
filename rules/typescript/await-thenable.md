@@ -41,6 +41,6 @@ Oxlint 1.97.0 reported 0 additional diagnostics with the rule already enabled by
 
 Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
 
-### Bypass
+## Bypass
 
 Check that the caller still waits for the operation that completes the work. Use a controlled pending promise and verify the caller stays pending until it resolves. Removing an await or casting the value can produce green lint while losing that ordering.

@@ -30,7 +30,7 @@ Two workflow configuration lines and no extra local process. Main pushes retain 
 
 Apply this to validation workflows. Deployments may need their own queue and serialization policy.
 
-### Bypass
+## Bypass
 
 Inspect the required checks and workflow event triggers together, then verify
 a merge group reports each required check. Removing a required check or its

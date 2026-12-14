@@ -45,6 +45,6 @@ Oxlint 1.97.0 reported 5 diagnostics at 80 lines with comments and blank lines e
 
 Use a targeted path override for generated code. In a legacy tree, apply the per-file fragment policy only when fixing every existing violation up front is impractical.
 
-### Bypass
+## Bypass
 
 Run the existing behavior tests against the extracted units and original entrypoint. Removing behavior can bring the count below 80 while breaking the contract. Review changes to rule options or lint file scope alongside refactors.

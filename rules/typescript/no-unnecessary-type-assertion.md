@@ -43,6 +43,6 @@ Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the r
 
 Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
 
-### Bypass
+## Bypass
 
 Use the original type and run type checking plus the boundary behavior tests. Replacing a redundant cast with `any` or a chain of assertions can hide newly weakened input validation.

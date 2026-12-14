@@ -41,7 +41,7 @@ suppress the report. For `@ts-expect-error`, point at the comment. Append `-- <r
 
 Reasons explain permitted exceptions. Policy-rule suppressions remain blocked by `swarmready/no-policy-suppression`.
 
-### Bypass
+## Bypass
 
 Lint fixtures with a missing reason and with a same-line disable pair; both
 must report. Verify that removing a directive also repairs the guarded code,

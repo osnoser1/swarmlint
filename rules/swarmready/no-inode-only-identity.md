@@ -30,6 +30,6 @@ An unscoped scan of this repository found 0 violations. Median callback time was
 
 Reading inode metadata, logging it, or checking for a sentinel is outside this rule. Reuse the ownership helper when the repository already has a full identity comparison.
 
-### Bypass
+## Bypass
 
 Changing operators from strict to loose equality, swapping the receivers, or adding a device check with the wrong receiver or boolean connective still reports the inode comparison. `swarmready/no-policy-suppression` detects inline disables. The incident’s complete device-and-inode comparison passes this rule. Use contract tests that preserve the original file and reject a replacement, including a same-device inode reuse case, to detect removed or weakened cleanup checks.

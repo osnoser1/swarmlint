@@ -46,7 +46,7 @@ hook trust.
 Use a positive literal timeout for a direct watch. For user-requested
 polling, the operator can opt in through the harness environment.
 
-### Bypass
+## Bypass
 
 Executable tests assert that representative blocked payloads return exit 2
 with one actionable line, that permitted payloads stay silent, and that

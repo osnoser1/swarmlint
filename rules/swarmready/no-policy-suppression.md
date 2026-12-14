@@ -40,6 +40,6 @@ A scan of the reference engine at `92b121a` found 0 existing disables of protect
 
 No inline exceptions. Apply an approved path-specific configuration change only when the policy requires a documented exception.
 
-### Bypass
+## Bypass
 
 Named and blanket disables of protected rules are rejected, including directives targeting this guard itself. Lint fixtures with a protected disable and a same-line disable pair; both must report. Keep a real-linter probe with a protected violation and a directive. Run the protected check and behavioral tests after removing a directive to detect deletion or weakening of the guarded code. Require review for changes to preset severity, file coverage, or the protected rule list.

@@ -59,7 +59,7 @@ content adds to the token cost. The pattern adds no validation process.
 Place a rule that applies to every task directly in the root file. Put a
 rule for one subtree in that subtree's instructions.
 
-### Bypass
+## Bypass
 
 Check links with the repository's Markdown link checker. In review, trace an
 example task to its actual owner and verify that a second item can be added

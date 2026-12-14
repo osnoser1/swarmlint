@@ -36,6 +36,6 @@ At `4404c1d`, Swarmready's frozen install used one committed `allowBuilds` entry
 
 Use a reviewed dependency-specific entry for an indispensable build script. Keep approvals as narrow as the pinned manager permits.
 
-### Bypass
+## Bypass
 
 In a fresh install without global overrides, use an unapproved local fixture whose lifecycle script writes a marker. Assert the marker is absent and the real consumer build still succeeds. Check CI and local install commands for overrides that enable all scripts. A fixture with an approved script should still build, so disabling the install or dropping lifecycle execution globally cannot satisfy both cases.

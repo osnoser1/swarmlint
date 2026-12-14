@@ -55,7 +55,7 @@ Update the declarations together when changing Node. Repositories with a
 different runtime policy should adapt the accepted engine range and workspace
 configuration to their own pin.
 
-### Bypass
+## Bypass
 
 Remove or mismatch a runtime declaration in a temporary fixture and run the
 lint script; it must fail. This detects removing the check from the script or

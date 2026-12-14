@@ -30,7 +30,7 @@ On Node 26.15.0 and pnpm 12.29.0, three fresh runs measured 0.85–3.68 s for th
 
 Run checks that share writable state in isolation.
 
-### Bypass
+## Bypass
 
 Introduce a temporary defect caught by a prerequisite and a failing test in
 separate runs; confirm each makes the gate fail. Compare the configured gate
