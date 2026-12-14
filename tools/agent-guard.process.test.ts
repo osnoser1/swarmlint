@@ -63,11 +63,20 @@ void test("recommends an allowed bounded GitHub watch", () => {
 });
 
 void test("reports malformed Bash hook input", () => {
-  for (const input of ["{", '{"hook_event_name":"PreToolUse","tool_name":"Bash"}']) {
+  for (const [input, diagnostic] of [
+    ["", "pass the PreToolUse JSON payload on stdin"],
+    ["{", "pass the PreToolUse JSON payload on stdin"],
+    [`\uFEFF${payload("echo safe")}`, "pass the PreToolUse JSON payload on stdin"],
+    ['{"hook_event_name":"PreToolUse","tool_name":"Bash"}', "configure Bash PreToolUse"],
+    [
+      '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":42}}',
+      "configure Bash PreToolUse",
+    ],
+  ] as const) {
     const result = run(input);
     assert.equal(result.status, 2);
     assert.equal(result.stderr.trim().split("\n").length, 1);
-    assert.match(result.stderr, /Agent command guard: .*PreToolUse/u);
+    assert.ok(result.stderr.includes(diagnostic));
   }
 });
 

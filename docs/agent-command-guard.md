@@ -78,6 +78,23 @@ To check the harness wiring itself, submit `pkill -0 -x sr-hook-smoke` as a Bash
 tool call and confirm the harness reports the guard's diagnostic before running
 it. Signal 0 only checks for matching processes.
 
+## Malformed hook input and recovery
+
+The guard fails closed: it exits 2 instead of allowing a Bash command it cannot
+inspect, so a broken hook cannot silently bypass shared-host protections. Empty
+stdin, invalid JSON, and JSON with a leading UTF-8 BOM produce
+`Agent command guard: pass the PreToolUse JSON payload on stdin.` For a Bash
+`PreToolUse` payload with a missing or non-string `tool_input.command`, it exits
+2 with `Agent command guard: configure Bash PreToolUse to pass tool_input.command.`
+Other hook events and tools are ignored.
+
+If a harness changes its hook payload schema, inspect the diagnostic and the
+harness hook documentation. Temporarily disable or update the guard's hook entry
+in `.claude/settings.json` or `.codex/hooks.json` as appropriate, and upgrade
+`@swarm-ax/swarmready` to a pinned release compatible with the new schema.
+Restore the hook and run the wiring check above before relying on it again. While
+the hook is disabled, follow the shared-host practices manually.
+
 ## Coverage
 
 - Process signals: `pkill`, `killall`, `killall5`, `skill`, `fuser -k`,
