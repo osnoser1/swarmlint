@@ -104,15 +104,21 @@ void test("excludes the current pull by commit on a renamed branch and detached 
   const headRefOid = repo.git("rev-parse", "HEAD").toString().trim();
   const current = { ...pull(1, ["a"], "remote-feature"), headRefOid };
   const other = pull(2, ["a"]);
+  const fork = {
+    ...pull(3, ["a"], "remote-feature"),
+    headRefOid,
+    headRepository: { nameWithOwner: "fork/project" },
+  };
 
   repo.git("branch", "-m", "local-feature");
-  const renamed = repo.run(response([current, other]));
+  const renamed = repo.run(response([current, other, fork]));
   assert.equal(renamed.status, 0);
   assert.doesNotMatch(renamed.stdout, /#1\b/u);
   assert.match(renamed.stdout, /#2\b/u);
+  assert.match(renamed.stdout, /#3\b/u);
 
   repo.git("switch", "--detach");
-  const detached = repo.run(response([current, other]));
+  const detached = repo.run(response([current, other, fork]));
   assert.deepEqual([detached.status, detached.stdout, detached.stderr], [0, renamed.stdout, ""]);
 });
 
@@ -157,6 +163,67 @@ void test("excludes same-repository ancestors ahead of base but reports other ov
   assert.doesNotMatch(result.stdout, /#1\b/u);
   for (const number of [2, 3, 4, 5]) assert.match(result.stdout, new RegExp(`#${number}\\b`, "u"));
   assert.equal(result.stderr, "");
+});
+
+void test("excludes stack parents even after the parent branch advances", (t) => {
+  const repo = fixture(t);
+  repo.git("branch", "-m", "stack1");
+  writeFileSync(path.join(repo.cwd, "a"), "parent");
+  repo.git("add", "a");
+  const commit = (message: string) =>
+    repo.git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=noreply@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "--allow-empty",
+      "-m",
+      message,
+    );
+  commit("parent");
+  const parentHead = repo.git("rev-parse", "HEAD").toString().trim();
+  repo.git("switch", "-c", "stack2");
+  commit("child");
+  assert.equal(repo.git("merge-base", "--is-ancestor", parentHead, "HEAD").length, 0);
+  const child = { ...pull(2, ["a"], "stack2"), baseRefName: "stack1" };
+  const parent = { ...pull(1, ["a"], "stack1"), baseRefName: "main", headRefOid: parentHead };
+  assert.doesNotMatch(repo.run(response([parent, child])).stdout, /#1\b/u);
+  repo.git("switch", "stack1");
+  commit("parent advanced");
+  const advanced = repo.git("rev-parse", "HEAD").toString().trim();
+  repo.git("switch", "stack2");
+  const result = repo.run(
+    response([
+      { ...parent, headRefOid: advanced },
+      child,
+      pull(3, ["a"], "unrelated"),
+      { ...pull(4, ["a"], "stack1"), headRepository: { nameWithOwner: "fork/project" } },
+    ]),
+  );
+  assert.doesNotMatch(result.stdout, /#1\b/u);
+  assert.match(result.stdout, /#3\b/u);
+  assert.match(result.stdout, /#4\b/u);
+});
+
+void test("walks parent chains safely when branch bases form a cycle", (t) => {
+  const repo = fixture(t);
+  writeFileSync(path.join(repo.cwd, "a"), "new");
+  const result = repo.run(
+    response([
+      { ...pull(1, ["a"], "feature"), baseRefName: "stack1" },
+      { ...pull(2, ["a"], "stack1"), baseRefName: "stack2" },
+      { ...pull(3, ["a"], "stack2"), baseRefName: "stack1" },
+      pull(4, ["a"], "unrelated"),
+    ]),
+  );
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout, /#2\b|#3\b/u);
+  assert.match(result.stdout, /#4\b/u);
 });
 
 void test("bounds file and pull output even when results are incomplete", (t) => {
