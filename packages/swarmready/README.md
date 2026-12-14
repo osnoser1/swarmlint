@@ -5,7 +5,7 @@ Make your repo swarm-ready with Oxlint guardrails for suppression policy, module
 Use Node.js 22.17 or later and install the plugin with its TypeScript lint tooling:
 
 ```sh
-npm install --save-dev --save-exact @swarm-ax/swarmready@0.3.1 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
+npm install --save-dev --save-exact @swarm-ax/swarmready@0.3.2 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
 ```
 
 Add the preset to `.oxlintrc.json` alongside your project `tsconfig.json`:
