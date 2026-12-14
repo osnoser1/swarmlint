@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- Generate a browsable catalog of all guardrail entries.
+- Add a consumer AGENTS.md template with task and skill pointers.
+- Add a local Git history check for frequently edited shared files.
+
+### Changed
+
+- Add verified evidence to catalog entries
+- Reduce descriptor-lock-identity lint time by resolving scopes only in files with a potential fs acquisition source.
+- Count code lines in the file size preset and clarify scoped rule evidence.
+- Run compiler diagnostics in lint instead of a duplicate typecheck gate.
+- Existing TypeScript compiler errors (for example TS2307, TS6133, or TS2322) now fail lint: fix them or set `options.typeCheck: false`; if disabling `typeAware`, set both options to `false`. After comparing coverage, remove a duplicate tsc/tsrs step; lint does not check ignored files.
+
+### Fixed
+
+- Correct two evidence citations in swarmready/no-unit-child-processes.
+- Document the callback-reassigned variable false positive in typescript/no-unnecessary-condition and the AbortController alternative.
+- Detect escaped CommonJS lock acquisition names in descriptor-lock-identity.
+
 ## 0.3.2
 
 ### Changed
