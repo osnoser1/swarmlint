@@ -99,3 +99,20 @@ After one warm-up of each command on the unmodified commit, run seven paired ite
 These measure separate commands, not the wall-clock saving of the parallel local gates. The `tsrs` dependency remains necessary for the package build (`tsrs -p tsconfig.build.json`) and supplies the type-aware runner used by Oxlint in this installation.
 
 The catalog wording changes do not alter executable lint rules or presets. A second warm set of seven `pnpm lint` runs after those wording and gate edits took 0.864, 0.877, 0.900, 0.876, 0.906, 0.894 and 0.845 seconds (median 0.877 seconds, +0.035 seconds versus the earlier median). These sets were not interleaved, so the difference also includes run-to-run and environment variation.
+
+## Preset type-check cost
+
+At commit `2f3e6da`, with the generated presets enabling `typeCheck`, Oxlint 1.97.0 and tsrs 7.1.0-rc.3 were measured on Linux using the installed Node 26.15.0 runtime. Two root configurations differed only in `options.typeCheck`; both used the source node-cli preset and the repository's normal ignores and rules. A separate temporary consumer used the built base preset, a strict `tsconfig.json`, one clean TypeScript file, the same runner, and an explicit `node_modules` ignore. The timed command was `node node_modules/oxlint/bin/oxlint --format=agent --config <config> .` (with the equivalent absolute executable in the consumer). After one warm-up per configuration, seven pairs alternated order. All timed runs exited 0 with zero diagnostics in either configuration.
+
+| Pair   | Repository off (s) | Repository on (s) | Consumer off (s) | Consumer on (s) |
+| ------ | -----------------: | ----------------: | ---------------: | --------------: |
+| 1      |              0.278 |             0.284 |            0.112 |           0.111 |
+| 2      |              0.275 |             0.287 |            0.111 |           0.112 |
+| 3      |              0.280 |             0.283 |            0.109 |           0.112 |
+| 4      |              0.277 |             0.272 |            0.108 |           0.110 |
+| 5      |              0.279 |             0.273 |            0.106 |           0.108 |
+| 6      |              0.287 |             0.272 |            0.112 |           0.109 |
+| 7      |              0.273 |             0.282 |            0.111 |           0.112 |
+| Median |              0.278 |             0.282 |            0.111 |           0.111 |
+
+The median delta was +0.004 s in the repository and 0.000 s in the minimal consumer; these small differences are within run-to-run variation and do not predict costs for larger projects. Changing the consumer file to `export const answer: number = "wrong";` produced zero diagnostics and exit 0 with typeCheck off, versus one TS2322 diagnostic and exit 1 with it on. These probes do not establish complete compiler coverage; in particular, ignored files are not type-checked by lint.

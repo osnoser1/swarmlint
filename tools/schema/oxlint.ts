@@ -20,6 +20,7 @@ const supportedOptions = new Set([
   "reportUnusedDisableDirectives",
   "respectEslintDisableDirectives",
   "typeAware",
+  "typeCheck",
 ]);
 
 function knownOxlintNamespace(namespace: string): boolean {

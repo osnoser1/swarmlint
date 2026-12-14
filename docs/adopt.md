@@ -84,13 +84,16 @@ For a Node.js CLI or library, use `node-cli` to include the Node-specific rules:
 
 Keep the explicit `node_modules` ignore in the consumer config. Oxlint 1.97 does not inherit `ignorePatterns` from extended configs. When `.gitignore` leaves `node_modules` unexcluded, Oxlint can scan installed dependencies with any package manager.
 
-Both presets load the swarmready plugin and change three options project-wide. Set overrides in your own config's `options` object.
+Both presets load the swarmready plugin and change four options project-wide. Set overrides in your own config's `options` object.
 
 | Preset option                            | Effect                                                               | Override                                                                                      |
 | ---------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `typeCheck: true`                        | Reports TypeScript compiler diagnostics during lint.                 | Set `typeCheck` to `false` to disable compiler diagnostics in lint.                           |
 | `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                |
 | `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. |
 | `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                        |
+
+After comparing compiler diagnostic coverage, projects can remove a duplicate `tsc` or `tsrs` pass. Oxlint does not type-check files ignored by lint; see the [coverage experiment](../research/oxlint-typecheck-parity.md) for measurements and limitations.
 
 In both modes, the suppression guards inspect `oxlint-disable` and `eslint-disable` directives. Oxlint 1.97 can suppress the underlying rule's diagnostic when it honors a directive. The guards report disallowed directives at the end of the file, outside the disable ranges, and include each directive's line and column in the message.
 
