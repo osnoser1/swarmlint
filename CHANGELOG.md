@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.2
+
+### Changed
+
+- Document check command exit codes, empty PR body handling, and silent success.
+- Show a bounded list of failing test names before the gate output tail.
+
+### Fixed
+
+- Report concatenated and type-converted patterns in no-raw-regex, and child processes started in import("node:child_process").then callbacks in no-unit-child-processes.
+- Pin the documented package installation version.
+- Catch additional process-group, lock-identity, parity, barrel, and test-determinism lint violations.
+- Clarify suppression directive locations in component script blocks.
+
 ## 0.3.1
 
 ### Fixed
