@@ -13,7 +13,7 @@ instructions or edit shared lists when adding independent features.
 
 ## Configuration
 
-Adapt [the AGENTS.md template](../../templates/AGENTS.md) to the repository.
+Adapt [the AGENTS.md template](../../templates/AGENTS.template.md) to the repository.
 Keep repository-wide invariants in root `AGENTS.md`, followed by a short
 table mapping stable task categories to sections in the documents that own
 them. For example, in this repository:
@@ -54,8 +54,6 @@ is approximately 1,500 tokens before any routed reading. Keep linked documents
 focused and short enough for their task; split lengthy procedures by stable
 heading or task so agents can read only the relevant section. Their loaded
 content adds to the token cost. The pattern adds no validation process.
-The template and catalog link changed median Oxlint wall time from 0.28 s to
-0.31 s across three local runs each (0.03 s increase).
 
 ## Exceptions
 
