@@ -90,7 +90,9 @@ it. Signal 0 only checks for matching processes.
   of at least five seconds. One-shot reads, writes, `gh api rate_limit`,
   input-driven `while read` batches, and direct watches wrapped in a positive
   literal `timeout` are supported. Prefer harness notifications or run
-  `gh pr checks <pr>` once.
+  `gh pr checks <pr>` once, or run
+  `timeout <seconds> gh run watch <id> --exit-status` with a positive literal
+  number of seconds.
 
 For a user-requested polling session, the operator can set
 `SWARMREADY_GITHUB_POLL=user-requested` in the harness environment. It affects

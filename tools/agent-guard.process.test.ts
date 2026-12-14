@@ -53,6 +53,15 @@ void test("accepts the polling opt-in only from the hook environment", () => {
   assert.equal(run(payload("SWARMREADY_GITHUB_POLL=user-requested gh run watch")).status, 2);
 });
 
+void test("recommends an allowed bounded GitHub watch", () => {
+  const blocked = run(payload("gh run watch 123 --exit-status"));
+  assert.equal(blocked.status, 2);
+  assert.ok(blocked.stderr.includes("timeout <seconds> gh run watch <id> --exit-status"));
+  const allowed = run(payload("timeout 60 gh run watch 123 --exit-status"));
+  assert.equal(allowed.status, 0);
+  assert.equal(allowed.stderr, "");
+});
+
 void test("reports malformed Bash hook input", () => {
   for (const input of ["{", '{"hook_event_name":"PreToolUse","tool_name":"Bash"}']) {
     const result = run(input);
