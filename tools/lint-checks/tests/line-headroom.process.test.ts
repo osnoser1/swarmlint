@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -23,21 +23,29 @@ await test("advises once per changed source at or above 90% of its configured li
     return result.stderr;
   };
 
+  assert.match(
+    run(),
+    /^swarmready-check\(line-headroom\): skipped.*git fetch origin main.*--base[^\n]*\n$/u,
+  );
   git("init", "-q");
   write(".gitignore", "ignored.ts\n");
   write("unchanged.ts", "// unchanged\n".repeat(20));
   write("edited.ts", "// old\n");
+  write("unstaged.ts", "// unstaged rename\n".repeat(20));
   write("removed.ts", "// removed\n".repeat(20));
   git("add", ".");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  assert.match(run(), /skipped.*git fetch origin main.*--base/u);
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   const runWithLimit = () => run("--base", "origin/main", "--max", "10");
   assert.equal(run(), "");
 
+  renameSync(path.join(cwd, "unstaged.ts"), path.join(cwd, "moved.ts"));
+  git("mv", "unchanged.ts", "renamed.ts");
   write("below.ts", "// short\r\n".repeat(8));
   write("ignored.ts", "// ignored\n".repeat(20));
   write("notes.md", "notes\n".repeat(20));
-  symlinkSync("unchanged.ts", path.join(cwd, "link.ts"));
+  symlinkSync("renamed.ts", path.join(cwd, "link.ts"));
   rmSync(path.join(cwd, "removed.ts"));
   assert.equal(runWithLimit(), "");
 
@@ -49,6 +57,23 @@ await test("advises once per changed source at or above 90% of its configured li
   assert.match(lines[0] ?? "", /^added\.mts: .*11\/10 lines.*Split by responsibility/u);
   assert.match(lines[1] ?? "", /^edited\.ts: .*9\/10 lines.*Split by responsibility/u);
 
-  write("added.mts", "// exact under the preset\n".repeat(360));
-  assert.match(run(), /^added\.mts: .*360\/400 lines.*Split by responsibility[^\n]*\n$/u);
+  write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      rules: { "eslint/max-lines": ["error", { max: 400 }] },
+      overrides: [
+        { files: ["*.ts"], rules: { "eslint/max-lines": ["error", { max: 10 }] } },
+        { files: ["below.ts"], rules: { "eslint/max-lines": "off" } },
+      ],
+    }),
+  );
+  write("below.ts", "// disabled\n".repeat(401));
+  write("added.mts", "// exact under the default\n".repeat(360));
+  const configured = run().trimEnd().split("\n");
+  assert.equal(configured.length, 2);
+  assert.match(configured[0] ?? "", /^added\.mts: .*360\/400 lines/u);
+  assert.match(configured[1] ?? "", /^edited\.ts: .*9\/10 lines/u);
+
+  write("renamed.ts", "// renamed and edited\n".repeat(20));
+  assert.match(run(), /^renamed\.ts: .*20\/10 lines/mu);
 });

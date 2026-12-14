@@ -1,5 +1,6 @@
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { parseOptions, singleLine } from "../diagnostic.ts";
 import { gitFiles, runCommand } from "../git.ts";
@@ -8,42 +9,85 @@ const check = "swarmready-check(line-headroom)";
 const usage = "node tools/lint-checks/line-headroom.ts [--base <ref>] [--max <lines>]";
 const sourceExtension = /\.[cm]?[jt]sx?$/u;
 
-async function configuredLimit(): Promise<number> {
-  const preset = new URL("../../packages/swarmready/presets/node-cli.source.json", import.meta.url);
-  const config = JSON.parse(await readFile(preset, "utf8")) as {
-    rules: { "eslint/max-lines": [string, { max: number }] };
-  };
-  return config.rules["eslint/max-lines"][1].max;
+const oxlint = fileURLToPath(new URL("../../node_modules/oxlint/bin/oxlint", import.meta.url));
+
+type MaxLines = string | [string, { max?: number }?];
+interface OxlintConfig {
+  rules?: { "max-lines"?: MaxLines };
+  overrides?: (Pick<OxlintConfig, "rules"> & { files: string[]; excludeFiles?: string[] })[];
+}
+
+function loadConfig(root: string): OxlintConfig {
+  const result = runCommand(process.execPath, [oxlint, "--print-config"], root);
+  if (result.status !== 0) {
+    throw new Error(
+      "Skipped: could not read Oxlint configuration. Run pnpm lint to diagnose it or pass --max.",
+    );
+  }
+  return JSON.parse(result.stdout) as OxlintConfig;
+}
+
+function configuredLimit(config: OxlintConfig, file: string): number | undefined {
+  // Oxlint 1.97 prints normalized globs and keeps overrides in application order.
+  let rule = config.rules?.["max-lines"];
+  for (const override of config.overrides ?? []) {
+    const candidate = override.rules?.["max-lines"];
+    if (
+      candidate !== undefined &&
+      override.files.some((glob) => path.posix.matchesGlob(file, glob)) &&
+      override.excludeFiles?.some((glob) => path.posix.matchesGlob(file, glob)) !== true
+    ) {
+      rule = candidate;
+    }
+  }
+  const severity = typeof rule === "string" ? rule : rule?.[0];
+  if (severity === undefined || severity === "allow") return undefined;
+  return typeof rule === "string" ? 300 : (rule?.[1]?.max ?? 300);
 }
 
 function changedSources(root: string, base: string | undefined): string[] {
   const ref = base ?? "origin/main";
   const common = runCommand("git", ["merge-base", "--", "HEAD", ref], root);
   if (common.status !== 0) {
-    if (base === undefined) return [];
-    throw new Error(`No merge base for ${ref}. Fetch its history or pass an available --base ref.`);
+    throw new Error(
+      `skipped: no Git merge base for ${ref}. In a Git checkout, run git fetch origin main (deepen shallow history if needed) or pass --base <available-ref>.`,
+    );
   }
-  const diff = runCommand(
-    "git",
-    [
-      "diff",
-      "--no-relative",
-      "--name-only",
-      "--no-renames",
-      "--diff-filter=AMT",
-      "-z",
-      common.stdout.trim(),
-      "--",
-    ],
-    root,
-  );
+  const comparison = ["--no-relative", "--find-renames=100%", "-z", common.stdout.trim(), "--"];
+  const diff = readDiff(root, ["--name-only", "--diff-filter=AMT", ...comparison]);
+  const untracked = gitFiles(root, ["--others", "--exclude-standard"]).filter(isSource);
+  const added = untracked.length === 0 ? [] : untrackedAdditions(root, comparison, untracked);
+  return [...new Set([...diff.split("\0").filter(isSource), ...added])].sort();
+}
+
+function readDiff(root: string, args: string[]): string {
+  const diff = runCommand("git", ["diff", ...args], root);
   if (diff.status !== 0)
     throw new Error("Git could not list changed paths. Check git status and retry.");
-  return [
-    ...new Set([...diff.stdout.split("\0"), ...gitFiles(root, ["--others", "--exclude-standard"])]),
-  ]
-    .filter((file) => sourceExtension.test(file) && !file.startsWith("packages/swarmready/dist/"))
-    .sort();
+  return diff.stdout;
+}
+
+function isSource(file: string): boolean {
+  return sourceExtension.test(file) && !file.startsWith("packages/swarmready/dist/");
+}
+
+function untrackedAdditions(root: string, comparison: string[], files: string[]): string[] {
+  // Git diff detects staged moves. Pair unstaged destinations with deleted blobs once each.
+  const deleted = readDiff(root, ["--raw", "--no-abbrev", "--diff-filter=D", ...comparison])
+    .split("\0")
+    .flatMap((entry, index) => {
+      const blob =
+        index % 2 === 0 ? /^:100[67]\d{2} 000000 ([a-f0-9]+) /u.exec(entry)?.[1] : undefined;
+      return blob === undefined ? [] : [blob];
+    });
+  return files.filter((file) => {
+    if (deleted.length === 0) return true;
+    const hash = runCommand("git", ["hash-object", "--", file], root);
+    const old = hash.status === 0 ? deleted.indexOf(hash.stdout.trim()) : -1;
+    if (old === -1) return true;
+    deleted.splice(old, 1);
+    return false;
+  });
 }
 
 async function fileLines(file: string): Promise<number> {
@@ -66,14 +110,16 @@ async function main(): Promise<void> {
     usage,
   );
   const root = process.cwd();
-  const files = changedSources(root, values.base);
-  const limit = values.max === undefined ? await configuredLimit() : Number(values.max);
-  if (!Number.isSafeInteger(limit) || limit < 1) {
+  const max = values.max === undefined ? undefined : Number(values.max);
+  if (max !== undefined && (!Number.isSafeInteger(max) || max < 1)) {
     throw new Error(`Set --max to a positive integer. Usage: ${usage}`);
   }
-  for (const file of files) {
+  let config: OxlintConfig | undefined;
+  for (const file of changedSources(root, values.base)) {
     const lines = await fileLines(path.join(root, file));
-    if (lines >= Math.ceil(limit * 0.9)) {
+    if (lines === 0) continue;
+    const limit = max ?? configuredLimit((config ??= loadConfig(root)), file);
+    if (limit !== undefined && lines >= Math.ceil(limit * 0.9)) {
       console.error(
         `${singleLine(file)}: ${check}: ${lines}/${limit} lines (90% threshold reached). Split by responsibility: move a cohesive block and its helpers into a sibling module and import it here.`,
       );
