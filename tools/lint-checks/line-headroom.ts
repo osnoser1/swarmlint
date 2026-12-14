@@ -300,7 +300,9 @@ async function main(): Promise<void> {
   let config: OxlintConfig | undefined;
   const optionsFor = (file: string): Options | undefined =>
     max === undefined ? configuredLimit((config ??= loadConfig(root)), file) : { max };
-  const exclusions = values.exclude ?? ["packages/swarmready/dist/**"];
+  const exclusions = (values.exclude ?? ["packages/swarmready/dist/**"]).map((glob) =>
+    glob.startsWith("./") ? glob.slice(2) : glob,
+  );
   for (const { file, from } of await changedSources(root, values.base, values.verbose === true)) {
     if (exclusions.some((glob) => path.posix.matchesGlob(file, glob))) continue;
     const options = optionsFor(file);
