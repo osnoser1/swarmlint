@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,14 +14,72 @@ const hashTimeout = 1_000;
 const gitTimeout = 10_000;
 
 const oxlint = fileURLToPath(new URL("../../node_modules/oxlint/bin/oxlint", import.meta.url));
+const unsafeConfig = new Error(
+  "Skipped: could not read Oxlint configuration. Replace non-regular configuration files or pass --max.",
+);
 
-type MaxLines = string | [string, ({ max?: number } | number)?];
+type MaxLines = string | number | [string | number, ({ max?: number } | number)?];
 interface OxlintConfig {
-  rules?: { "max-lines"?: MaxLines };
+  extends?: string[];
+  categories?: unknown;
+  rules?: { "max-lines"?: MaxLines; "eslint/max-lines"?: MaxLines };
   overrides?: (Pick<OxlintConfig, "rules"> & { files: string[]; excludeFiles?: string[] })[];
 }
 
+function directConfig(root: string): OxlintConfig {
+  const seen = new Set<string>();
+  const combined: OxlintConfig = { rules: {}, overrides: [] };
+  function visit(file: string): void {
+    if (seen.has(file) || !file.endsWith(".json")) throw new Error("unsupported config");
+    seen.add(file);
+    if (!statSync(file).isFile()) throw unsafeConfig;
+    const config = JSON.parse(readFileSync(file, "utf8")) as OxlintConfig;
+    if (config.categories !== undefined || !Array.isArray(config.extends ?? []))
+      throw new Error("unsupported config");
+    for (const base of config.extends ?? []) {
+      if (typeof base !== "string" || !base.startsWith(".")) throw new Error("unsupported extends");
+      visit(path.resolve(path.dirname(file), base));
+    }
+    const rule = maxLinesRule(config.rules);
+    if (rule !== undefined) combined.rules = { "max-lines": rule };
+    for (const override of config.overrides ?? []) {
+      const candidate = maxLinesRule(override.rules);
+      if (candidate === undefined) continue;
+      if (!Array.isArray(override.files) || override.files.some((glob) => typeof glob !== "string"))
+        throw new Error("unsupported override");
+      const normalize = (glob: string) => {
+        const trimmed = glob.startsWith("./") ? glob.slice(2) : glob;
+        return glob.includes("/") ? trimmed : `**/${trimmed}`;
+      };
+      combined.overrides?.push({
+        files: override.files.map(normalize),
+        ...(override.excludeFiles === undefined
+          ? {}
+          : { excludeFiles: override.excludeFiles.map(normalize) }),
+        rules: { "max-lines": candidate },
+      });
+    }
+  }
+  visit(path.join(root, ".oxlintrc.json"));
+  return combined;
+}
+
+function maxLinesRule(rules: OxlintConfig["rules"]): MaxLines | undefined {
+  if (rules?.["max-lines"] !== undefined && rules["eslint/max-lines"] !== undefined)
+    throw new Error("ambiguous rule");
+  return rules?.["max-lines"] ?? rules?.["eslint/max-lines"];
+}
+
 function loadConfig(root: string): OxlintConfig {
+  try {
+    return directConfig(root);
+  } catch (error) {
+    if (error === unsafeConfig) throw error;
+    return printConfig(root);
+  }
+}
+
+function printConfig(root: string): OxlintConfig {
   const result = runCommand(process.execPath, [oxlint, "--print-config"], root);
   if (result.status !== 0) {
     throw new Error(
@@ -44,10 +102,11 @@ function configuredLimit(config: OxlintConfig, file: string): number | undefined
       rule = candidate;
     }
   }
-  const severity = typeof rule === "string" ? rule : rule?.[0];
-  if (severity === undefined || severity === "allow") return undefined;
-  if (typeof rule === "string") return 300;
-  const option = rule?.[1];
+  const severity = Array.isArray(rule) ? rule[0] : rule;
+  if (severity === undefined || severity === "allow" || severity === "off" || severity === 0)
+    return undefined;
+  if (!Array.isArray(rule)) return 300;
+  const option = rule[1];
   return typeof option === "number" ? option : (option?.max ?? 300);
 }
 

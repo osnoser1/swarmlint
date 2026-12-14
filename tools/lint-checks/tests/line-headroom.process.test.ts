@@ -299,6 +299,42 @@ await test("advises on exact renames that move a file under a new limit", (t) =>
   assert.match(lines[2] ?? "", /^unstaged\.ts: .*20\/10 lines/u);
 });
 
+await test("inherits limits and applies later overrides, including off", (t) => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-extends-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(path.join(cwd, "base.ts"), "// base\n");
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  writeFileSync(
+    path.join(cwd, "inherited.json"),
+    JSON.stringify({
+      rules: { "eslint/max-lines": ["error", 40] },
+      overrides: [{ files: ["*.ts"], rules: { "max-lines": ["error", 20] } }],
+    }),
+  );
+  writeFileSync(
+    path.join(cwd, ".oxlintrc.json"),
+    JSON.stringify({
+      extends: ["./inherited.json"],
+      rules: { "max-lines": ["error", 50] },
+      overrides: [
+        { files: ["disabled.ts"], rules: { "eslint/max-lines": "off" } },
+        { files: ["custom.ts"], rules: { "eslint/max-lines": ["error", { max: 10 }] } },
+      ],
+    }),
+  );
+  for (const file of ["disabled.ts", "custom.ts", "inherited.ts", "default.mts"])
+    writeFileSync(path.join(cwd, file), "// line\n".repeat(45));
+  const result = spawnSync(process.execPath, [script, "--base", "HEAD"], { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^custom\.ts: .*45\/10 lines/mu);
+  assert.match(result.stderr, /^inherited\.ts: .*45\/20 lines/mu);
+  assert.match(result.stderr, /^default\.mts: .*45\/50 lines/mu);
+  assert.doesNotMatch(result.stderr, /disabled\.ts/u);
+});
+
 await test("advises on a rename that only matches after a clean filter", (t) => {
   const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-filtered-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
