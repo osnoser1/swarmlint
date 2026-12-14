@@ -4,12 +4,15 @@ import { once } from "node:events";
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { runCommandAsync } from "./git.ts";
 
-await test("gates receive EOF on stdin", async (t) => {
+const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "swarmready-gates-fixtures-"));
+after(() => rm(fixtureRoot, { recursive: true, force: true }));
+
+void test("gates receive EOF on stdin", async (t) => {
   const cwd = await gateFixture(t);
   await writeFile(
     path.join(cwd, "package.json"),
@@ -33,7 +36,7 @@ await test("gates receive EOF on stdin", async (t) => {
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
-await test("commands receive explicit stdin", async () => {
+void test("commands receive explicit stdin", async () => {
   const result = await runCommandAsync(
     process.execPath,
     ["-e", "process.stdin.pipe(process.stdout)"],
@@ -47,7 +50,7 @@ await test("commands receive explicit stdin", async () => {
   assert.equal(result.stdout, "fixture input\n");
 });
 
-await test("gates summarize success and retain capped failure output", async (t) => {
+void test("gates summarize success and retain capped failure output", async (t) => {
   const cwd = await gateFixture(t);
   const advisory = "fixture.ts: swarmready-check(line-headroom): 9/10 lines";
   const scripts = {
@@ -126,7 +129,7 @@ await test("gates summarize success and retain capped failure output", async (t)
 });
 
 async function gateFixture(t: TestContext): Promise<string> {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-gates-fixture-"));
+  const cwd = await mkdtemp(path.join(fixtureRoot, "fixture-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   assert.equal((await runCommandAsync("git", ["init", "--quiet"], cwd)).status, 0);
   await Promise.all(
@@ -215,7 +218,7 @@ async function assertStopped(pid: number): Promise<void> {
   assert.fail(`Fixture process ${pid} survived gate shutdown.`);
 }
 
-await test(
+void test(
   "gates time out even when a descendant in a new session holds the pipes",
   {
     timeout: 25000,
@@ -264,7 +267,7 @@ await test(
   },
 );
 
-await test("a successful command exits promptly with a descendant holding its pipes", async (t) => {
+void test("a successful command exits promptly with a descendant holding its pipes", async (t) => {
   const cwd = await processFixture(t);
   try {
     const result = await runCommandAsync(
@@ -285,7 +288,7 @@ await test("a successful command exits promptly with a descendant holding its pi
   }
 });
 
-await test("SIGTERM shuts down all active gate groups", { timeout: 25000 }, async (t) => {
+void test("SIGTERM shuts down all active gate groups", { timeout: 25000 }, async (t) => {
   const cwd = await processFixture(t);
   const controller = new AbortController();
   const gate = spawn(process.execPath, ["gates.ts"], {
@@ -314,7 +317,7 @@ await test("SIGTERM shuts down all active gate groups", { timeout: 25000 }, asyn
   await Promise.all(pids.map(assertStopped));
 });
 
-await test("SIGHUP shuts down all active gate groups", { timeout: 25000 }, async (t) => {
+void test("SIGHUP shuts down all active gate groups", { timeout: 25000 }, async (t) => {
   const cwd = await processFixture(t);
   const gate = spawn(process.execPath, ["gates.ts"], {
     cwd,
