@@ -9,7 +9,7 @@ The comparison used the agent-orchestration engine at commit `92b121ae514b77c825
 
 The first run's median of the 11 within-pair differences was **+18.0 ms**. Running the published procedure again with dependencies installed reproduced the same file and finding counts and gave **−3.3 ms** (202.6 ms base and 185.8 ms overlay). Each invocation used one thread. Wall time includes process startup and type resolution. The direction varied between runs, so the aggregate cannot establish a stable difference or assign a cost to an individual rule.
 
-An independent review rerun without `engine/node_modules` measured a paired median of **+3.8 ms**. Dependency availability changes the resolution work in a type-aware run. Use the frozen engine dependencies to reproduce the +18.0 ms configuration and report the dependency-free result separately.
+An independent review rerun without `engine/node_modules` measured a paired median of **+3.8 ms**. Dependency availability changes the resolution work in a type-aware run. The procedure below uses frozen engine dependencies and reproduces the configuration and the file and finding counts. The timing delta is within run-to-run noise. Report the dependency-free result separately.
 
 ## Reproduce the paired comparison
 
