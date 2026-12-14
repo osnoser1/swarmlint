@@ -10,6 +10,25 @@ import { runCommandAsync } from "./git.ts";
 const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "swarmready-gates-fixtures-"));
 after(() => rm(fixtureRoot, { recursive: true, force: true }));
 
+void test("test workers restore the previous Node options", async () => {
+  const result = await runCommandAsync(
+    "env",
+    [
+      "NODE_TEST_CONTEXT=child-v8",
+      "NODE_OPTIONS=",
+      "SWARMREADY_GATE_NODE_OPTIONS=--no-warnings",
+      process.execPath,
+      "--import",
+      new URL("./gates-reporter.ts", import.meta.url).href,
+      "-p",
+      "process.env.NODE_OPTIONS",
+    ],
+    process.cwd(),
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "--no-warnings");
+});
+
 void test("gates receive EOF on stdin", async (t) => {
   const cwd = await gateFixture(t, fixtureRoot);
   await writeFile(
@@ -124,13 +143,14 @@ void test("gates summarize success and retain capped failure output", async (t) 
   assert.equal((await readFile(log, "utf8")).match(/^7$/gmu)?.length, 45);
 
   scripts["format:check"] = "node -e 'console.log(1)'";
-  scripts.test = "env -u NODE_TEST_CONTEXT node --test --test-reporter=spec fixture.test.js";
+  scripts.test = "env -u NODE_TEST_CONTEXT node --test fixture.test.js";
   await writeFile(
     path.join(cwd, "fixture.test.js"),
     `
     import { test } from "node:test";
     for (let index = 0; index < 50; index++) test(\`passing test \${index}\`, () => {});
-    test("late failing test", () => { throw new Error("fixture failure"); });
+    for (let index = 0; index < 6; index++)
+      test(\`failing test \${index}\`, () => { throw new Error("fixture failure"); });
   `,
   );
   await writeFile(manifest, JSON.stringify({ type: "module", scripts }));
@@ -161,7 +181,10 @@ void test("gates summarize success and retain capped failure output", async (t) 
   );
   const testFailure = reports.at(-1);
   assert.ok(testFailure !== undefined);
-  assert.match(testFailure.details.join("\n"), /late failing test/u);
+  assert.deepEqual(
+    testFailure.details.slice(0, 6),
+    Array.from({ length: 6 }, (_, index) => `✖ failing test ${index}`),
+  );
   assert.ok(testFailure.truncated > 0);
   t.after(() => rm(path.dirname(testFailure.log), { recursive: true, force: true }));
 });
