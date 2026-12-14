@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { parseOptions, reportCliError } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot, runCommand } from "./git.ts";
+import { fragments, parseFragment, type Fragment } from "./release-fragment-parser.ts";
 import { changesBuildInput } from "./release-inputs.ts";
 
 const directory = "changes/";
@@ -26,21 +27,13 @@ const defaultGuardedPaths = [
   ".github/workflows/release.yml",
   configFile,
 ];
-const levels = ["patch", "minor", "major"];
 const sections = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
 const addCommand = "pnpm changes:add <bump> <section> <summary>";
 const usage =
-  "node tools/release-fragments.ts [--base <commit> | --prepare | --add <bump> <section> <summary>]";
+  "node tools/release-fragments.ts [--base <commit> | --prepare | --consume-skips | --add <bump> <section> <summary>]";
 const fragmentHelp = `Run ${addCommand}. See RELEASING.md.`;
 
 type Read = (file: string) => string;
-
-interface Fragment {
-  file: string;
-  level: number;
-  section: string;
-  bullets: string[];
-}
 
 function git(root: string, args: string[]): string {
   const result = runCommand("git", args, root);
@@ -61,59 +54,6 @@ function worktreeReader(root: string): Read {
       throw new Error(`${file}: use a regular, non-executable file.`);
     return readFileSync(location, "utf8");
   };
-}
-
-function parseFragment(file: string, content: string): Fragment {
-  const match = /^---\nbump: (patch|minor|major|skip)\nsection: ([A-Za-z]+)\n---\n([\s\S]*)$/u.exec(
-    content.replaceAll("\r\n", "\n"),
-  );
-  const bump = match?.[1] ?? "";
-  const section = match?.[2] ?? "";
-  const body = match?.[3]?.trim() ?? "";
-  if (!fragmentPath.test(file) || !sections.includes(section) || body === "")
-    throw new Error(`${file}: invalid change fragment. ${fragmentHelp}`);
-  if (bump === "skip") {
-    if (wordCount(body) < 3)
-      throw new Error(`${file}: explain the skip in at least three words. ${fragmentHelp}`);
-    return { file, level: -1, section, bullets: [] };
-  }
-  const bullets = body
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .filter(Boolean);
-  if (
-    bullets.some(
-      (line) =>
-        !line.startsWith("- ") ||
-        line.includes("<!--") ||
-        placeholderBullet(line) ||
-        wordCount(line) < 3,
-    )
-  )
-    throw new Error(
-      `${file}: write changelog bullets with at least three meaningful words, without placeholders or HTML tags. ${fragmentHelp}`,
-    );
-  return { file, level: levels.indexOf(bump), section, bullets };
-}
-
-function placeholderBullet(line: string): boolean {
-  const text = line.slice(2).replaceAll(/\s+/gu, " ").trim();
-  const outsideCode = text.replaceAll(/(`+).*?\1/gu, "");
-  const tokens = text.split(" ");
-  return (
-    /\b(?:TODO|TBD|FIXME|XXX)\b/iu.test(text) ||
-    text.startsWith("...") ||
-    (tokens.every((token) => token.length === 1) && new Set(tokens).size === 1) ||
-    /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*?)?\s*\/?>/iu.test(outsideCode)
-  );
-}
-
-function wordCount(text: string): number {
-  return text.match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
-}
-
-function fragments(files: string[], read: Read): Fragment[] {
-  return files.sort().map((file) => parseFragment(file, read(file)));
 }
 
 function add(root: string, [bump, section, summary, ...extra]: string[]) {
@@ -302,10 +242,22 @@ function check(root: string, ref: string, read: Read) {
     return;
   }
   const removed = paths(git(root, [...diff, "--diff-filter=D", base, "--", directory]));
-  if (removed.length > 0)
+  if (removed.length > 0) {
+    const pending = paths(git(root, ["ls-tree", "-rz", "--name-only", base, "--", directory]));
+    if (
+      base === tip &&
+      changed.join("\0") === pending.join("\0") &&
+      removed.join("\0") === pending.join("\0") &&
+      untracked().length === 0 &&
+      fragments(pending, (file) => git(root, ["show", `${base}:${file}`])).every(
+        ({ level }) => level < 0,
+      )
+    )
+      return;
     throw new Error(
       `${removed[0]}: restore pending fragments with git restore --source=${base} --staged --worktree -- ${removed[0]}.`,
     );
+  }
   const updated = changed.filter((file) => file.startsWith(directory));
   const added = new Set(paths(git(root, [...diff, "--diff-filter=A", base, "--", directory])));
   for (const file of updated) {
@@ -340,6 +292,19 @@ function prepare(root: string, read: Read) {
   console.log(release.version);
 }
 
+function consumeSkips(root: string, read: Read) {
+  if (git(root, ["status", "--porcelain"]) !== "")
+    throw new Error("Use a clean checkout of the base before running --consume-skips.");
+  const pending = fragments(gitFiles(root, ["--", directory]), read);
+  if (pending.length === 0)
+    throw new Error("No pending fragments. Run --consume-skips only when skips are pending.");
+  if (pending.some(({ level }) => level >= 0))
+    throw new Error(
+      "Releasable fragments are pending. Run node tools/release-fragments.ts --prepare.",
+    );
+  for (const { file } of pending) unlinkSync(path.join(root, file));
+}
+
 if (import.meta.main) {
   try {
     const { values, positionals } = parseOptions(
@@ -348,6 +313,7 @@ if (import.meta.main) {
         options: {
           base: { type: "string" },
           prepare: { type: "boolean" },
+          "consume-skips": { type: "boolean" },
           add: { type: "boolean" },
         },
       },
@@ -355,12 +321,33 @@ if (import.meta.main) {
     );
     const root = repositoryRoot();
     const read = worktreeReader(root);
-    if (values.add === true && values.base === undefined && values.prepare !== true)
+    if (
+      values.add === true &&
+      values.base === undefined &&
+      values.prepare !== true &&
+      values["consume-skips"] !== true
+    )
       add(root, positionals);
     else if (positionals.length > 0 || values.add === true)
       throw new Error(`Choose exactly one mode. Usage: ${usage}`);
-    else if (values.prepare === true && values.base === undefined) prepare(root, read);
-    else if (values.prepare !== true && values.base !== undefined && values.base !== "")
+    else if (
+      values.prepare === true &&
+      values.base === undefined &&
+      values["consume-skips"] !== true
+    )
+      prepare(root, read);
+    else if (
+      values["consume-skips"] === true &&
+      values.base === undefined &&
+      values.prepare !== true
+    )
+      consumeSkips(root, read);
+    else if (
+      values.prepare !== true &&
+      values["consume-skips"] !== true &&
+      values.base !== undefined &&
+      values.base !== ""
+    )
       check(root, values.base, read);
     else throw new Error(`Choose exactly one mode. Usage: ${usage}`);
   } catch (error) {

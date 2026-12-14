@@ -56,6 +56,12 @@ After staging the fragment, check with
 
 Ship a release whenever `main` contains a releasable change.
 
+If all pending fragments are `skip`, start from a clean branch at current
+`origin/main` and run `node tools/release-fragments.ts --consume-skips`. Stage
+all deleted fragments and submit a PR containing only those deletions. If the
+base advances with another fragment, regenerate the cleanup from current main;
+if a releasable fragment is pending, use the normal release process instead.
+
 Before the first tag release, the release coordinator configures two GitHub prerequisites. npm checks the repository, workflow, and environment, so GitHub must enforce access to the release tags.
 
 - Under **Settings** → **Environments**, create `npm-release`. Under **Deployment branches and tags**, select **Selected branches and tags**. Use **Add deployment branch or tag rule**, set **Ref type** to **Tag**, enter `v*`, and click **Add rule**. Keep `v*` as the only deployment rule. [Managing GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)

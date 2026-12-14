@@ -1,0 +1,64 @@
+const fragmentPath = /^changes\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/u;
+const levels = ["patch", "minor", "major"];
+const sections = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
+const fragmentHelp = "Run pnpm changes:add <bump> <section> <summary>. See RELEASING.md.";
+type Read = (file: string) => string;
+export interface Fragment {
+  file: string;
+  level: number;
+  section: string;
+  bullets: string[];
+}
+
+export function parseFragment(file: string, content: string): Fragment {
+  const match = /^---\nbump: (patch|minor|major|skip)\nsection: ([A-Za-z]+)\n---\n([\s\S]*)$/u.exec(
+    content.replaceAll("\r\n", "\n"),
+  );
+  const bump = match?.[1] ?? "";
+  const section = match?.[2] ?? "";
+  const body = match?.[3]?.trim() ?? "";
+  if (!fragmentPath.test(file) || !sections.includes(section) || body === "")
+    throw new Error(`${file}: invalid change fragment. ${fragmentHelp}`);
+  if (bump === "skip") {
+    if (wordCount(body) < 3)
+      throw new Error(`${file}: explain the skip in at least three words. ${fragmentHelp}`);
+    return { file, level: -1, section, bullets: [] };
+  }
+  const bullets = body
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter(Boolean);
+  if (
+    bullets.some(
+      (line) =>
+        !line.startsWith("- ") ||
+        line.includes("<!--") ||
+        placeholderBullet(line) ||
+        wordCount(line) < 3,
+    )
+  )
+    throw new Error(
+      `${file}: write changelog bullets with at least three meaningful words, without placeholders or HTML tags. ${fragmentHelp}`,
+    );
+  return { file, level: levels.indexOf(bump), section, bullets };
+}
+
+function placeholderBullet(line: string): boolean {
+  const text = line.slice(2).replaceAll(/\s+/gu, " ").trim();
+  const outsideCode = text.replaceAll(/(`+).*?\1/gu, "");
+  const tokens = text.split(" ");
+  return (
+    /\b(?:TODO|TBD|FIXME|XXX)\b/iu.test(text) ||
+    text.startsWith("...") ||
+    (tokens.every((token) => token.length === 1) && new Set(tokens).size === 1) ||
+    /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*?)?\s*\/?>/iu.test(outsideCode)
+  );
+}
+
+function wordCount(text: string): number {
+  return text.match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
+}
+
+export function fragments(files: string[], read: Read): Fragment[] {
+  return files.sort().map((file) => parseFragment(file, read(file)));
+}
