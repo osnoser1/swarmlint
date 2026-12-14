@@ -36,3 +36,9 @@ git tag vX.Y.Z <sha> && git push origin vX.Y.Z
 ```
 
 The workflow verifies the tag and tests the tarball before the `npm-release` job publishes it with OIDC and provenance. Once trusted publishing works, enable **Require two-factor authentication and disallow tokens** under **Publishing access** in the npm package settings.
+
+## Notify adopters
+
+When a release requires adopters to act (a rename, a breaking change, or a security fix), notify the agent or maintainer that owns each adopting repository directly. An issue comment alone is not a notification. State the exact version, the steps or the [migration guide](docs/adopt.md) section, the priority, and any hard deadline with its reason, for example an npm unpublish window. Ask for the merged PR number and verify each adopter's default branch yourself before taking an irreversible step such as unpublishing.
+
+After transferring the repository to another owner, confirm that the release tag ruleset still lists its bypass actors. A ruleset with no bypass actor blocks every `v*` tag, including releases.
