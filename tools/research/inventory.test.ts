@@ -213,3 +213,19 @@ void test("counts comments after regex literals and inside template expressions"
     { directive: "@ts-expect-error", withReason: 1, withoutReason: 0 },
   ]);
 });
+
+void test("expands static array spreads and reports unresolved override scopes", (context) => {
+  const dir = fixture(context);
+  const { repo } = repoFixture(dir, {
+    "eslint.config.js": `const g = ["**/*.test.ts"]; export default { overrides: [
+      { files: [...g], rules: { "no-console": "warn" } },
+      { files: [...unknownFiles], rules: { "no-alert": "error" } },
+    ] };`,
+  });
+  const config = inventory(write(dir, "repos.txt", repo)).repositories[0]?.lintConfigs[0];
+  assert.deepEqual(config?.rules, [
+    { id: "eslint/no-console", setting: "warn", scope: ["**/*.test.ts"] },
+    { id: "eslint/no-alert", setting: "error", scope: ["<unresolved>"] },
+  ]);
+  assert.match(config.action ?? "", /unresolved/iu);
+});

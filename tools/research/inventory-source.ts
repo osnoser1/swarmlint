@@ -3,7 +3,7 @@ import path from "node:path";
 import { normalizeRuleId } from "../../packages/swarmready/src/rule-id.ts";
 import { git } from "./git.ts";
 import { array, object, parseJsonc } from "./io.ts";
-import { scriptConfig } from "./script-source.ts";
+import { scriptConfig, unresolvedSpread } from "./script-source.ts";
 
 export interface RuleSetting {
   id: string;
@@ -77,8 +77,9 @@ export function lintConfig(snapshot: Snapshot, file: string, text: string): Lint
     }
   }
   if (!json)
-    result.action =
-      "Inspect this config at the pinned commit for inherited or evaluated rules and options.";
+    result.action = containsUnresolvedSpread(parsed)
+      ? "Inspect this config at the pinned commit: an array spread is unresolved."
+      : "Inspect this config at the pinned commit for inherited or evaluated rules and options.";
   if (basename.startsWith("biome.")) {
     result.rules = biomeRules(config);
     result.action = "Review Biome's inherited and recommended rules at the pinned commit.";
@@ -98,9 +99,17 @@ function biomeRules(config: Record<string, unknown>): RuleSetting[] {
   );
 }
 
+function containsUnresolvedSpread(value: unknown): boolean {
+  if (value === unresolvedSpread) return true;
+  if (Array.isArray(value)) return value.some(containsUnresolvedSpread);
+  return Object.values(object(value)).some(containsUnresolvedSpread);
+}
+
 function strings(value: unknown): string[] {
   if (typeof value === "string") return [value];
-  return array(value).filter((entry) => typeof entry === "string");
+  return array(value).flatMap((entry) =>
+    typeof entry === "string" ? [entry] : entry === unresolvedSpread ? ["<unresolved>"] : [],
+  );
 }
 
 function rules(config: Record<string, unknown>, scope: string[], oxlint: boolean): RuleSetting[] {

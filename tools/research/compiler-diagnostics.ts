@@ -6,11 +6,11 @@ import type { Diagnostic, RawCompilerOptions } from "tsrs/sync";
 
 import { object } from "./io.ts";
 
-function configPath(cwd: string): string {
+function configPath(cwd: string, root: string): string {
   for (let directory = cwd; ; directory = path.dirname(directory)) {
     const file = path.join(directory, "tsconfig.json");
     if (existsSync(file)) return file;
-    if (path.dirname(directory) === directory) {
+    if (directory === root || path.dirname(directory) === directory) {
       throw new Error(
         "Cannot find tsconfig.json. Use --config in the compiler project's directory.",
       );
@@ -35,13 +35,13 @@ function fileSelection(options: RawCompilerOptions): Record<string, unknown> {
   );
 }
 
-function compilerDiagnosticCount(args: string[]): number {
+function compilerDiagnosticCount(root: string, args: string[]): number {
   const cwd = process.cwd();
   const api = new API({ cwd, tsserverPath: "tsrs" });
   try {
     const cli = api.parseCommandLine([...args, "--noEmit"]);
     checkErrors(cli.errors);
-    const file = configPath(cwd);
+    const file = configPath(cwd, root);
     const overrides = fileSelection(cli.options);
     const config =
       Object.keys(overrides).length === 0
@@ -78,7 +78,11 @@ function parseWithOverrides(api: API, file: string, overrides: Record<string, un
 }
 
 try {
-  console.log(JSON.stringify({ count: compilerDiagnosticCount(process.argv.slice(2)) }));
+  console.log(
+    JSON.stringify({
+      count: compilerDiagnosticCount(path.resolve(process.argv[2] ?? ""), process.argv.slice(3)),
+    }),
+  );
 } catch (error) {
   console.log(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
   process.exitCode = 1;
