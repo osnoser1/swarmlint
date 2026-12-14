@@ -85,10 +85,40 @@ await test(
   },
 );
 
+await test("actionlint silently skips repositories without workflow files", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "actionlint-no-workflows-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const runner = fileURLToPath(new URL("../actionlint.ts", import.meta.url));
+  const fetchFailure = path.join(root, "no-network.mjs");
+  const cache = path.join(root, "cache");
+  await writeFile(fetchFailure, 'globalThis.fetch = async () => { throw new Error("offline"); };');
+  const run = () =>
+    spawnSync(process.execPath, ["--import", fetchFailure, runner], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, SWARMREADY_ACTIONLINT_CACHE: cache },
+      timeout: 10_000,
+    });
+  for (const setup of [
+    async () => {},
+    async () => mkdir(path.join(root, ".github/workflows"), { recursive: true }),
+    async () => writeFile(path.join(root, ".github/workflows/readme.txt"), "not a workflow"),
+  ]) {
+    await setup();
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "");
+    await assert.rejects(stat(cache), { code: "ENOENT" });
+  }
+});
+
 await test("actionlint offline guidance names the default cache and one rerun command", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "actionlint-offline-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const runner = fileURLToPath(new URL("../actionlint.ts", import.meta.url));
+  await mkdir(path.join(root, ".github/workflows"), { recursive: true });
+  await writeFile(path.join(root, ".github/workflows/test.yml"), "on: push\n");
   const fetchFailure = path.join(root, "no-network.mjs");
   await writeFile(fetchFailure, 'globalThis.fetch = async () => { throw new Error("offline"); };');
   const env = { ...process.env };

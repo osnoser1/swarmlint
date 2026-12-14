@@ -112,6 +112,13 @@ function reportFindings(output: string, full: boolean): void {
 }
 
 async function lint(): Promise<void> {
+  const workflows = await readdir(".github/workflows", { withFileTypes: true }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    },
+  );
+  if (!workflows.some((entry) => !entry.isDirectory() && /\.ya?ml$/u.test(entry.name))) return;
   const cache =
     process.env.SWARMREADY_ACTIONLINT_CACHE ??
     path.join(homedir(), ".cache", "swarmready-actionlint");
