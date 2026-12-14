@@ -12,7 +12,7 @@ A workflow syntax or expression error can stop CI before a job starts. A workflo
 
 ## Configuration
 
-Run `node tools/lint-checks/actionlint.ts` from the repository root, or run `pnpm lint`. Pin the upstream version and archive SHA-256 for each supported platform. Cache only the archive and verify it on every invocation. The runner uses a private extraction directory and disables ShellCheck and Pyflakes so locally installed tools do not change results.
+Run `node tools/lint-checks/actionlint.ts` from the repository root, or run `pnpm lint`. Pin the upstream version and archive SHA-256 for each supported platform. Cache only the archive and verify it on every invocation. Set `SWARMREADY_ACTIONLINT_TIMEOUT_MS` to a positive integer in milliseconds to adjust the per-attempt download timeout (default 2500). The runner uses a private extraction directory and disables ShellCheck and Pyflakes so locally installed tools do not change results.
 
 ## Message contract
 
@@ -29,3 +29,5 @@ On Linux x64, Node 26, a local run over both swarmready workflows took 0.90 s wi
 ## Exceptions
 
 Use the pinned archive on Linux or macOS (x64 or ARM64). Change the version and checksums together when upgrading. Keep the check enabled for workflows that publish packages.
+
+Removing the actionlint invocation or weakening the checker is not detected by actionlint itself; review CI and checker changes and retain the process tests.

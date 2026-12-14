@@ -59,10 +59,42 @@ function maps(value: unknown): YAMLMap[] {
   return isSeq(value) ? value.items.filter(isMap) : [];
 }
 
+async function packageFix(
+  name: string,
+  explicit: boolean,
+  packageDir: string,
+  root: string,
+): Promise<string | undefined> {
+  if (path.relative(root, packageDir).startsWith("..")) return undefined;
+  let manifestDir = packageDir;
+  let pkg = await manifest(manifestDir);
+  while (
+    pkg === undefined &&
+    manifestDir !== root &&
+    !path.relative(root, manifestDir).startsWith("..")
+  ) {
+    manifestDir = path.dirname(manifestDir);
+    pkg = await manifest(manifestDir);
+  }
+  if (pkg === undefined) return undefined;
+  if (!explicit && !Object.hasOwn(pkg.scripts ?? {}, name)) {
+    let binDir = packageDir;
+    for (;;) {
+      if (await isFile(path.join(binDir, "node_modules/.bin", name))) return undefined;
+      if (binDir === root || path.relative(root, binDir).startsWith("..")) break;
+      binDir = path.dirname(binDir);
+    }
+  }
+  if (!Object.hasOwn(pkg.scripts ?? {}, name)) {
+    return `package script "${name}" is missing. Add it to package.json in "${manifestDir}" or call an existing script.`;
+  }
+  return undefined;
+}
+
 async function pnpmFix(
   command: string,
   args: string[],
-  directory: string,
+  { directory, root }: { directory: string; root: string },
   packages: Map<string, string>,
 ): Promise<string | undefined> {
   if (/(?:'[^']*\s[^']*'|"[^"]*\s[^"]*"|\\)/u.test(command)) return undefined;
@@ -86,11 +118,7 @@ async function pnpmFix(
     // pnpm selectors can match many packages. Only check literal package names.
     return undefined;
   }
-  const pkg = await manifest(packageDir);
-  if (!Object.hasOwn(pkg?.scripts ?? {}, name)) {
-    return `package script "${name}" is missing. Add it to package.json in "${packageDir}" or call an existing script.`;
-  }
-  return undefined;
+  return packageFix(name, explicit, packageDir, root);
 }
 
 async function scriptFix(
@@ -100,13 +128,16 @@ async function scriptFix(
   earlier: string[],
 ): Promise<string | undefined> {
   const [tool, ...args] = command.replaceAll(/["']/gu, "").trim().split(/\s+/u);
-  if (tool === "pnpm") return pnpmFix(command, args, directory, packages);
+  if (tool === "pnpm") return pnpmFix(command, args, { directory, root }, packages);
   const file = tool === "node" || tool === "bash" || tool === "sh" ? args[0] : tool;
   if (
     file !== undefined &&
+    !path.isAbsolute(file) &&
     !isGenerated(path.relative(root, path.resolve(directory, file))) &&
     !earlier.some(
-      (segment) => segment.includes(path.basename(file)) || downloadOrExtract.test(segment),
+      (segment) =>
+        segment.split(/[\s;&|<>]+/u).some((token) => token.replaceAll(/["']/gu, "") === file) ||
+        downloadOrExtract.test(segment),
     ) &&
     !(await isFile(path.resolve(directory, file)))
   ) {
@@ -159,10 +190,12 @@ async function runFixes(
   const fixes = new Set<string>();
   if (typeof cwd !== "string" || /[$~]/u.test(cwd) || path.isAbsolute(cwd)) return fixes;
   // A heredoc can contain arbitrary text that looks like commands.
-  if (run.includes("<<")) return fixes;
+  if (run.includes("<<") || /'[^']*\n[^']*'|"[^"]*\n[^"]*"/u.test(run)) return fixes;
   const directory = path.resolve(root, cwd);
   if (isGenerated(path.join(path.relative(root, directory), "package.json"))) return fixes;
-  const segments = [...run.replaceAll("\\\n", "").matchAll(shellSegments)].map(([raw]) => {
+  if ((await stat(directory, { throwIfNoEntry: false }))?.isDirectory() !== true) return fixes;
+  const safeRun = run.replaceAll(/[^\n;&|]+\|\|\s*true(?=\s*(?:[;&|\n]|$))/gu, "");
+  const segments = [...safeRun.replaceAll("\\\n", "").matchAll(shellSegments)].map(([raw]) => {
     const segment = raw.trim();
     return { segment, command: commands.exec(segment)?.groups?.command };
   });

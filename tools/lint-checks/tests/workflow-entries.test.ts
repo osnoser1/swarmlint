@@ -114,3 +114,52 @@ for (const [name, run] of Object.entries({
     );
   });
 }
+
+await test("accepts pnpm bin fallback while checking explicit scripts", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "workflow-bin-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".github/workflows"), { recursive: true });
+  await mkdir(path.join(root, "node_modules/.bin"), { recursive: true });
+  await writeFile(path.join(root, "node_modules/.bin/vitest"), "");
+  await writeFile(path.join(root, "package.json"), '{"scripts":{}}');
+  await writeFile(
+    path.join(root, ".github/workflows/test.yml"),
+    "jobs:\n  a:\n    steps:\n      - run: pnpm vitest run\n      - run: pnpm run vitest\n",
+  );
+  const errors = await checkWorkflowEntries(root);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /:5: package script "vitest"/u);
+});
+
+await test("resolves the nearest manifest and skips missing directories", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "workflow-cwd-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".github/workflows"), { recursive: true });
+  await mkdir(path.join(root, "docs/nested"), { recursive: true });
+  await writeFile(path.join(root, "package.json"), '{"scripts":{"build":"ok"}}');
+  await writeFile(
+    path.join(root, ".github/workflows/test.yml"),
+    "jobs:\n  a:\n    steps:\n      - run: pnpm run build\n        working-directory: docs/nested\n      - run: pnpm run missing\n        working-directory: absent\n",
+  );
+  assert.deepEqual(await checkWorkflowEntries(root), []);
+});
+
+await test("skips ambiguous shell forms without ignoring unrelated missing files", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "workflow-shell-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".github/workflows"), { recursive: true });
+  await writeFile(path.join(root, "package.json"), '{"scripts":{}}');
+  const steps = [
+    "bash /opt/missing.sh",
+    'gh pr comment --body "hello\npnpm run quoted\n"',
+    "pnpm run optional || true",
+    "echo example && ./x",
+  ];
+  await writeFile(
+    path.join(root, ".github/workflows/test.yml"),
+    `jobs:\n  a:\n    steps:\n${steps.map((s) => `      - run: ${JSON.stringify(s)}\n`).join("")}`,
+  );
+  const errors = await checkWorkflowEntries(root);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /script "\.\/x" is missing/u);
+});
