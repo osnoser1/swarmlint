@@ -243,13 +243,31 @@ function regressions(before: Finding[], after: Finding[]): string[] {
   });
 }
 
-function skipOversized(before: Snapshot, after: Snapshot): Set<string> {
+async function skipOversized(before: Snapshot, after: Snapshot): Promise<Set<string>> {
+  const blobs = [...new Set([...before.values(), ...after.values()])];
+  if (blobs.length === 0) return new Set();
+  const result = await runCommandAsync(
+    "git",
+    ["cat-file", "--batch-check=%(objectsize)"],
+    process.cwd(),
+    { timeout: 10_000, input: `${blobs.join("\n")}\n` },
+  );
+  const lines = result.stdout.split("\n");
+  if (
+    result.status !== 0 ||
+    lines.length !== blobs.length + 1 ||
+    lines.at(-1) !== "" ||
+    lines.slice(0, -1).some((line) => !/^\d+$/u.test(line) || !Number.isSafeInteger(Number(line)))
+  ) {
+    throw new Error(
+      "Could not determine Git blob sizes. Fetch missing Git blobs and rerun the ratchet.",
+    );
+  }
+  const sizes = new Map(blobs.map((blob, index) => [blob, Number(lines[index])]));
   const oversized = new Set<string>();
   for (const snapshot of [before, after]) {
     for (const [file, blob] of snapshot) {
-      const size = Number(
-        git(["cat-file", "-s", blob], "Fetch missing Git blobs, then rerun.").trim(),
-      );
+      const size = sizes.get(blob) ?? 0;
       if (size > maxBlobBytes) oversized.add(file);
     }
   }
@@ -291,7 +309,7 @@ async function main(): Promise<void> {
   try {
     const qualifiedRule = await validateRule(values.rule, temp);
     const { before, after } = changedSources(comparisonBase(values.base));
-    const oversized = skipOversized(before, after);
+    const oversized = await skipOversized(before, after);
     const base = await scan(path.join(temp, "base"), before, values.rule, qualifiedRule);
     const head = await scan(path.join(temp, "head"), after, values.rule, qualifiedRule);
     const unscanned = new Set([...base.unscanned, ...head.unscanned]);
