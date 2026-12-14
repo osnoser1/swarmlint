@@ -11,7 +11,7 @@ const sourceExtension = /\.[cm]?[jt]sx?$/u;
 
 const oxlint = fileURLToPath(new URL("../../node_modules/oxlint/bin/oxlint", import.meta.url));
 
-type MaxLines = string | [string, { max?: number }?];
+type MaxLines = string | [string, ({ max?: number } | number)?];
 interface OxlintConfig {
   rules?: { "max-lines"?: MaxLines };
   overrides?: (Pick<OxlintConfig, "rules"> & { files: string[]; excludeFiles?: string[] })[];
@@ -42,7 +42,9 @@ function configuredLimit(config: OxlintConfig, file: string): number | undefined
   }
   const severity = typeof rule === "string" ? rule : rule?.[0];
   if (severity === undefined || severity === "allow") return undefined;
-  return typeof rule === "string" ? 300 : (rule?.[1]?.max ?? 300);
+  if (typeof rule === "string") return 300;
+  const option = rule?.[1];
+  return typeof option === "number" ? option : (option?.max ?? 300);
 }
 
 function changedSources(root: string, base: string | undefined): string[] {
