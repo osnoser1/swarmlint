@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { runCommand } from "./git.ts";
 
@@ -27,6 +27,7 @@ async function fixture(t: TestContext): Promise<string> {
       "items.yaml": `- "${day} ${hour}"\n`,
       "src/index.ts": `export * from "./module-${day}-${hour}.js";\n`,
       "items.json": JSON.stringify([`${day} ${hour}`]),
+      ".github/workflows/validate.yml": `jobs:\n  test:\n    steps:\n      - run: |\n          [[ -n "${day} ${hour}" ]]\n`,
       "settings.json": JSON.stringify({ updated: `${day} ${hour}` }),
     };
     for (const file of files) {
@@ -45,8 +46,14 @@ async function fixture(t: TestContext): Promise<string> {
   git(["config", "commit.gpgsign", "false"]);
   git(["config", "core.hooksPath", ".git/no-hooks"]);
   await mkdir(join(cwd, "src"));
+  await mkdir(join(cwd, ".github", "workflows"), { recursive: true });
   const shared = ["registry.ts", "src/index.ts", "items.yaml", "items.json", "lint-baseline.json"];
-  const ordinary = ["ordinary\nname.ts", "settings.json", "workspace.test.ts"];
+  const ordinary = [
+    ".github/workflows/validate.yml",
+    "ordinary\nname.ts",
+    "settings.json",
+    "workspace.test.ts",
+  ];
   await commit("01", "00", ["spaced.ts", ...ordinary]);
   await commit("04", "00", ["spaced.ts", ...shared, ...ordinary]);
   git(["switch", "-q", "-c", "feature"]);
@@ -85,14 +92,19 @@ await test("reports first-parent bursts and prioritizes shared edit points", asy
       '"registry.ts"',
       '"src/index.ts"',
       '"workspace.test.ts"',
+      '".github/workflows/validate.yml"',
       '"ordinary\\nname.ts"',
       '"settings.json"',
     ],
   );
-  assert.match(advisory.stdout, /"items.yaml": 5 changes/u);
-  assert.match(advisory.stdout, /"lint-baseline.json": 4 changes.*one fragment per source file/u);
-  assert.match(advisory.stdout, /"src\/index.ts": 4 changes.*import directly/u);
-  assert.match(advisory.stdout, /"workspace.test.ts": 4 changes.*responsibility/u);
+  assert.match(advisory.stdout, /"items.yaml": 5 commits/u);
+  assert.match(advisory.stdout, /"lint-baseline.json": 4 commits.*one fragment per source file/u);
+  assert.match(advisory.stdout, /"src\/index.ts": 4 commits.*import directly/u);
+  assert.match(advisory.stdout, /"workspace.test.ts": 4 commits.*responsibility/u);
+  assert.match(
+    advisory.stdout,
+    /"\.github\/workflows\/validate.yml": 4 commits[^\n]*If independent items/u,
+  );
   assert.equal(check(["--blocking"]).status, 1);
   assert.deepEqual(check(["--interval-hours", "1", "--min-touches", "5", "--blocking"]), {
     status: 0,
@@ -106,4 +118,32 @@ await test("reports first-parent bursts and prioritizes shared edit points", asy
   assert.equal(check(["--min-touches", "3"]).stdout.includes("spaced.ts"), false);
   assert.equal(check(["--ref=--all"]).status, 2);
   assert.equal(check(["--limit", "0"]).status, 2);
+});
+
+await test("rejects a window that includes a shallow first-parent boundary", async (t) => {
+  const full = await fixture(t);
+  const shallow = await mkdtemp(join(tmpdir(), "swarmready-hotspots-shallow-"));
+  t.after(() => rm(shallow, { recursive: true, force: true }));
+  const clone = runCommand(
+    "git",
+    ["clone", "--quiet", "--branch", "trunk", "--depth", "2", pathToFileURL(full).href, shallow],
+    full,
+  );
+  assert.equal(clone.status, 0, clone.stderr);
+
+  const check = (cwd: string, limit: string) =>
+    runCommand(
+      process.execPath,
+      [cli, "--ref", "trunk", "--limit", limit, "--min-touches", "1"],
+      cwd,
+    );
+  const complete = check(full, "1");
+  assert.equal(complete.status, 0, complete.stderr);
+  assert.deepEqual(check(shallow, "1"), complete);
+  for (const limit of ["2", "3"]) {
+    const incomplete = check(shallow, limit);
+    assert.equal(incomplete.status, 2);
+    assert.equal(incomplete.stdout, "");
+    assert.match(incomplete.stderr, /^swarmready-hotspots: [^\n]*git fetch --deepen=<n>[^\n]*\n$/u);
+  }
 });

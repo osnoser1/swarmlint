@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
 const options = {
@@ -13,7 +14,7 @@ const options = {
 } as const;
 
 const usage =
-  "Usage: swarmready-hotspots [--ref <local-ref>] [--limit <changes>] [--interval-hours <hours>] [--min-touches <count>] [--blocking]";
+  "Usage: swarmready-hotspots [--ref <local-ref>] [--limit <commits>] [--interval-hours <hours>] [--min-touches <count>] [--blocking]";
 
 const secondsPerHour = 60 * 60;
 
@@ -62,6 +63,28 @@ function resolveCommit(ref: string | undefined): string {
   throw new Error(
     "Cannot resolve the default branch or requested ref. Pass --ref <existing-local-ref>.",
   );
+}
+
+function verifyHistoryWindow(commit: string, limit: number): void {
+  if (git(["rev-parse", "--is-shallow-repository"]).trim() !== "true") return;
+  const shallowPath = git([
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "shallow",
+  ]).trimEnd();
+  const boundaries = new Set(readFileSync(shallowPath, "utf8").trim().split("\n"));
+  const commits = git(["rev-list", "--first-parent", `--max-count=${limit}`, commit]);
+  if (
+    commits
+      .trim()
+      .split("\n")
+      .some((id) => boundaries.has(id))
+  ) {
+    throw new Error(
+      "The requested window reaches a shallow commit. Run git fetch --deepen=<n> or git fetch --unshallow and retry.",
+    );
+  }
 }
 
 function readTouches(commit: string, limit: number): Map<string, number[]> {
@@ -141,7 +164,13 @@ function sharedEntryPaths(commit: string): Set<string> {
   return new Set(paths.split("\0").map((entry) => entry.slice(commit.length + 1)));
 }
 
+const ordinaryRepair = {
+  rank: 2,
+  message: "If independent items share this file, move each into its own file beside its owner.",
+};
+
 function repair(path: string, sharedEntries: Set<string>): { rank: number; message: string } {
+  if (path.startsWith(".github/workflows/")) return ordinaryRepair;
   const name = (path.split("/").at(-1) ?? path).toLowerCase();
   if (/(?:^|[._-])baselines?(?:[._-]|$)/u.test(name)) {
     return { rank: 0, message: "Fix the violations or use one fragment per source file." };
@@ -161,10 +190,7 @@ function repair(path: string, sharedEntries: Set<string>): { rank: number; messa
       message: "Move independently edited entries into separate files beside their owners.",
     };
   }
-  return {
-    rank: 2,
-    message: "If independent items share this file, move each into its own file beside its owner.",
-  };
+  return ordinaryRepair;
 }
 
 function main(): void {
@@ -181,6 +207,7 @@ function main(): void {
     const interval = positiveInteger(values["interval-hours"], "interval-hours", secondsPerHour);
     const minimum = positiveInteger(values["min-touches"], "min-touches");
     const commit = resolveCommit(values.ref);
+    verifyHistoryWindow(commit, limit);
     const matches = [...readTouches(commit, limit)].flatMap(([path, timestamps]) => {
       const count = peakTouches(timestamps, interval);
       return count < minimum ? [] : [{ path, count }];
@@ -198,7 +225,7 @@ function main(): void {
     active.sort((a, b) => a.rank - b.rank || b.count - a.count || (a.path < b.path ? -1 : 1));
     for (const { path, count, message } of active) {
       console.log(
-        `${JSON.stringify(path)}: ${count} changes within ${interval / secondsPerHour}h. ${message}`,
+        `${JSON.stringify(path)}: ${count} commits within ${interval / secondsPerHour}h. ${message}`,
       );
     }
     if (active.length > 0 && values.blocking === true) process.exitCode = 1;
