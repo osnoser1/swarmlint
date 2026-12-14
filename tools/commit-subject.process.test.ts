@@ -82,7 +82,8 @@ await test("message mode detects markers after Git cleanup and ignores scissors 
   await writeFile(message, "; comment\n\nfixup! Preserve the change\n");
   const temporary = runCommand(process.execPath, [cli, "--message", message], cwd);
   assert.equal(temporary.status, 1);
-  assert.match(temporary.stderr, /git rebase -i --autosquash/u);
+  assert.match(temporary.stderr, /git commit --amend/u);
+  assert.doesNotMatch(temporary.stderr, /git rebase -i --autosquash/u);
   git(cwd, "config", "commit.cleanup", "scissors");
   await writeFile(
     message,

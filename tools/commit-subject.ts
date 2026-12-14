@@ -95,7 +95,9 @@ async function messageProblems(pathname: string): Promise<string[]> {
   if (cleaned.status !== 0)
     throw new Error("Git could not clean the message. Check Git and retry.");
   const subject = (cleanup === "verbatim" ? message : cleaned.stdout).split(/\r?\n/u)[0] ?? "";
-  return autosquash.test(subject) ? [`${check}: ${pathname}: ${autosquashFix}`] : [];
+  return autosquash.test(subject)
+    ? [`${check}: ${pathname}: Amend the original commit with git commit --amend.`]
+    : [];
 }
 
 async function main(): Promise<void> {
