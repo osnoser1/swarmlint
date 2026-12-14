@@ -30,17 +30,27 @@ await test("missing merge base is quiet in shallow CI unless verbose", (t) => {
   git("add", ".");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
   execFileSync("git", ["clone", "-q", "--depth", "1", `file://${source}`, cwd]);
-  const run = (ci: boolean, ...args: string[]) => {
+  const run = (ci: string | undefined, directory: string, ...args: string[]) => {
     const env = { ...process.env };
-    if (ci) env.CI = "true";
-    else delete env.CI;
-    return spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8", env });
+    if (ci === undefined) delete env.CI;
+    else env.CI = ci;
+    return spawnSync(process.execPath, [script, ...args], {
+      cwd: directory,
+      encoding: "utf8",
+      env,
+    });
   };
-  const quiet = run(true);
+  const quiet = run("true", cwd);
   assert.equal(quiet.status, 0);
   assert.equal(quiet.stdout, "");
   assert.equal(quiet.stderr, "");
-  for (const result of [run(true, "--verbose"), run(false)]) {
+  for (const result of [
+    run("true", cwd, "--verbose"),
+    run(undefined, cwd),
+    run("false", cwd),
+    run("0", cwd),
+    run("true", source),
+  ]) {
     assert.equal(result.status, 0);
     assert.equal(result.stdout, "");
     assert.match(

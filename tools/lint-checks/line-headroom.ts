@@ -58,6 +58,13 @@ interface Change {
   blob?: string;
 }
 
+async function silentMissingBase(root: string, verbose: boolean): Promise<boolean> {
+  const ci = process.env.CI;
+  if (ci === undefined || ci === "" || ci === "false" || ci === "0" || verbose) return false;
+  const shallow = await boundedGit(root, ["rev-parse", "--is-shallow-repository"]);
+  return shallow.status === 0 && shallow.stdout.trim() === "true";
+}
+
 async function changedSources(
   root: string,
   base: string | undefined,
@@ -66,7 +73,7 @@ async function changedSources(
   const ref = base ?? "origin/main";
   const common = await boundedGit(root, ["merge-base", "--", "HEAD", ref]);
   if (common.status !== 0) {
-    if (process.env.CI !== undefined && process.env.CI !== "" && !verbose) return [];
+    if (await silentMissingBase(root, verbose)) return [];
     throw new Error(
       `skipped: no Git merge base for ${ref}. In a Git checkout, run git fetch origin main (deepen shallow history if needed) or pass --base <available-ref>.`,
     );
