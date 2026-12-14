@@ -38,7 +38,6 @@ void test("gates receive EOF on stdin", async (t) => {
       scripts: {
         "format:check": "node -e 'process.stdin.resume()'",
         lint: "node -e ''",
-        typecheck: "node -e ''",
         check: "node -e ''",
         test: "node -e ''",
       },
@@ -76,7 +75,6 @@ void test("a flooding gate stops at the output limit and reports truncation", as
       scripts: {
         "format:check": "yes",
         lint: "node -e ''",
-        typecheck: "node -e ''",
         check: "node -e ''",
         test: "node -e ''",
       },
@@ -112,7 +110,6 @@ void test("gates summarize success and retain capped failure output", async (t) 
   const scripts = {
     "format:check": "node -e 'console.log(1)'",
     lint: `node -e 'console.error("${advisory}"); console.error("unrelated stderr")'`,
-    typecheck: "node -e 'console.log(1)'",
     test: "node -e 'console.log(1)'",
     check: "node -e 'console.log(1)'",
   };
@@ -174,7 +171,6 @@ void test("gates summarize success and retain capped failure output", async (t) 
     [
       ["format:check", "ok"],
       ["lint", "ok"],
-      ["typecheck", "ok"],
       ["check", "ok"],
       ["test", "error"],
     ],

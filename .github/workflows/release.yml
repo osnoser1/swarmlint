@@ -31,7 +31,6 @@ jobs:
       - run: pnpm lint
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - run: pnpm typecheck
       - run: pnpm test
       - name: Check catalog, presets, and privacy
         env:

@@ -12,7 +12,7 @@ An agent leaves behind a local declaration when replacing a code path, and a lat
 
 ## Configuration
 
-Set `"compilerOptions": { "noUnusedLocals": true }` in `tsconfig.json`. Run `pnpm exec tsc --noEmit` or the project's equivalent compiler check in CI.
+Set `"compilerOptions": { "noUnusedLocals": true }` in `tsconfig.json`. Run the project's checker in CI (for example, `tsc --noEmit`, `tsrs --noEmit`, or Oxlint with `options.typeCheck` enabled in the root config).
 
 ## Message contract
 

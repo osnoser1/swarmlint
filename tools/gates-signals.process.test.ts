@@ -35,7 +35,7 @@ void test(
       );
       assert.equal(result.timedOut, false, result.stdout + result.stderr);
       assert.equal(result.status, 2, result.stdout + result.stderr);
-      for (const check of ["format:check", "lint", "typecheck"]) {
+      for (const check of ["format:check", "lint", "check"]) {
         assert.match(
           result.stdout,
           new RegExp(

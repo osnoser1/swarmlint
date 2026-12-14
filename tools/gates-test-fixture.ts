@@ -54,8 +54,7 @@ export async function processFixture(t: TestContext, fixtureRoot: string): Promi
       scripts: {
         "format:check": "node fixture.js direct",
         lint: "node fixture.js parent",
-        typecheck: "node fixture.js escape-parent",
-        check: "node -e ''",
+        check: "node fixture.js escape-parent",
         test: "node -e ''",
       },
     }),
@@ -65,7 +64,7 @@ export async function processFixture(t: TestContext, fixtureRoot: string): Promi
 }
 
 export async function warmPnpm(cwd: string): Promise<void> {
-  const result = await runCommandAsync("pnpm", ["--silent", "run", "check"], cwd);
+  const result = await runCommandAsync("pnpm", ["--silent", "run", "test"], cwd);
   assert.equal(result.status, 0, `Fixture pnpm warmup failed: ${result.stdout}${result.stderr}`);
 }
 

@@ -12,7 +12,7 @@ An agent pushes a change before running a cheap check and waits for CI to identi
 
 ## Configuration
 
-Run cheap local gates before pushing. In this repository, `pnpm --silent gates` runs formatting, lint, typechecking, and repository checks first. It runs unit tests only after those checks pass. Each gate has a ten-minute timeout by default. Set `SWARMREADY_GATE_TIMEOUT_MS` to override it in milliseconds. On POSIX systems, a timeout kills the gate process group and exits 2. The individual commands are also available.
+Run cheap local gates before pushing. In this repository, `pnpm --silent gates` runs formatting, lint (including compiler diagnostics), and repository checks first. It runs unit tests only after those checks pass. Each gate has a ten-minute timeout by default. Set `SWARMREADY_GATE_TIMEOUT_MS` to override it in milliseconds. On POSIX systems, a timeout kills the gate process group and exits 2. The individual commands are also available.
 
 ## Message contract
 

@@ -12,7 +12,7 @@ An agent leaves logic after an unconditional return or throw and later edits it 
 
 ## Configuration
 
-Set `"compilerOptions": { "allowUnreachableCode": false }` in `tsconfig.json`. Run `pnpm exec tsc --noEmit` or the project's equivalent compiler check in CI.
+Set `"compilerOptions": { "allowUnreachableCode": false }` in `tsconfig.json`. Run the project's checker in CI (for example, `tsc --noEmit`, `tsrs --noEmit`, or Oxlint with `options.typeCheck` enabled in the root config).
 
 ## Message contract
 

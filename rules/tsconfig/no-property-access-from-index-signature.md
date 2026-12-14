@@ -12,7 +12,7 @@ An agent can mistake a dynamic key for a declared field. A blanket bracket-notat
 
 ## Configuration
 
-Set `"compilerOptions": { "noPropertyAccessFromIndexSignature": false }` in `tsconfig.json`. Run `pnpm exec tsc --noEmit` or the project's equivalent compiler check in CI.
+Set `"compilerOptions": { "noPropertyAccessFromIndexSignature": false }` in `tsconfig.json`. Run the project's checker in CI (for example, `tsc --noEmit`, `tsrs --noEmit`, or Oxlint with `options.typeCheck` enabled in the root config).
 
 ## Message contract
 
