@@ -27,7 +27,11 @@ const inputs = [
 const retention = 7 * 24 * 60 * 60 * 1000;
 
 async function key(root: string): Promise<string | undefined> {
+  // A worktree can have a new root lockfile and still use an earlier installation.
+  const installedLock = await readFile(path.join(root, "node_modules/.pnpm/lock.yaml"));
   const hash = createHash("sha256");
+  hash.update(JSON.stringify(installedLock.length));
+  hash.update(installedLock);
   hash.update(
     JSON.stringify([
       process.platform,

@@ -22,6 +22,9 @@ void test("pack cache follows worktree bytes and preserves fresh CI builds", asy
   const root = path.join(temp, "repo");
   await mkdir(path.join(root, "packages/swarmready"), { recursive: true });
   await mkdir(path.join(root, "rules"));
+  await mkdir(path.join(root, "node_modules/.pnpm"), { recursive: true });
+  const installedLock = path.join(root, "node_modules/.pnpm/lock.yaml");
+  await writeFile(installedLock, "installation one");
   const git = (...args: string[]) => {
     const result = runCommand("git", args, root);
     assert.equal(result.status, 0, result.stderr);
@@ -30,7 +33,7 @@ void test("pack cache follows worktree bytes and preserves fresh CI builds", asy
   await writeFile(path.join(root, "packages/swarmready/package.json"), '{"version":"1.2.3"}');
   const source = path.join(root, "rules", "example.md");
   await writeFile(source, "first");
-  git("add", ".");
+  git("add", "packages", "rules");
   const archive = "swarm-ax-swarmready-1.2.3.tgz";
   let builds = 0;
   async function run(): Promise<string> {
@@ -54,6 +57,8 @@ void test("pack cache follows worktree bytes and preserves fresh CI builds", asy
   assert.equal(await run(), "2");
   await rm(source);
   assert.equal(await run(), "4");
-  process.env.CI = "true";
+  await writeFile(installedLock, "installation two");
   assert.equal(await run(), "5");
+  process.env.CI = "true";
+  assert.equal(await run(), "6");
 });
