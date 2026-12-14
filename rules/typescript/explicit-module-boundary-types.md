@@ -30,8 +30,12 @@ Name the exported function. Add its public parameter and return types using the 
 
 ## Cost
 
-Oxlint 1.97.0 reported 3 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.025 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+Oxlint 1.97.0 reported 3 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
 ## Exceptions
 
 Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
+
+## Bypass
+
+Type-check representative consumers of the exported function against its intended parameter and return types. Widening to an unchecked type must fail negative type cases.

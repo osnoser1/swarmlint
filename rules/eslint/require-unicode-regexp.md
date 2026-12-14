@@ -30,8 +30,12 @@ Name the regular expression. Use the `u` or `v` flag and adjust escapes or chara
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). The updated `--debug timings` profile recorded 0.054 ms for this rule. The base profile recorded 0.039 ms.
+Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
 ## Exceptions
 
 Isolate regex written for a compatibility contract and verify equivalent behavior on real inputs before changing its flags.
+
+## Bypass
+
+Use representative Unicode and ASCII inputs to verify regex matches. Removing the expression or changing accepted inputs to clear lint must fail those tests.

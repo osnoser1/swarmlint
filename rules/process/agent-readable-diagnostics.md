@@ -41,7 +41,7 @@ For `tools/check.ts`, this replaces the former exit code 1 for usage and runtime
 
 ## Exceptions
 
-Oxlint 1.97.0's diagnostic JSON has a top-level `diagnostics` array. A one-file `debugger;` probe with `-A all -D eslint/no-debugger` and `--format=json` emitted `code`, `filename`, `help`, `labels`, `message`, `severity`, and `url` for the finding. In that probe, agent format emitted 111 bytes, GitHub annotations 220, JSON 503, and SARIF 1,608. These are byte counts. Token cost varies by tokenizer. Use agent output for interactive repair, JSON for a tool consuming diagnostics, GitHub format for workflow annotations, and SARIF for code scanning.
+Oxlint 1.97.0's diagnostic JSON has a top-level `diagnostics` array. A one-file `debugger;` probe with `-A all -D eslint/no-debugger` and `--format=json` emitted `code`, `filename`, `help`, `labels`, `message`, `severity`, and `url` for the finding. With that fixture named `fixture.ts`, the raw stdout sizes were 115 bytes for agent format, 228 for GitHub annotations, 507 for JSON, and 1,616 for SARIF. With tiktoken 0.12.0, `cl100k_base` counted 28, 70, 136, and 395 tokens respectively. `o200k_base` counted 28, 70, 138, and 396. Counts include formatting and path text, so measure your own output before setting a budget. Use agent output for interactive repair, JSON for a tool consuming diagnostics, GitHub format for workflow annotations, and SARIF for code scanning.
 
 ## Bypass
 

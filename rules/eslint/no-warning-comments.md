@@ -32,8 +32,12 @@ Name the marker. Finish the work or record it in a tracked issue and reference i
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics with default options at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.296 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+Oxlint 1.97.0 reported 0 diagnostics with default options at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
 ## Exceptions
 
 The native rule matches comment text and does not validate issue references. Use ordinary prose with the relevant issue when deferred work needs an in-code reference.
+
+## Bypass
+
+Track open work in a linked issue with a completion condition. Review comment deletions against the unresolved work they described.

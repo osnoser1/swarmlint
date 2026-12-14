@@ -45,4 +45,6 @@ An intentionally empty block needs a precise explanation. Exercise the error pat
 
 ## Bypass
 
+A Node 26 TypeScript witness passed when a transfer propagated the sender's rejection, and failed when the catch logged and swallowed it even though Oxlint 1.97.0 reported zero `no-empty` findings. The same witness failed when the transfer implementation was deleted. Keep that kind of assertion independent of the catch body and exercise the success path too.
+
 Exercise the original failure path with an executable contract test. Assert the documented error reaches the caller or the documented recovery takes place. An added statement, an altered catch condition, or removed handling can clear the lint diagnostic while changing the contract.

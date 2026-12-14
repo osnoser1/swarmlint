@@ -30,8 +30,12 @@ Locate the broad directive. Fix the underlying findings or name the permitted ru
 
 ## Cost
 
-The engine inventory found 0 existing disable directives at `92b121a`. A direct Oxlint 1.97.0 probe reported one diagnostic for each bare block form, `oxlint-disable` and `eslint-disable`. `--debug timings` recorded 0.005 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+The engine inventory found 0 existing disable directives at `92b121a`. A direct Oxlint 1.97.0 probe reported one diagnostic for each bare block form, `oxlint-disable` and `eslint-disable`.
 
 ## Exceptions
 
 A reviewed exception must name a specific non-policy rule and carry a reason. Oxlint 1.97.0 flagged both bare block spellings in a two-file probe.
+
+## Bypass
+
+Reintroduce a known violation beside the repaired directive and assert the rule still reports. Changing rule severity must fail the probe too.
