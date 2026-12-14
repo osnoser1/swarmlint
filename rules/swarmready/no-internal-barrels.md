@@ -23,7 +23,7 @@ Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/no-internal-barr
 
 The base preset matches index files without inspecting package `exports`, so public package entry points also match. Add a later consumer override that disables this rule for the exact exported entry paths.
 
-Oxlint's native [`oxc/no-barrel-file`](../oxc/no-barrel-file.md) can also catch large import graphs with a configurable threshold, which defaults to 100. Keep the internal-index override when a single feature re-export would create a shared edit point.
+Oxlint's native [`oxc/no-barrel-file`](../oxc/no-barrel-file.md) can also catch large import graphs with a configurable threshold, which defaults to 100. Keep the internal-index override when a single feature re-export would create a shared edit point. Use the [hotspot check](../process/split-hot-edit-points.md) to find frequently edited indexes.
 
 ## Message contract
 

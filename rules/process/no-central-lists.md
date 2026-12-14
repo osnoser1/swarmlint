@@ -12,7 +12,7 @@ Agents add independent rules or exemptions and repeatedly conflict while registe
 
 ## Configuration
 
-Store each independently edited item in its own file beside its owner. Discover by path convention and generate indexes when a consumer needs one.
+Store each independently edited item in its own file beside its owner. Discover by path convention and generate indexes when a consumer needs one. Use the [hotspot check](split-hot-edit-points.md) to find registries that agents edit frequently.
 
 ## Message contract
 

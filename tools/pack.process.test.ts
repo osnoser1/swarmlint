@@ -298,6 +298,10 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
         assert.equal(ids.length, entries.length);
         assert.deepEqual(new Set(ids), new Set(entries.map(({ id }) => id)));
         verifyPackedAgentGuard(cwd);
+        const hotspots = path.join(cwd, "node_modules", ".bin", "swarmready-hotspots");
+        const help = runCommand(hotspots, ["--help"], cwd);
+        assertSuccess(help);
+        assert.match(help.stdout, /^Usage: swarmready-hotspots /u);
         await verifyPresets(cwd, manager);
         await configure(cwd, "base");
         for (const extension of ["vue", "svelte", "astro"]) {
