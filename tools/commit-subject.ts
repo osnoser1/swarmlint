@@ -48,7 +48,7 @@ function rangeProblems(range: string, title: string | undefined, types: Set<stri
       : autosquash.test(subject)
         ? autosquashFix
         : undefined;
-    if (problem !== undefined) problems.push(`${check}: ${commit}: ${problem}`);
+    if (problem !== undefined) problems.push(`swarmready-check(${check}): ${commit}: ${problem}`);
   }
   if (problems.length > 0) return problems;
   return squashSubjectProblems(records, title, types);
@@ -69,8 +69,8 @@ function squashSubjectProblems(
   if (problem === undefined) return [];
   return [
     multiple
-      ? `${check}: ${problem} Edit the pull request title.`
-      : `${check}: ${records[0]}: ${problem} Run git rebase -i <base> and select reword.`,
+      ? `swarmready-check(${check}): ${problem} Edit the pull request title.`
+      : `swarmready-check(${check}): ${records[0]}: ${problem} Run git rebase -i <base> and select reword.`,
   ];
 }
 
