@@ -12,7 +12,7 @@ An agent gets a check failure with no source location or repair path and has to 
 
 ## Configuration
 
-Print one line per custom finding as `file:line: tool(rule): <what fails>. <admissible alternative or exact command>`. Use `oxlint --format=agent` in agent loops. Use a shared tool prefix and end failed runs with a `Next:` line naming the admissible alternative or exact command. Keep successful checks silent, except for a one-line aggregate summary when useful. Cap long lists and provide a full-output option or log path. Offer `--json` for automation. Exit 0 for advisory findings and 1 for blocking findings.
+Print one line per custom finding as `file:line: tool(rule): <what fails>. <admissible alternative or exact command>`. Use `oxlint --format=agent` in agent loops. Use a shared tool prefix and end failed runs with a `Next:` line naming the admissible alternative or exact command. Keep successful checks silent, except for a one-line aggregate summary when useful. Cap long lists and provide a full-output option or log path. Offer `--json` for automation. For native tool consumers, use a documented structured format as in [agent-session output parity](agent-session-output-parity.md). Exit 0 for advisory findings and 1 for blocking findings.
 
 ## Message contract
 
@@ -39,4 +39,8 @@ Both commands exit 0 on success, 1 on blocking findings or failed checks, and 2 
 
 ## Exceptions
 
-Oxlint's agent formatter includes a column and can emit a separate help line. Preserve those native fields when consuming its output.
+Oxlint 1.97.0's diagnostic JSON has a top-level `diagnostics` array. A one-file `debugger;` probe with `-A all -D eslint/no-debugger` and `--format=json` emitted `code`, `filename`, `help`, `labels`, `message`, `severity`, and `url` for the finding. In that probe, agent format emitted 111 bytes, GitHub annotations 220, JSON 503, and SARIF 1,608. These are byte counts. Token cost varies by tokenizer. Use agent output for interactive repair, JSON for a tool consuming diagnostics, GitHub format for workflow annotations, and SARIF for code scanning.
+
+### Bypass
+
+Use a known failing fixture and require an actionable finding with nonzero exit status. Verify a clean fixture separately. A checker that skips the file, discards an unrecognized field, or treats invalid JSON as an empty result must fail its process test.

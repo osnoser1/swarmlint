@@ -32,8 +32,12 @@ A sibling repo protects boundary and file-size rules this way (PR #1115). The en
 
 ## Cost
 
-A scan of the reference engine at `92b121a` found 0 existing disables of protected rules. The sibling audit covered 200 PRs and found 37 cross-package relative imports, 279 re-exports, and 43 oversized tests. Oxlint 1.97 measured 1.350 ms across 46 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.60 s over five runs each.
+A scan of the reference engine at `92b121a` found 0 existing disables of protected rules. Oxlint 1.97 measured 1.350 ms across 46 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.60 s over five runs each.
 
 ## Exceptions
 
 No inline exceptions. Apply an approved path-specific configuration change only when the policy requires a documented exception.
+
+### Bypass
+
+Named and blanket disables of protected rules are rejected, including directives targeting this guard itself. Keep a real-linter probe with a protected violation and a directive. Require review for changes to preset severity, file coverage, or the protected rule list.
