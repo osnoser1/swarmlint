@@ -133,6 +133,21 @@ rule.invalid(
   "const { openSync, statSync } = require('fs'); openSync(path, 'wx'); statSync(path);",
   fix,
 );
+rule.invalid(
+  "resolves a destructured acquisition alias",
+  "const { openSync: acquire, statSync } = require('fs'); acquire(path, 'wx'); statSync(path);",
+  fix,
+);
+rule.invalid(
+  "resolves an escaped acquisition name",
+  "import { op\\u0065nSync as acquire, statSync } from 'fs'; acquire(path, 'wx'); statSync(path);",
+  fix,
+);
+rule.invalid(
+  "preserves a promisified acquisition reference",
+  "import { promisify } from 'node:util'; import { openSync, statSync } from 'node:fs'; promisify(openSync)(path, 'wx'); statSync(path);",
+  fix,
+);
 for (const flag of [
   "'ax'",
   "'wx+'",

@@ -53,16 +53,22 @@ export default defineRule({
     const owner =
       configuredOwner === "" ? "the process-group owner's signaling function" : configuredOwner;
     const { sourceCode } = context;
+    // An escaped identifier or string key can spell kill without its raw name.
+    if (!sourceCode.text.includes("kill") && !/\\(?:[kilux]|\r|\n)/u.test(sourceCode.text))
+      return {};
     return {
       CallExpression(node) {
         const callee = unwrap(node.callee);
         if (callee === undefined) return;
         const viaCall = callee.type === "MemberExpression" && member(callee) === "call";
+        const target = viaCall ? unwrap(callee.object) : callee;
+        if (target?.type === "MemberExpression" && member(target) !== "kill") return;
         const pid = node.arguments[viaCall ? 1 : 0];
         if (
+          target === undefined ||
           pid === undefined ||
           !negatedPid(sourceCode, pid) ||
-          !kill(sourceCode, viaCall ? callee.object : callee)
+          !kill(sourceCode, target)
         )
           return;
         context.report({
