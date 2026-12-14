@@ -33,6 +33,7 @@ interface FlagMeasurement {
   flag: string;
   value: string | number | boolean;
   count: number;
+  delta: number;
 }
 
 interface Measurement {
@@ -42,6 +43,7 @@ interface Measurement {
   versions: { node: string; oxlint: string | null; tsrs: string | null };
   rules: RuleMeasurement[];
   tsconfigFlags: FlagMeasurement[];
+  tsconfigBaseline: number | null;
 }
 
 export function measure(options: Options, run: Runner = runCommand): Measurement {
@@ -101,21 +103,23 @@ function measureCheckout(
       `Cannot record the Node version. ${commandDetails(node)} Check node --version and retry.`,
     );
   }
+  const versions = {
+    node: node.stdout.trim(),
+    oxlint: toolVersion("oxlint", cwd, tool, {
+      needed: inputs.entries.length > 0,
+      noInstall: options.noInstall === true,
+    }),
+    tsrs: toolVersion("tsrs", cwd, tool, {
+      needed: inputs.flags.length > 0,
+      noInstall: options.noInstall === true,
+    }),
+  };
+  const baseline = inputs.flags.length === 0 ? null : compilerCount([], "baseline", cwd, tool);
   return {
     repo: location.source,
     commit: location.commit,
     config: options.config,
-    versions: {
-      node: node.stdout.trim(),
-      oxlint: toolVersion("oxlint", cwd, tool, {
-        needed: inputs.entries.length > 0,
-        noInstall: options.noInstall === true,
-      }),
-      tsrs: toolVersion("tsrs", cwd, tool, {
-        needed: inputs.flags.length > 0,
-        noInstall: options.noInstall === true,
-      }),
-    },
+    versions,
     rules: measureRules(
       inputs.entries,
       {
@@ -126,7 +130,8 @@ function measureCheckout(
       },
       tool,
     ),
-    tsconfigFlags: inputs.flags.map((entry) => measureFlag(entry, cwd, tool)),
+    tsconfigBaseline: baseline,
+    tsconfigFlags: inputs.flags.map((entry) => measureFlag(entry, baseline ?? 0, cwd, tool)),
   };
 }
 
@@ -160,19 +165,34 @@ function toolVersion(
 
 function findConfig(checkout: string, relative: string): string {
   const config = path.resolve(checkout, relative);
-  if (
-    path.isAbsolute(relative) ||
-    !inside(checkout, config) ||
-    !inside(checkout, realpathSync(config))
-  ) {
+  if (path.isAbsolute(relative) || !inside(checkout, config)) {
     throw new Error(
       "The lint config must stay in the detached worktree. Pass a repo-relative --config path.",
+    );
+  }
+  let resolved: string;
+  try {
+    resolved = realpathSync(config);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    throw new Error(
+      `Cannot find config ${relative}. Pass an existing repo-relative --config path.`,
+    );
+  }
+  if (!inside(checkout, resolved)) {
+    throw new Error(
+      "The lint config must stay in the detached worktree. Pass a repo-relative --config path.",
+    );
+  }
+  if (!/\.jsonc?$/iu.test(relative)) {
+    throw new Error(
+      `Unsupported base config ${relative}. Use a JSON or JSONC config with --config.`,
     );
   }
   return config;
 }
 
-function measureFlag(entry: string, cwd: string, run: Runner): FlagMeasurement {
+function measureFlag(entry: string, baseline: number, cwd: string, run: Runner): FlagMeasurement {
   const [flag, raw] = splitEntry(entry);
   const value = raw === undefined ? true : parseJson(raw, entry);
   if (
@@ -186,7 +206,12 @@ function measureFlag(entry: string, cwd: string, run: Runner): FlagMeasurement {
   if (typeof value !== "boolean" && typeof value !== "string" && typeof value !== "number") {
     throw new Error(`Invalid value for ${flag}. Use a JSON string, number, or boolean.`);
   }
-  const result = run("tsrs", [`--${flag}`, String(value), "--noEmit", "--pretty", "false"], cwd);
+  const count = compilerCount([`--${flag}`, String(value)], flag, cwd, run);
+  return { flag, value, count, delta: count - baseline };
+}
+
+function compilerCount(args: string[], label: string, cwd: string, run: Runner): number {
+  const result = run("tsrs", [...args, "--noEmit", "--pretty", "false"], cwd);
   const output = `${result.stdout}\n${result.stderr}`;
   const errors = [...output.matchAll(/^(?<location>.*?)(?:error TS(?<code>\d+):)/gmu)];
   if (
@@ -198,10 +223,10 @@ function measureFlag(entry: string, cwd: string, run: Runner): FlagMeasurement {
     (result.status !== 0 && errors.length === 0)
   ) {
     throw new Error(
-      `tsrs failed for ${flag}. ${commandDetails(result)} Check the option with tsrs --help.`,
+      `tsrs failed for ${label}. ${commandDetails(result)} Check the option with tsrs --help.`,
     );
   }
-  return { flag, value, count: errors.length };
+  return errors.length;
 }
 
 function markdown(result: Measurement): string {
@@ -210,7 +235,13 @@ function markdown(result: Measurement): string {
       ({ id, options, count }) =>
         [`${id}${options === undefined ? "" : ` ${JSON.stringify(options)}`}`, count] as const,
     ),
-    ...result.tsconfigFlags.map(({ flag, value, count }) => [`--${flag} ${value}`, count] as const),
+    ...(result.tsconfigBaseline === null
+      ? []
+      : [["tsconfig baseline", result.tsconfigBaseline] as const]),
+    ...result.tsconfigFlags.map(
+      ({ flag, value, count, delta }) =>
+        [`--${flag} ${value} (delta ${delta >= 0 ? "+" : ""}${delta})`, count] as const,
+    ),
   ];
   return [
     "| Candidate | Diagnostics |",

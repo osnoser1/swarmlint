@@ -12,6 +12,21 @@ import { fixture, repoFixture, write } from "./test-fixture.ts";
 const config = "engine/.oxlintrc.json";
 const plugin = "./plugin.mjs";
 
+void test("explains missing and unsupported script base configs", (context) => {
+  const dir = fixture(context);
+  const target = repoFixture(dir, { "oxlint.config.ts": "export default {};" });
+  const candidates = write(dir, "candidates.txt", "eslint/no-console");
+  const run: Runner = () => ({ status: 0, stdout: "v1", stderr: "" });
+  assert.throws(
+    () => measure({ ...target, config: "missing.json", candidates, noInstall: true }, run),
+    /config.*missing\.json.*--config/iu,
+  );
+  assert.throws(
+    () => measure({ ...target, config: "oxlint.config.ts", candidates, noInstall: true }, run),
+    /config.*JSON.*JSONC/iu,
+  );
+});
+
 void test("measures only the candidate in a detached worktree and preserves existing config paths", (context) => {
   const dir = fixture(context);
   const { repo, commit } = repoFixture(dir, {
@@ -89,7 +104,7 @@ void test("collects metric values and measures one compiler flag per run without
     if (program === "tsrs")
       return {
         status: 2,
-        stdout: "test.ts(1,1): error TS7006: Parameter implicitly has an any type.\n",
+        stdout: `test.ts(1,1): error TS7006: Parameter implicitly has an any type.\n${args.includes("--strict") ? "test.ts(2,1): error TS7006: Another error.\n" : ""}`,
         stderr: "",
       };
     const temporary = path.join(cwd, args[1] ?? "");
@@ -112,13 +127,18 @@ void test("collects metric values and measures one compiler flag per run without
     run,
   );
   assert.deepEqual(result.tsconfigFlags, [
-    { flag: "strict", value: true, count: 1 },
-    { flag: "noUnusedLocals", value: false, count: 1 },
+    { flag: "strict", value: true, count: 2, delta: 1 },
+    { flag: "noUnusedLocals", value: false, count: 1, delta: 0 },
   ]);
-  assert.deepEqual(calls.slice(4), [
-    ["tsrs", "--strict", "true", "--noEmit", "--pretty", "false"],
-    ["tsrs", "--noUnusedLocals", "false", "--noEmit", "--pretty", "false"],
-  ]);
+  assert.equal(result.tsconfigBaseline, 1);
+  assert.deepEqual(
+    calls.filter(([program, first]) => program === "tsrs" && first !== "--version"),
+    [
+      ["tsrs", "--noEmit", "--pretty", "false"],
+      ["tsrs", "--strict", "true", "--noEmit", "--pretty", "false"],
+      ["tsrs", "--noUnusedLocals", "false", "--noEmit", "--pretty", "false"],
+    ],
+  );
   const value = result.rules[0]?.values?.[0];
   assert.deepEqual(value, {
     value: 11,

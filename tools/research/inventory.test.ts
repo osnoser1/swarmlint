@@ -7,6 +7,16 @@ import { git } from "./git.ts";
 import { inventory } from "./inventory.ts";
 import { fixture, repoFixture, write } from "./test-fixture.ts";
 
+void test("excludes fixture configs from enabled rules", (context) => {
+  const dir = fixture(context);
+  const { repo } = repoFixture(dir, {
+    ".oxlintrc.json": '{"rules":{"no-console":"error"}}',
+    "tests/fixtures/sample/.oxlintrc.json": '{"rules":{"no-debugger":"error"}}',
+  });
+  const entry = inventory(write(dir, "repos.txt", repo)).repositories[0];
+  assert.deepEqual(entry?.enabledRules, ["eslint/no-console"]);
+});
+
 void test("inventories the remote default commit while leaving dirty files alone", (context) => {
   const dir = fixture(context);
   const { repo, commit } = repoFixture(dir, {
