@@ -21,6 +21,8 @@ Agents add unrelated feature re-exports through a common index and create merge 
 
 Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/no-internal-barrels": "error"` in an override matching internal indexes, such as `**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`. See [this repository's Oxlint config](../../.oxlintrc.json). The rule checks any file selected by the override and reports re-exports even for a single dependency. It covers star, namespace, named and type-only re-exports, including directly re-exported import bindings. Local implementations and declarations are allowed.
 
+The base preset matches index files without inspecting package `exports`, so public package entry points also match. Add a later consumer override that disables this rule for the exact exported entry paths.
+
 Oxlint's native [`oxc/no-barrel-file`](../oxc/no-barrel-file.md) can also catch large import graphs with a configurable threshold, which defaults to 100. Keep the internal-index override when a single feature re-export would create a shared edit point.
 
 ## Message contract
@@ -29,7 +31,7 @@ Name the index and re-exported module. Replace the internal barrel dependency wi
 
 ## Evidence
 
-[t3code restricts its client runtime root import](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/vite.config.ts) and names explicit subpaths. A sibling repo audited internal barrels in PR #1115. See also the [agent-orchestration tooling guardrails proposal](https://github.com/swarm-ax/agent-orchestration/issues/599).
+[t3code restricts its client runtime root import](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/vite.config.ts) and names explicit subpaths. A sibling repo #1115 inventoried 279 internal re-exported bindings in 92 application indexes and blocked additions. A sibling repo #1119 removed a re-export implicated in a real import cycle. A sibling repo #1714 recorded a real conflict on a registry index. These incidents support the shared-edit-point mechanism, but no post-rollout count of conflicts avoided was measured. See also the [agent-orchestration tooling guardrails proposal](https://github.com/swarm-ax/agent-orchestration/issues/599).
 
 ## Cost
 
