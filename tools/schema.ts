@@ -8,8 +8,46 @@ import { findHeadings, validateSections } from "./schema/sections.ts";
 
 interface RuleResult {
   preset?: { scopes: string[]; fragment: NonNullable<ReturnType<typeof readOxlint>> };
+  index?: CatalogEntry | undefined;
   errors: string[];
   id: string | null | undefined;
+}
+
+export interface CatalogEntry {
+  id: string;
+  pathname: string;
+  kind: string;
+  verdict: string;
+  blocking: string;
+  appliesTo: string;
+  status: string | undefined;
+  summary: string;
+}
+
+function indexEntry(
+  parsed: NonNullable<ReturnType<typeof parseFrontmatter>>,
+  pathname: string,
+): CatalogEntry | undefined {
+  const { fields, body } = parsed;
+  const id = fields.get("id")?.value;
+  if (id === undefined) return undefined;
+  const section = findHeadings(body).find(({ title }) => title === "Agent failure it prevents");
+  const summary =
+    body
+      .slice((section?.index ?? -1) + 1)
+      .join("\n")
+      .trim()
+      .split(/\n\s*\n/u)[0] ?? "";
+  return {
+    id,
+    pathname,
+    kind: fields.get("kind")?.value ?? "",
+    verdict: fields.get("verdict")?.value ?? "",
+    blocking: fields.get("blocking")?.value ?? "",
+    appliesTo: fields.get("applies-to")?.value ?? "",
+    status: fields.get("status")?.value,
+    summary,
+  };
 }
 
 export function validateRule(text: string, pathname: string): RuleResult {
@@ -32,6 +70,7 @@ export function validateRule(text: string, pathname: string): RuleResult {
 
   const { fields, body, bodyLine } = parsed;
   const id = fields.get("id")?.value;
+  const entry = indexEntry(parsed, pathname);
   const expectedId = match === null ? undefined : `${match[1]}/${match[2]}`;
   errors.push(...validateFields(fields, pathname, expectedId));
   errors.push(
@@ -49,10 +88,10 @@ export function validateRule(text: string, pathname: string): RuleResult {
     id === undefined ||
     id !== expectedId
   )
-    return { errors, id };
+    return { errors, id, index: entry };
   const headings = findHeadings(body);
   const config = headings.find(({ title }) => title === "Configuration");
-  if (config === undefined) return { errors, id };
+  if (config === undefined) return { errors, id, index: entry };
   const next = headings.find(({ index }) => index > config.index)?.index;
   const fragment = readOxlint(
     body.slice(config.index + 1, next),
@@ -60,7 +99,9 @@ export function validateRule(text: string, pathname: string): RuleResult {
     id,
     errors,
   );
-  return fragment === undefined ? { errors, id } : { errors, id, preset: { scopes, fragment } };
+  return fragment === undefined
+    ? { errors, id, index: entry }
+    : { errors, id, index: entry, preset: { scopes, fragment } };
 }
 
 async function ruleFiles(rulesRoot: string, dir = rulesRoot): Promise<string[]> {
@@ -90,6 +131,7 @@ async function ruleFiles(rulesRoot: string, dir = rulesRoot): Promise<string[]> 
 
 interface Catalog {
   errors: string[];
+  entries: CatalogEntry[];
   presets: { id: string; preset: NonNullable<RuleResult["preset"]> }[];
 }
 
@@ -97,6 +139,7 @@ export async function readCatalog(root: string): Promise<Catalog> {
   const errors: string[] = [];
   const ids = new Map<string, string>();
   const presets: Catalog["presets"] = [];
+  const entries: CatalogEntry[] = [];
   for (const file of await ruleFiles(path.join(root, "rules"))) {
     const pathname = path.relative(root, file).split(path.sep).join("/");
     const result = validateRule(await readFile(file, "utf8"), pathname);
@@ -114,10 +157,11 @@ export async function readCatalog(root: string): Promise<Catalog> {
       );
     } else {
       ids.set(result.id, pathname);
+      if (result.index !== undefined) entries.push(result.index);
       if (result.preset !== undefined) presets.push({ id: result.id, preset: result.preset });
     }
   }
-  return { errors, presets };
+  return { errors, presets, entries };
 }
 
 export async function checkSchema(root = process.cwd()): Promise<string[]> {

@@ -8,6 +8,10 @@ import { readCatalog } from "./schema.ts";
 type Entries = Awaited<ReturnType<typeof readCatalog>>["presets"];
 type Rules = Record<string, unknown>;
 
+export function presetIncludes(scopes: string[], node: boolean): boolean {
+  return scopes.includes("node") ? node : scopes.includes("typescript") || scopes.includes("any");
+}
+
 const variants = [
   { name: "base", node: false, plugin: "../dist/index.js" },
   { name: "node-cli", node: true, plugin: "../dist/index.js" },
@@ -24,8 +28,7 @@ function render(entries: Entries, { node, plugin }: (typeof variants)[number]): 
     id,
     preset: { scopes, fragment },
   } of entries) {
-    if (scopes.includes("node") ? !node : !scopes.includes("typescript") && !scopes.includes("any"))
-      continue;
+    if (!presetIncludes(scopes, node)) continue;
 
     for (const [key, value] of Object.entries(fragment.options ?? {})) {
       if (Object.hasOwn(options, key) && options[key] !== value) {

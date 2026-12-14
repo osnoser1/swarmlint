@@ -47,6 +47,7 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
   Put tests beside their rules and helpers outside `src/rules/`.
   To protect a rule by default, add its repair text in `src/policy/<plugin>/<rule-name>.txt`.
 - [Adoption guide](docs/adopt.md): install a preset, measure violations, and migrate an existing project.
+- Guardrail catalog: browse all lint, check, template, and CI entries in `node_modules/@swarm-ax/swarmready/catalog.md` after installation, or browse [`rules/`](https://github.com/swarm-ax/swarmready/tree/main/rules) on GitHub.
 - [Research](research/README.md) covers recurring evidence collection, candidate measurement, and catalog gaps.
 
 ## Oxlint presets

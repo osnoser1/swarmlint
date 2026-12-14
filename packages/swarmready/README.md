@@ -17,4 +17,4 @@ Add the preset to `.oxlintrc.json` alongside your project `tsconfig.json`:
 }
 ```
 
-Use `node-cli.json` for Node.js libraries and CLIs. See the [preset options](https://github.com/swarm-ax/swarmready#oxlint-presets) and [guardrail catalog](https://github.com/swarm-ax/swarmready/tree/main/rules) for details.
+Use `node-cli.json` for Node.js libraries and CLIs. See the [preset options](https://github.com/swarm-ax/swarmready#oxlint-presets) and the included `catalog.md` for guardrails of all kinds, or browse [rules](https://github.com/swarm-ax/swarmready/tree/main/rules) on GitHub.

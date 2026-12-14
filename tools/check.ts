@@ -65,7 +65,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const singleError = errors[0] ?? versionErrors[0];
+  const singleError = errors[0] ?? presetErrors[0] ?? versionErrors[0];
   if (count === 1 && singleError !== undefined && values.json !== true) {
     console.error(singleLine(singleError));
     process.exitCode = 1;

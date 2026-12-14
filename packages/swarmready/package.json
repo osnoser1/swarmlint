@@ -23,6 +23,7 @@
   },
   "files": [
     "dist/",
+    "catalog.md",
     "presets/base.json",
     "presets/node-cli.json"
   ],
