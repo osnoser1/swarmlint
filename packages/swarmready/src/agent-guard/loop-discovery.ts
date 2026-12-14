@@ -7,6 +7,7 @@ export function loopDiscovery(
   state: { expanded: boolean; pipeline: boolean; safeChildrenPipeline: boolean },
 ): void {
   if (loop === undefined) return;
+  while (["do", "then", "else", "{"].includes(words[0] ?? "")) words.shift();
   if (["for", "select"].includes(words[0] ?? "") && state.expanded) {
     const safe =
       nested.length === 1 && /^pgrep\s+(?:-P|--parent)\s+\$\$$/u.test(nested[0]?.trim() ?? "");

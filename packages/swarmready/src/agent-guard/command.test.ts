@@ -5,6 +5,10 @@ import { guard } from "./command.ts";
 
 const cases = {
   process: [
+    "if true; then for p in $(pgrep node); do kill $p; done; fi",
+    "{ for p in $(pgrep node); do kill $p; done; }",
+    "for p in $(pgrep -P $$); do for q in $(pgrep node); do kill $q; done; done",
+    "pgrep node | { while read p; do kill $p; done; }",
     "for p in $(pgrep node); do kill $p; done",
     "for pid in $(pidof node); do kill $pid; done",
     "for p in $(ps aux); do kill $p; done",
@@ -49,6 +53,7 @@ const cases = {
     "while true; do export SWARMREADY_GITHUB_POLL=user-requested; gh pr checks; done",
   ],
   allow: [
+    "if true; then for p in $(pgrep -P $$); do kill $p; done; fi",
     "setsid node server.js",
     "stdbuf -oL pnpm test",
     "for p in $(pgrep -P $$); do kill $p; done",
