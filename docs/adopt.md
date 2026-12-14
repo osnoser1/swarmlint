@@ -2,7 +2,7 @@
 
 Use Node.js 22.17 or later and a project `tsconfig.json`. The presets enable type-aware lint, which uses the `tsrs` runner.
 
-TypeScript compiler options are enforced by the checker the project runs, such as `tsc`, `tsrs`, or Oxlint with type checking enabled. Type-aware lint alone does not enable compiler diagnostics. To report them in the lint pass, set `options.typeCheck` in the root Oxlint config; Oxlint does not inherit this option from the preset:
+TypeScript compiler options are enforced by the checker the project runs, such as `tsc`, `tsrs`, or Oxlint with type checking enabled. Type-aware lint alone does not enable compiler diagnostics. To report them in the lint pass, set `options.typeCheck` in the root Oxlint config or a config it extends. Oxlint 1.97 inherits this option through `extends`, but rejects it in nested configs. The shipped presets do not enable it:
 
 ```json
 {
@@ -12,7 +12,7 @@ TypeScript compiler options are enforced by the checker the project runs, such a
 }
 ```
 
-Before replacing a separate compiler check, compare the files and diagnostics in your own project, including ignored files and declarations. The [repository parity experiment](../research/oxlint-typecheck-parity.md) covers only its stated corpus and probes.
+Before replacing a separate compiler check, compare the files and diagnostics in your own project, including declarations. Files excluded from lint by `.gitignore` or `ignorePatterns` will no longer be type-checked by that lint pass even if the separate checker included them. The [repository parity experiment](../research/oxlint-typecheck-parity.md) covers only its stated corpus and probes.
 
 Exempt `@swarm-ax/swarmready` from your package manager's release-age gate. Tag-triggered releases include provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).
 
@@ -66,6 +66,7 @@ const swarmready = {
 
 export default defineConfig({
   extends: [shared, swarmready],
+  options: { typeCheck: true },
   ignorePatterns: ["**/node_modules/**"],
 });
 ```
