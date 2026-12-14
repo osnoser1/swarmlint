@@ -48,6 +48,19 @@ rule.valid("module type marker", 'import legacy from "./src/cjs/legacy.cjs";');
 rule.valid("public package export", 'import "@example/api/fixture";');
 rule.valid("ordinary relative import", 'import "./local/fixture.ts";');
 rule.valid("local glob", 'import.meta.glob("./local/*.ts");');
+rule.invalid(
+  "glob cannot climb above the repository",
+  'import.meta.glob("../../../../../../../../../../**/*.ts");',
+  "Keep the glob",
+);
+ruleHarness("no-relative-package-imports", undefined, false, {
+  files: {
+    "package.json": '{"name":"app"}',
+    "node_modules/dep/package.json": '{"name":"dep"}',
+    "node_modules/dep/index.ts": "export const value = 1;",
+  },
+  path: "src/fixture.ts",
+}).valid("glob ignores dependencies", 'import.meta.glob("../**/*.ts");');
 rule.valid(
   "shadowed lookalikes",
   `

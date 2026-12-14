@@ -7,6 +7,39 @@ import { fileURLToPath } from "node:url";
 
 import { runCommandAsync } from "./git.ts";
 
+void test("a glob climbing outside the repository finishes promptly", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "swarmready-glob-"));
+  try {
+    const plugin = fileURLToPath(new URL("../packages/swarmready/src/index.ts", import.meta.url));
+    const oxlint = fileURLToPath(new URL("../node_modules/oxlint/bin/oxlint", import.meta.url));
+    writeFileSync(join(folder, ".git"), "gitdir: elsewhere");
+    writeFileSync(join(folder, "package.json"), '{"name":"app"}');
+    writeFileSync(
+      join(folder, "fixture.ts"),
+      'import.meta.glob("../../../../../../../../../../**/*.ts");',
+    );
+    writeFileSync(
+      join(folder, ".oxlintrc.json"),
+      JSON.stringify({
+        jsPlugins: [plugin],
+        categories: { correctness: "off" },
+        rules: { "swarmready/no-relative-package-imports": "error" },
+      }),
+    );
+    const result = await runCommandAsync(
+      process.execPath,
+      [oxlint, "--format=json", "--threads=1", "fixture.ts"],
+      folder,
+      5_000,
+    );
+    assert.equal(result.timedOut, false, "Narrow the glob to the repository root");
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /Keep the glob.*inside the repository root/u);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 for (const [name, file, makeEntry, message] of [
   ["FIFO package.json", "packages/member/package.json", fifo],
   ["FIFO pnpm-workspace.yaml", "pnpm-workspace.yaml", fifo],

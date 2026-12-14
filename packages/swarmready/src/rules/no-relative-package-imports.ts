@@ -3,7 +3,7 @@ import {
   constants,
   existsSync,
   fstatSync,
-  globSync,
+  opendirSync,
   openSync,
   readFileSync,
 } from "node:fs";
@@ -93,6 +93,7 @@ export default defineRule({
   create(context) {
     if (!isAbsolute(context.filename)) return {};
     const directory = dirname(context.filename);
+    const root = findRepositoryRoot(directory);
     const owner = packageLookup();
     const { sourceCode } = context;
 
@@ -102,14 +103,17 @@ export default defineRule({
       return from !== undefined && to?.directory !== from.directory ? to : undefined;
     }
 
-    function globTarget(request: string, cwd: string): Package | undefined {
+    function globTarget(request: string, cwd: string): Package | "outside" | undefined {
       const parts = request.split("/");
       const wildcard = parts.findIndex((part) => globMagic.test(part));
-      if (wildcard === -1) return foreignPackage(resolve(cwd, request));
-      const prefix = resolve(cwd, ...parts.slice(0, wildcard));
+      const prefix = resolve(cwd, ...parts.slice(0, wildcard === -1 ? parts.length : wildcard));
+      const fromRoot = relative(root, prefix);
+      if (fromRoot === ".." || fromRoot.startsWith("../") || isAbsolute(fromRoot)) return "outside";
+      if (fromRoot.split("/").includes("node_modules")) return undefined;
       const target = foreignPackage(prefix);
       if (target !== undefined) return target;
-      for (const match of globSync(parts.slice(wildcard).join("/"), { cwd: prefix }).sort()) {
+      if (wildcard === -1) return undefined;
+      for (const match of walk(prefix, parts.slice(wildcard).join("/"))) {
         const found = foreignPackage(resolve(prefix, match));
         if (found !== undefined) return found;
       }
@@ -128,6 +132,13 @@ export default defineRule({
           ? foreignPackage(resolve(directory, request.split(/[?#]/u, 1)[0] ?? request))
           : globTarget(request, globBase);
       if (target === undefined) return;
+      if (target === "outside") {
+        context.report({
+          node,
+          message: `Keep the glob ${JSON.stringify(request)} inside the repository root.`,
+        });
+        return;
+      }
       const entry =
         target.name === undefined
           ? "the target package's public entry point"
@@ -154,6 +165,34 @@ export default defineRule({
     };
   },
 });
+
+function findRepositoryRoot(directory: string): string {
+  let manifestRoot: string | undefined;
+  for (let path = directory; ; path = dirname(path)) {
+    if (existsSync(join(path, ".git"))) return path;
+    if (existsSync(join(path, "package.json"))) manifestRoot = path;
+    if (dirname(path) === path) return manifestRoot ?? directory;
+  }
+}
+
+function* walk(directory: string, pattern: string, prefix = ""): Generator<string> {
+  let entries;
+  try {
+    entries = opendirSync(join(directory, prefix));
+  } catch {
+    return;
+  }
+  try {
+    for (let entry = entries.readSync(); entry !== null; entry = entries.readSync()) {
+      if (entry.name === "node_modules") continue;
+      const path = join(prefix, entry.name);
+      if (matchesGlob(path, pattern)) yield path;
+      if (entry.isDirectory()) yield* walk(directory, pattern, path);
+    }
+  } finally {
+    entries.closeSync();
+  }
+}
 
 function checkImportMeta(
   sourceCode: SourceCode,
