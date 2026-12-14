@@ -1,4 +1,4 @@
-import { readFile, readdir } from "node:fs/promises";
+import { lstat, readFile, readdir, readlink } from "node:fs/promises";
 import path from "node:path";
 
 import { parseOptions, printReport, reportCliError, singleLine } from "./diagnostic.ts";
@@ -44,12 +44,7 @@ async function main(): Promise<void> {
   const presetErrors = errors.length === 0 ? await syncPresets(root, presets, false) : [];
   const { terms, skipped } = await termsFromEnvironment();
   const trackedPaths = gitFiles(root);
-  const files = await Promise.all(
-    trackedPaths.map(async (pathname) => ({
-      pathname,
-      contents: await readFile(path.join(root, pathname)),
-    })),
-  );
+  const files = await Promise.all(trackedPaths.map((pathname) => readTracked(root, pathname)));
   if (body !== undefined) files.push(body);
   if (skipped)
     console.error("swarmready-check(privacy): private-term scan skipped (no terms file found).");
@@ -94,6 +89,14 @@ async function main(): Promise<void> {
     values.json === true,
   );
   process.exitCode = 1;
+}
+
+async function readTracked(root: string, pathname: string) {
+  const file = path.join(root, pathname);
+  const contents = (await lstat(file)).isSymbolicLink()
+    ? Buffer.from(await readlink(file))
+    : await readFile(file);
+  return { pathname, contents };
 }
 
 async function checkDocumentation(root: string, version: string): Promise<string[]> {
