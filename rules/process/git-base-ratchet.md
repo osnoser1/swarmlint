@@ -12,7 +12,20 @@ Agents paying down legacy lint debt edit the same allowance file and create merg
 
 ## Configuration
 
-Copy [the reference check](../../tools/ratchet.ts), its `git.ts` and `diagnostic.ts` helpers, and its `ratchet-suppressions.ts` plugin into `tools/`. Preserve the plugin’s relative imports of `rule-id.ts` and `suppression.ts` and install the pinned Oxlint and `@oxlint/plugins` dependencies. From the repository root, run:
+Copy these files from this repository, preserving their paths:
+
+<!-- ratchet-copy-files -->
+
+```text
+tools/ratchet.ts
+tools/git.ts
+tools/diagnostic.ts
+tools/ratchet-suppressions.ts
+packages/swarmready/src/rule-id.ts
+packages/swarmready/src/suppression.ts
+```
+
+Install the pinned Oxlint and `@oxlint/plugins` dependencies. From the repository root, run:
 
 ```sh
 node tools/ratchet.ts --base origin/main --rule no-debugger
