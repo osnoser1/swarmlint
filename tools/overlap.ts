@@ -14,6 +14,7 @@ query OverlappingPulls($owner: String!, $repo: String!) {
       nodes {
         number
         headRefName
+        baseRefName
         headRefOid
         headRepository { nameWithOwner }
         files(first: 100) {
@@ -33,6 +34,7 @@ interface Page<T> {
 interface Pull {
   number: number;
   headRefName: string;
+  baseRefName: string;
   headRefOid: string;
   headRepository: { nameWithOwner: string } | null;
   files: Page<{ path: string }> | null;
@@ -125,11 +127,32 @@ interface Overlap {
 
 function isOwnPull(pull: Pull | null, local: ReturnType<typeof localChanges>, repository: string) {
   return (
-    pull?.headRefOid === local.head ||
-    (local.branch !== "" &&
-      pull?.headRefName === local.branch &&
-      pull.headRepository?.nameWithOwner === repository)
+    pull?.headRepository?.nameWithOwner === repository &&
+    (pull.headRefOid === local.head || (local.branch !== "" && pull.headRefName === local.branch))
   );
+}
+
+function stackParents(
+  local: ReturnType<typeof localChanges>,
+  remote: Awaited<ReturnType<typeof openPulls>>,
+): Set<number> {
+  const ownPulls = remote.pulls.filter((pull) => isOwnPull(pull, local, remote.repository));
+  const parents = new Set<number>();
+  const visited = new Set<string>();
+  let branch = ownPulls.length === 1 ? ownPulls[0]?.baseRefName : undefined;
+  while (branch !== undefined && branch !== "" && !visited.has(branch)) {
+    visited.add(branch);
+    const matches = remote.pulls.filter(
+      (pull) =>
+        pull?.headRepository?.nameWithOwner === remote.repository && pull.headRefName === branch,
+    );
+    if (matches.length !== 1) break;
+    const parent = matches[0];
+    if (!parent || isOwnPull(parent, local, remote.repository)) break;
+    parents.add(parent.number);
+    branch = parent.baseRefName;
+  }
+  return parents;
 }
 
 function reportOverlaps(
@@ -137,9 +160,11 @@ function reportOverlaps(
   remote: Awaited<ReturnType<typeof openPulls>>,
 ): void {
   const overlaps: Overlap[] = [];
+  const parents = stackParents(local, remote);
   let incomplete = remote.incomplete;
   for (const pull of remote.pulls) {
-    if (isOwnPull(pull, local, remote.repository)) continue;
+    if (isOwnPull(pull, local, remote.repository) || (pull !== null && parents.has(pull.number)))
+      continue;
     const files = pull?.files;
     const nodes = files?.nodes;
     if (
