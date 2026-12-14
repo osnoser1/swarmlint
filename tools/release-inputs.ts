@@ -25,7 +25,6 @@ const toolingScripts = new Set([
   "research:measure",
   "test",
   "test:pack",
-  "typecheck",
 ]);
 
 function mapping(value: unknown): Record<string, unknown> {

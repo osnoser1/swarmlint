@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseOptions, printReport, reportCliError } from "./diagnostic.ts";
 import { killActiveCommandGroups, repositoryRoot, runCommandAsync } from "./git.ts";
 
-const cheapGates = ["format:check", "lint", "typecheck", "check"];
+const cheapGates = ["format:check", "lint", "check"];
 const lineLimit = 40;
 const gateOutputLimit = 4 * 1024 * 1024;
 const logPrefix = "swarmready-gates-";

@@ -12,7 +12,7 @@ An agent adds logic to a switch case that previously shared another case and acc
 
 ## Configuration
 
-Set `"compilerOptions": { "noFallthroughCasesInSwitch": true }` in `tsconfig.json`. Run `pnpm exec tsc --noEmit` or the project's equivalent compiler check in CI.
+Set `"compilerOptions": { "noFallthroughCasesInSwitch": true }` in `tsconfig.json`. Run the project's checker in CI (for example, `tsc --noEmit`, `tsrs --noEmit`, or Oxlint with `options.typeCheck` enabled in the root config).
 
 ## Message contract
 

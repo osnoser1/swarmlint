@@ -2,6 +2,18 @@
 
 Use Node.js 22.17 or later and a project `tsconfig.json`. The presets enable type-aware lint, which uses the `tsrs` runner.
 
+TypeScript compiler options are enforced by the checker the project runs, such as `tsc`, `tsrs`, or Oxlint with type checking enabled. Type-aware lint alone does not enable compiler diagnostics. To report them in the lint pass, set `options.typeCheck` in the root Oxlint config; Oxlint does not inherit this option from the preset:
+
+```json
+{
+  "extends": ["./node_modules/@swarm-ax/swarmready/presets/base.json"],
+  "ignorePatterns": ["**/node_modules/**"],
+  "options": { "typeCheck": true }
+}
+```
+
+Before replacing a separate compiler check, compare the files and diagnostics in your own project, including ignored files and declarations. The [repository parity experiment](../research/oxlint-typecheck-parity.md) covers only its stated corpus and probes.
+
 Exempt `@swarm-ax/swarmready` from your package manager's release-age gate. Tag-triggered releases include provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).
 
 For pnpm, add the package to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. [pnpm settings](https://pnpm.io/settings/dependency-resolution#minimumreleaseageexclude)

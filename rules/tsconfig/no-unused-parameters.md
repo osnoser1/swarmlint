@@ -12,7 +12,7 @@ An agent stops using an argument but leaves callers to keep computing it.
 
 ## Configuration
 
-Set `"compilerOptions": { "noUnusedParameters": true }` in `tsconfig.json`. Run `pnpm exec tsc --noEmit` or the project's equivalent compiler check in CI.
+Set `"compilerOptions": { "noUnusedParameters": true }` in `tsconfig.json`. Run the project's checker in CI (for example, `tsc --noEmit`, `tsrs --noEmit`, or Oxlint with `options.typeCheck` enabled in the root config).
 
 ## Message contract
 
