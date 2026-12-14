@@ -155,12 +155,17 @@ function ownGroup(args: string[], nested: string[]): boolean {
 function scopedSignal(name: string, args: string[], nested: string[], safeInput: boolean): boolean {
   if (name === "pkill") return ownChildren(args);
   if (name !== "kill") return false;
+  const operands = [...args];
+  if (operands[0] === "-s" || operands[0] === "-n") {
+    if (!/^(?:[A-Za-z]+|[0-9]+)$/u.test(operands[1] ?? "")) return false;
+    operands.splice(0, 2);
+  } else if (/^-(?:[A-Za-z]+|[0-9]+)$/u.test(operands[0] ?? "")) operands.shift();
+  if (operands[0] === "--") operands.shift();
   return (
     ownGroup(args, nested) ||
-    (safeInput && args.length === 0) ||
-    (args.length === 2 &&
-      /^-(?:[A-Za-z]+|[0-9]+)$/u.test(args[0] ?? "") &&
-      args[1] === "$()" &&
+    (safeInput && operands.length === 0 && nested.length === 0) ||
+    (operands.length === 1 &&
+      operands[0] === "$()" &&
       nested.length === 1 &&
       /^pgrep\s+(?:-P|--parent)\s+\$\$$/u.test(nested[0]?.trim() ?? ""))
   );
