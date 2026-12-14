@@ -49,7 +49,7 @@ void test("blocks one line per call with a replacement command", () => {
 
 void test("accepts the polling opt-in only from the hook environment", () => {
   assert.equal(run(payload("gh run watch"), "user-requested").status, 0);
-  assert.equal(run(payload("gh run watch; kill 0"), "user-requested").status, 2);
+  assert.equal(run(payload("gh run watch; kill -9 -1"), "user-requested").status, 2);
   assert.equal(run(payload("SWARMREADY_GITHUB_POLL=user-requested gh run watch")).status, 2);
 });
 
@@ -90,4 +90,34 @@ void test("block diagnostics normalize controls and bound the segment", () => {
   assert.ok(result.stderr.includes('…"'), result.stderr);
   assert.ok(!result.stderr.includes("\u001b"));
   assert.ok(result.stderr.length < 250);
+});
+
+void test("allows scoped signals and bounded reads while blocking broad targets and polling", () => {
+  for (const command of [
+    "pkill -P $$",
+    "pgrep -P $$ | xargs kill",
+    "kill -9 $(pgrep --parent $$)",
+    "kill 0",
+    "kill -TERM 0",
+    "kill -- -$$",
+    "trap 'kill 0' EXIT",
+    "kill -s TERM -- -$(ps -o pgid= $PID)",
+    "kill -s TERM -- -$(ps -o pgid= -p $PID)",
+    "while [ $i -lt 3 ]; do gh pr view 1; i=$((i+1)); done",
+  ])
+    assert.equal(run(payload(command)).status, 0, command);
+  for (const command of [
+    "pkill -P 1",
+    "pkill node",
+    "killall node",
+    "kill -9 -1",
+    "kill -9 $(pgrep -P 1)",
+    "ps aux | xargs kill",
+    "pgrep -P 1 | xargs kill",
+    "kill -s TERM -- -$(ps aux | grep node)",
+    "while true; do gh pr view 1; done",
+    "while [ $i -lt 3 ]; do gh pr view 1; sleep 5; i=$((i+1)); done",
+    "while [ $i -lt 3 ]; do gh pr view 1; done",
+  ])
+    assert.equal(run(payload(command)).status, 2, command);
 });

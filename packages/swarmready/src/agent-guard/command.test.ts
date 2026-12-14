@@ -12,7 +12,6 @@ const cases = {
     "skill node",
     "fuser -k 3000/tcp",
     "kill -1",
-    "kill 0",
     "kill -TERM -- -1",
     "kill $(pgrep node)",
     'pid=$(pidof node); kill "$pid"',

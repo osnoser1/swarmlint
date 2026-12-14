@@ -80,16 +80,24 @@ it. Signal 0 only checks for matching processes.
 
 ## Coverage
 
-- Process signals: `pkill`, `killall`, `killall5`, `skill`, `fuser -k`, `kill 0`,
+- Process signals: `pkill`, `killall`, `killall5`, `skill`, `fuser -k`,
   `kill -1`, and `kill` consuming PIDs from process discovery such as
   `kill "$(pgrep sleep)"`. Stop a PID you started and recorded or a process
   group you created. Literal PIDs, recorded pidfiles, and signal-0 `kill`
-  probes are supported.
+  probes are supported. Child selection scoped to the current shell is allowed:
+  `pkill -P $$`, `pgrep -P $$ | xargs kill`, and `kill -9 $(pgrep --parent $$)`.
+  The current process group may be signalled with `kill 0`, `kill -TERM 0`,
+  `kill -- -$$`, or `trap 'kill 0' EXIT`. A recorded PID's group can be
+  targeted with `kill -s TERM -- -$(ps -o pgid= -p $PID)`.
+  Other parent IDs and broad discovery remain blocked.
 - GitHub quota: unbounded `gh run watch` and `gh pr checks --watch`, reads
   under `watch` or `while`/`until`, and `for`/`select` reads with a literal sleep
   of at least five seconds. One-shot reads, writes, `gh api rate_limit`,
   input-driven `while read` batches, and direct watches wrapped in a positive
-  literal `timeout` are supported. Prefer harness notifications or run
+  literal `timeout` are supported. A bounded read in the form
+  `while [ $i -lt 3 ]; do gh pr view 1; i=$((i+1)); done` is also supported;
+  initialize the counter before invoking the hook. Other `while` reads and
+  sleeping polling loops remain blocked. Prefer harness notifications or run
   `gh pr checks <pr>` once, or run
   `timeout <seconds> gh run watch <id> --exit-status` with a positive literal
   number of seconds.
