@@ -11,6 +11,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
+  actions: read
   contents: read
   issues: read
 
@@ -81,7 +82,22 @@ jobs:
       - run: pnpm lint
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - name: Find validation for the merged commit
+        id: prior-validation
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if run_id=$(timeout 8s gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/validate.yml/runs" \
+            -f event=merge_group -f status=success -f head_sha="$GITHUB_SHA" -f per_page=10 \
+            --jq "[.workflow_runs[] | select(.event == \"merge_group\" and .status == \"completed\" and .conclusion == \"success\" and .head_sha == \"$GITHUB_SHA\")] | .[0].id // empty") && [[ "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "Reusing successful merge queue validation from run $run_id."
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          fi
       - run: pnpm test
+        if: steps.prior-validation.outputs.verified != 'true'
         env:
           SWARMREADY_ACTIONLINT_IT: "1"
       - run: pnpm test:pack
+        if: steps.prior-validation.outputs.verified != 'true'
