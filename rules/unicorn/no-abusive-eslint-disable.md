@@ -26,7 +26,7 @@ Locate the broad directive. Fix the underlying findings or name the permitted ru
 
 ## Evidence
 
-[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/unicorn/no-abusive-eslint-disable). [Oxlint inline disable comments](https://oxc.rs/docs/guide/usage/linter/ignore-comments.html). [t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) illustrates the cost of accumulated suppressions. [Agent-orchestration #740](https://github.com/swarm-ax/agent-orchestration/pull/740) verified that the native rule catches bare Oxlint blocks. [Swarmready #25](https://github.com/swarm-ax/swarmready/issues/25) documents a crash of `no-policy-suppression` in version 0.1.0 on a consumer’s bare ESLint block during adoption evaluation.
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/unicorn/no-abusive-eslint-disable). [Oxlint inline disable comments](https://oxc.rs/docs/guide/usage/linter/ignore-comments.html). [t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) illustrates the cost of accumulated suppressions. [Agent-orchestration #740](https://github.com/swarm-ax/agent-orchestration/pull/740) verified that the native rule catches bare Oxlint blocks. [Swarmready #25](https://github.com/swarm-ax/swarmready/issues/25) documents a crash of `no-policy-suppression` in version 0.1.0 on a consumer’s bare ESLint block during adoption evaluation; the crash is fixed and the issue is closed.
 
 ## Cost
 

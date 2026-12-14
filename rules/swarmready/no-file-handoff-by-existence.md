@@ -27,7 +27,7 @@ Name the existence poll. Await a readiness message from the writer on IPC or pub
 
 ## Evidence
 
-[Engine scope and false-positive inventory](https://github.com/swarm-ax/agent-orchestration/issues/716). A sibling repo ported a matching test rule in PR #815. Its #824 reproduced 5,957 torn reads out of 478,423 reads during in-place rewrites, and zero out of 480,686 reads with atomic publication. Its #832 found 33 consumers that read after existence-only waits.
+[Engine scope and false-positive inventory](https://github.com/swarm-ax/agent-orchestration/issues/716). A sibling repo ported a matching test rule in PR #815. In a stress reproduction for its #824, 5,957 of 478,423 reads during in-place rewrites were torn, and zero of 480,686 reads with atomic publication. Its #832 found 33 read sites that read after existence-only waits.
 
 ## Cost
 

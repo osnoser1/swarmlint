@@ -24,7 +24,7 @@ Name the unused file, export or dependency. Remove the unused item, connect it t
 
 ## Cost
 
-Knip 6.53.0 flagged 6 candidate files in a production-only probe of agent-orchestration `92b121a`, using `src/cli.ts` as the sole production entrypoint. That scope tests the CLI and can omit other real consumers. Probe wall time: 4.51 s (one cold run). In [t3code #49847](https://github.com/pingdotgg/t3code/pull/49847), an unconditional general pre-commit Knip pass cost about 10 s per commit and found two findings across 703 commits with a Knip pass in the preceding 15 minutes. This measurement is for that general pass, not production-only Knip.
+Knip 6.53.0 flagged 6 candidate files in a production-only probe of agent-orchestration `92b121a`, using `src/cli.ts` as the sole production entrypoint. That scope tests the CLI and can omit other real consumers. Probe wall time: 4.51 s (one cold run). In [t3code #49847](https://github.com/pingdotgg/t3code/pull/49847), a general pre-commit Knip pass cost about 10 s per commit and found two findings across 703 commits with a Knip pass in the preceding 15 minutes. This measurement is for that general pass, not production-only Knip.
 
 ## Exceptions
 

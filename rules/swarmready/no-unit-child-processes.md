@@ -32,7 +32,7 @@ Name the process call. Inject a process adapter and assert against a fake, or mo
 
 ## Evidence
 
-[Engine test-timing plugin](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs) includes this check. [t3code's integration test guidance](https://github.com/pingdotgg/t3code/pull/53201) shows how to cover real process behavior in a dedicated harness. A sibling repo’s #502 reported contention across 13 jobs and moved 9 files that spawned processes to the process lane.
+[Engine test-timing plugin](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs) includes this check. [t3code's integration test guidance](https://github.com/pingdotgg/t3code/pull/53201) shows how to cover real process behavior in a dedicated harness. A sibling repo’s #502 traced most failures in 13 failed CI jobs to CPU contention timeouts and moved nine Node test files that launch browsers, Vitest or Playwright children, or long-lived adapters to the serial process lane.
 
 ## Cost
 
