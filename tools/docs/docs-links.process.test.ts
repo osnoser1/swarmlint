@@ -33,6 +33,6 @@ void test("scans a Git checkout for incoming links after a heading edit or renam
   write("package.json", "{}");
   assert.deepEqual(checkDocs(root), [
     'README.md:1: swarmready-lint(docs-links): "guide.md#original". Update the link to an existing repository path.',
-    'README.md:3: swarmready-lint(docs-links): "pnpm check". Define the script in package.json.',
+    'README.md:3: swarmready-lint(docs-links): "pnpm check". Define the script in package.json or use pnpm exec <bin>.',
   ]);
 });

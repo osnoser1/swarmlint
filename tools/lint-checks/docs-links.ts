@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+import { parse } from "yaml";
+
 import { type Reference, readMarkdown } from "../docs/markdown.ts";
 import { gitFiles, repositoryRoot } from "../git.ts";
 
@@ -28,7 +30,10 @@ export function linkFix(
   file: string,
   value: string,
   files: Set<string>,
-  anchors: (file: string) => Set<string> | undefined,
+  {
+    anchors,
+    lines,
+  }: { anchors: (file: string) => Set<string> | undefined; lines?: (file: string) => number },
 ): string | undefined {
   if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(value)) return;
   if (value.startsWith("["))
@@ -47,6 +52,12 @@ export function linkFix(
           .replace(/\/$/u, "");
   if (!files.has(target)) return "Update the link to an existing repository path.";
   if (fragment === undefined || fragment === "" || !markdown.test(target)) return;
+  const lineAnchor = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u.exec(decode(fragment));
+  if (lineAnchor !== null && lines !== undefined) {
+    const start = Number(lineAnchor[1]);
+    const end = Number(lineAnchor[2] ?? lineAnchor[1]);
+    return start <= end && end <= lines(target) ? undefined : `Use a line range within ${target}.`;
+  }
   const available = anchors(target);
   if (available === undefined) return;
   const fragmentKey = decode(fragment).toLowerCase();
@@ -75,34 +86,85 @@ export function scriptFix(
   command: string,
   manifests: Map<string, Manifest>,
   files: Set<string>,
-  document = "README.md",
+  {
+    document = "README.md",
+    workspacePatterns = ["packages/*"],
+    root,
+  }: { document?: string; workspacePatterns?: string[]; root?: string } = {},
 ): string | undefined {
   const tool = /^(?:\$\s+)?node\s+(?:\.\/)?(tools\/[\w./-]+\.ts)(?=\s|$)/u.exec(command)?.[1];
   if (tool !== undefined && !files.has(tool))
     return "Use an existing tool path relative to the repository root.";
+  const parsed = parseScript(command);
+  if (parsed === undefined) return;
+  const { filter, explicit, script } = parsed;
+  const matches =
+    filter === undefined
+      ? [nearestManifest(document, manifests)]
+      : findManifests(filter, manifests, workspacePatterns);
+  if (matches.length > 1) return;
+  const entry = matches[0];
+  if (entry === undefined) return "Use a workspace package name or a literal ./workspace path.";
+  const [file, info] = entry;
+  const scripts = Object.keys(info?.scripts ?? {}).sort();
+  if (explicit === undefined && hasBinary(file, script, files, root)) return;
+  if (!scripts.includes(script)) {
+    return scripts.length === 0
+      ? `Define the script in ${file} or use pnpm exec <bin>.`
+      : `Define it in ${file}, use one of: ${scripts.join(", ")}, or use pnpm exec <bin>.`;
+  }
+  return undefined;
+}
+
+function parseScript(command: string) {
   const [, selector, explicit, script] = scriptCommand.exec(command) ?? [];
   if (script === undefined || (explicit === undefined && builtins.has(script))) return;
+  if (/^[A-Z][A-Z0-9_]*$/u.test(script)) return;
   const filter = selector?.replace(/^(["'])(.*)\1$/u, "$2");
+  if (filter === "." || filter === "..") return;
   if (
     filter !== undefined &&
     (!/^(?:\.\/[\w./-]+|(?:@[\w.-]+\/)?[\w.-]+)$/u.test(filter) || filter.includes("..."))
   )
     return;
-  const entry =
-    filter === undefined
-      ? nearestManifest(document, manifests)
-      : [...manifests].find(
-          ([file, info]) => info.name === filter || `./${path.posix.dirname(file)}` === filter,
-        );
-  if (entry === undefined) return "Use a workspace package name or a literal ./workspace path.";
-  const [file, info] = entry;
-  const scripts = Object.keys(info?.scripts ?? {}).sort();
-  if (!scripts.includes(script)) {
-    return scripts.length === 0
-      ? `Define the script in ${file}.`
-      : `Define it in ${file} or use one of: ${scripts.join(", ")}.`;
+  return { filter, explicit, script };
+}
+
+function findManifests(
+  filter: string,
+  manifests: Map<string, Manifest>,
+  workspacePatterns: string[],
+) {
+  return [...manifests]
+    .filter(([file, info]) => {
+      const directory = path.posix.dirname(file);
+      return (
+        info.name === filter ||
+        info.name?.split("/").at(-1) === filter ||
+        `./${directory}` === filter.replace(/\/$/u, "")
+      );
+    })
+    .filter(([file]) => {
+      const directory = path.posix.dirname(file);
+      if (directory === ".") return true;
+      return (
+        workspacePatterns.some(
+          (pattern) => !pattern.startsWith("!") && path.matchesGlob(directory, pattern),
+        ) &&
+        !workspacePatterns.some(
+          (pattern) => pattern.startsWith("!") && path.matchesGlob(directory, pattern.slice(1)),
+        )
+      );
+    });
+}
+
+function hasBinary(file: string, script: string, files: Set<string>, root?: string): boolean {
+  for (let dir = path.posix.dirname(file); ; dir = path.posix.dirname(dir)) {
+    const binary = path.posix.join(dir, "node_modules/.bin", script);
+    if (files.has(binary) || (root !== undefined && existsSync(path.join(root, binary))))
+      return true;
+    if (dir === ".") return false;
   }
-  return undefined;
 }
 
 function nearestManifest(document: string, manifests: Map<string, Manifest>) {
@@ -138,6 +200,10 @@ export function checkDocs(root: string): string[] {
   const files = fileIndex(root, paths);
   const manifests = new Map<string, Manifest>();
   const documents = new Map<string, ReturnType<typeof readMarkdown>>();
+  const workspaceFile = path.join(root, "pnpm-workspace.yaml");
+  const workspace = existsSync(workspaceFile)
+    ? (parse(readFileSync(workspaceFile, "utf8")) as { packages?: string[] })
+    : {};
   const document = (pathname: string): ReturnType<typeof readMarkdown> => {
     const parsed =
       documents.get(pathname) ?? readMarkdown(readFileSync(path.join(root, pathname), "utf8"));
@@ -156,13 +222,29 @@ export function checkDocs(root: string): string[] {
       report(
         file,
         link,
-        linkFix(file, link.value, files, (target) => {
-          const { anchors, uncertainAnchors } = document(target);
-          return uncertainAnchors ? undefined : anchors;
+        linkFix(file, link.value, files, {
+          anchors: (target) => {
+            const { anchors, uncertainAnchors } = document(target);
+            return uncertainAnchors ? undefined : anchors;
+          },
+          lines: (target) => {
+            const source = readFileSync(path.join(root, target), "utf8");
+            return source === ""
+              ? 0
+              : source.split(/\r?\n/u).length - Number(source.endsWith("\n"));
+          },
         }),
       );
     for (const command of commands)
-      report(file, command, scriptFix(command.value.trim(), manifests, files, file));
+      report(
+        file,
+        command,
+        scriptFix(command.value.trim(), manifests, files, {
+          document: file,
+          workspacePatterns: workspace.packages ?? [],
+          root,
+        }),
+      );
   }
   return diagnostics;
 }
