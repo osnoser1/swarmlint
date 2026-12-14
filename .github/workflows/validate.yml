@@ -33,17 +33,6 @@ jobs:
         if: github.event_name == 'pull_request'
         run: node tools/release-fragments.ts --base HEAD^1
       - run: pnpm format:check
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/swarmready-actionlint/*.tar.gz
-          key: actionlint-${{ hashFiles('tools/lint-checks/actionlint.ts') }}-${{ runner.os }}-${{ runner.arch }}
-      - run: pnpm lint
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-      - run: pnpm test
-        env:
-          SWARMREADY_ACTIONLINT_IT: "1"
-      - run: pnpm test:pack
       - name: Prepare private terms
         env:
           SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
@@ -85,3 +74,14 @@ jobs:
           if [ -n "${SWARMREADY_PRIVATE_TERMS_FILE:-}" ]; then
             rm -f "$SWARMREADY_PRIVATE_TERMS_FILE"
           fi
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/swarmready-actionlint/*.tar.gz
+          key: actionlint-${{ hashFiles('tools/lint-checks/actionlint.ts') }}-${{ runner.os }}-${{ runner.arch }}
+      - run: pnpm lint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: pnpm test
+        env:
+          SWARMREADY_ACTIONLINT_IT: "1"
+      - run: pnpm test:pack
