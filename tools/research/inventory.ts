@@ -17,6 +17,7 @@ import {
   required,
   runCli,
 } from "./io.ts";
+import { sourceComments } from "./script-source.ts";
 
 interface Tsconfig {
   path: string;
@@ -36,6 +37,7 @@ interface RepositoryInventory {
   commit: string;
   lintConfigs: LintConfig[];
   enabledRules: string[];
+  excludedFixtureConfigs: string[];
   suppressions: Suppression[];
   tsconfigs: Tsconfig[];
 }
@@ -130,11 +132,16 @@ function scanRepo(repo: string): RepositoryInventory {
     }
   }
   for (const file of suppressionFiles(repo, commit))
-    countSuppressions(readBlob(snapshot, file), totals);
+    countSuppressions(sourceComments(file, readBlob(snapshot, file)), totals);
+  const excluded = new Set(
+    lintConfigs
+      .map((config) => config.path)
+      .filter((file) => /(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/iu.test(file)),
+  );
   const enabledRules = [
     ...new Set(
       lintConfigs
-        .filter((config) => !/(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/iu.test(config.path))
+        .filter((config) => !excluded.has(config.path))
         .flatMap((config) =>
           config.rules.filter((rule) => enabled(rule.setting)).map((rule) => rule.id),
         ),
@@ -146,6 +153,7 @@ function scanRepo(repo: string): RepositoryInventory {
     commit,
     lintConfigs,
     enabledRules,
+    excludedFixtureConfigs: [...excluded],
     suppressions: [...totals.values()],
     tsconfigs,
   };
@@ -160,11 +168,8 @@ function trackedFiles(repo: string, commit: string): Set<string> {
   return new Set(files);
 }
 
-function countSuppressions(text: string, totals: Map<string, Suppression>): void {
-  const tokens = text.matchAll(
-    /"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'|`(?:[^`\\]|\\[^])*`|\/\/[^\r\n]*|\/\*[^]*?\*\//gu,
-  );
-  for (const [token] of tokens) {
+function countSuppressions(comments: string[], totals: Map<string, Suppression>): void {
+  for (const token of comments) {
     const directive =
       /^\/[/*]\s*\*?\s*(?<name>(?:eslint|oxlint)-(?:disable(?:-next-line|-line)?|enable)|@ts-(?:ignore|expect-error|nocheck)|biome-ignore(?:-all|-start|-end)?)(?=$|[\s:*])(?<tail>[^]*)$/u.exec(
         token,
@@ -199,8 +204,13 @@ function markdown(result: ReturnType<typeof inventory>): string {
     "| --- | --- | ---: | ---: | ---: | ---: |",
     ...rows,
     "",
+    ...result.repositories.flatMap(({ repo, excludedFixtureConfigs }) =>
+      excludedFixtureConfigs.map(
+        (file) => `- Excluded fixture config in ${cell(repo)}: ${cell(file)}`,
+      ),
+    ),
     ...result.errors.map(({ repo, message }) => `Error in ${repo}: ${message}`),
-    ...(result.errors.length > 0 ? [""] : []),
+    "",
   ].join("\n");
 }
 

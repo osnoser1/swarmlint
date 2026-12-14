@@ -3,6 +3,7 @@ import path from "node:path";
 import { normalizeRuleId } from "../../packages/swarmready/src/rule-id.ts";
 import { git } from "./git.ts";
 import { array, object, parseJsonc } from "./io.ts";
+import { scriptConfig } from "./script-source.ts";
 
 export interface RuleSetting {
   id: string;
@@ -42,16 +43,20 @@ export function lintConfig(snapshot: Snapshot, file: string, text: string): Lint
     /\.jsonc?$/u.test(basename) ||
     (/^\.(?:es|ox)lintrc$/u.test(basename) && text.trimStart().startsWith("{"));
   const script = /\.[cm]?[jt]s$/u.test(basename);
-  const data = json ? object(parseJsonc(text, file)) : {};
+  const parsed = json ? parseJsonc(text, file) : script ? scriptConfig(file, text) : undefined;
+  const data = object(parsed);
   if (basename === "package.json" && !Object.hasOwn(data, "eslintConfig")) return undefined;
   const config = basename === "package.json" ? object(data.eslintConfig) : data;
   const oxlint = basename.includes("oxlint");
-  const overrides = array(config.overrides).map(object);
+  const sections = Array.isArray(parsed) ? parsed.map(object) : [config];
+  const overrides = sections
+    .flatMap((entry) => array(entry.overrides).map(object))
+    .filter((entry) => !script || strings(entry.files).length > 0);
   const declarations = [
-    ...rules(config, [], oxlint),
+    ...sections.flatMap((section) => rules(section, strings(section.files), oxlint)),
     ...overrides.flatMap((entry) => rules(entry, strings(entry.files), oxlint)),
   ];
-  const jsPlugins = [config, ...overrides].flatMap((section) =>
+  const jsPlugins = [...sections, ...overrides].flatMap((section) =>
     array(section.jsPlugins).map((entry) => ({
       ...plugin(snapshot, file, entry),
       scope: strings(section.files),
@@ -59,15 +64,13 @@ export function lintConfig(snapshot: Snapshot, file: string, text: string): Lint
   );
   const result: LintConfig = {
     path: file,
-    rules: script ? literalConfigs(file, text, oxlint) : declarations,
-    jsPlugins: script ? literalPlugins(snapshot, file, text) : jsPlugins,
+    rules: declarations,
+    jsPlugins,
     extends: typeof config.extends === "string" ? [config.extends] : array(config.extends),
     categories: object(config.categories),
   };
   if (oxlint) {
-    const options = script
-      ? object(staticValue(propertyBlocks(text, "options", "{")[0] ?? [], file))
-      : object(config.options);
+    const options = object(config.options);
     const setting = options.reportUnusedDisableDirectives;
     if (setting !== undefined) {
       result.rules.push({ id: "oxlint/report-unused-disable-directives", setting, scope: [] });
@@ -101,11 +104,9 @@ function strings(value: unknown): string[] {
 }
 
 function rules(config: Record<string, unknown>, scope: string[], oxlint: boolean): RuleSetting[] {
-  return Object.entries(object(config.rules)).map(([key, setting]) => ({
-    id: normalizeRule(key, oxlint),
-    setting,
-    scope,
-  }));
+  return Object.entries(object(config.rules)).flatMap(([key, setting]) =>
+    setting === undefined ? [] : [{ id: normalizeRule(key, oxlint), setting, scope }],
+  );
 }
 
 function normalizeRule(id: string, oxlint: boolean): string {
@@ -129,7 +130,9 @@ function plugin(snapshot: Snapshot, file: string, entry: unknown): Plugin {
       snapshot.files.has(candidate),
     );
     if (source !== undefined) {
-      const names = literalRules(readBlob(snapshot, source));
+      const names = Object.keys(
+        object(object(scriptConfig(source, readBlob(snapshot, source))).rules),
+      );
       if (names.length > 0) return { entry, source, rules: names };
       return {
         entry,
@@ -145,105 +148,4 @@ function plugin(snapshot: Snapshot, file: string, entry: unknown): Plugin {
     rules: [],
     action: `Inspect ${alias ?? "the plugin"} at the pinned version to record its exported rule names.`,
   };
-}
-
-function scriptTokens(text: string): string[] {
-  return [
-    ...text.matchAll(
-      /\/\/[^\r\n]*|\/\*[^]*?\*\/|"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|`(?:[^`\\]|\\[^])*`|[\w$-]+|[^\s]/gu,
-    ),
-  ]
-    .map(([token]) => token)
-    .filter((token) => !token.startsWith("//") && !token.startsWith("/*"));
-}
-
-interface LiteralProperty {
-  name: string;
-  value: string[];
-}
-
-function literalRules(text: string): string[] {
-  return propertyBlocks(text, "rules", "{").flatMap((tokens) =>
-    properties(tokens).map(({ name }) => name),
-  );
-}
-
-function literalConfigs(file: string, text: string, oxlint: boolean): RuleSetting[] {
-  return propertyBlocks(text, "rules", "{").flatMap((tokens) =>
-    properties(tokens).flatMap(({ name, value }) => {
-      const setting = staticValue(value, file);
-      return setting === undefined ? [] : [{ id: normalizeRule(name, oxlint), setting, scope: [] }];
-    }),
-  );
-}
-
-function literalPlugins(snapshot: Snapshot, file: string, text: string): Plugin[] {
-  return propertyBlocks(text, "jsPlugins", "[").flatMap((tokens) =>
-    array(staticValue(tokens, file)).map((entry) => plugin(snapshot, file, entry)),
-  );
-}
-
-function propertyBlocks(text: string, property: string, opener: string): string[][] {
-  const tokens = scriptTokens(text);
-  return tokens.flatMap((token, index) =>
-    unquote(token) === property && tokens[index + 1] === ":" && tokens[index + 2] === opener
-      ? [expression(tokens, index + 2, true)]
-      : [],
-  );
-}
-
-function expression(tokens: string[], start: number, singleBlock = false): string[] {
-  let nesting = 0;
-  let end = start;
-  for (const token of tokens.slice(start)) {
-    if (nesting === 0 && [",", "}"].includes(token)) break;
-    if (["{", "[", "("].includes(token)) nesting += 1;
-    if (["}", "]", ")"].includes(token)) nesting -= 1;
-    end += 1;
-    if (singleBlock && nesting === 0) break;
-  }
-  return tokens.slice(start, end);
-}
-
-function properties(tokens: string[]): LiteralProperty[] {
-  const result = [];
-  let index = 1;
-  while (index < tokens.length) {
-    const key = tokens[index];
-    if (key === "}") break;
-    const hasValue = tokens[index + 1] === ":";
-    if (key !== undefined && hasValue && /^(?:[\w$-]+|".*"|'.*')$/u.test(key)) {
-      const value = expression(tokens, index + 2);
-      result.push({ name: unquote(key), value });
-      index += value.length + 3;
-    } else {
-      const remaining = expression(tokens, index);
-      if (key !== undefined && remaining.length === 1 && /^[\w$]+$/u.test(key)) {
-        result.push({ name: key, value: [] });
-      }
-      index += remaining.length + 1;
-    }
-  }
-  return result;
-}
-
-function staticValue(tokens: string[], file: string): unknown {
-  if (tokens.length === 0) return undefined;
-  const json = tokens
-    .map((token, index) => {
-      if (token.startsWith("'")) return JSON.stringify(unquote(token).replaceAll("\\'", "'"));
-      if (tokens[index + 1] === ":" && /^[\w$-]+$/u.test(token)) return JSON.stringify(token);
-      return token;
-    })
-    .join("");
-  try {
-    return parseJsonc(json, file);
-  } catch {
-    // Computed expressions require manual inspection of the pinned config.
-    return undefined;
-  }
-}
-
-function unquote(token: string): string {
-  return token.replace(/^(["'])(.*)\1$/u, "$2");
 }
