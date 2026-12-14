@@ -130,6 +130,31 @@ await test("rename pairing skips special files and falls back when hashing times
   assert.match(fallback.stderr, /^moved.*file\.ts: .*20\/10 lines/mu);
 });
 
+await test("hashes only regular source rename destinations", async (t) => {
+  if (process.platform === "win32") return;
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-rename-fifo-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  execFileSync("mkfifo", ["target.fifo"], { cwd });
+  writeFileSync(path.join(cwd, "old.ts"), "// exact rename\n".repeat(10));
+  symlinkSync("target.fifo", path.join(cwd, "old.txt"));
+  git("init", "-q");
+  git("add", "old.ts", "old.txt");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  git("mv", "old.ts", "new.ts");
+  git("mv", "old.txt", "new.txt");
+
+  const result = await runCommandAsync(
+    process.execPath,
+    [script, "--base", "HEAD", "--max", "10"],
+    cwd,
+    4_000,
+  );
+  assert.equal(result.timedOut, false, "line-headroom exceeded the process deadline");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "", "an exact 10-line rename should remain silent");
+});
+
 await test("keeps advising when one changed source is unreadable or untracked output is large", async (t) => {
   if (process.platform === "win32" || process.getuid?.() === 0) return;
   const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-io-"));

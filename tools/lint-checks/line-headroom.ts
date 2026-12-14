@@ -149,15 +149,26 @@ async function untrackedAdditions(
 
 // Git pairs renames after clean filters; skip a rename only if the raw bytes still match.
 async function verifyRenames(root: string, changes: Change[]): Promise<Change[]> {
-  const renamed = changes.filter((change) => change.from !== undefined);
+  const renamed = changes.filter((change) => change.from !== undefined && isSource(change.file));
   if (renamed.length === 0) return changes;
+  const regular = await Promise.all(
+    renamed.map(async (change) => {
+      try {
+        return (await lstat(path.join(root, change.file))).isFile();
+      } catch {
+        return false;
+      }
+    }),
+  );
+  const candidates = renamed.filter((_, index) => regular[index] === true);
+  if (candidates.length === 0) return changes;
   const hashes = await hashFiles(
     root,
-    renamed.map(({ file }) => file),
+    candidates.map(({ file }) => file),
     ["--no-filters"],
   );
   const exact = new Set(
-    renamed.filter((change, index) => hashes?.[index] === change.blob).map(({ file }) => file),
+    candidates.filter((change, index) => hashes?.[index] === change.blob).map(({ file }) => file),
   );
   return changes.map((change) =>
     change.from === undefined || exact.has(change.file) ? change : { file: change.file },
