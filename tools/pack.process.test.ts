@@ -5,6 +5,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { repositoryRoot, runCommand, type CommandResult } from "./git.ts";
+import { reusePack } from "./pack-cache.ts";
 import { readCatalog } from "./schema.ts";
 
 const packageName = "@swarm-ax/swarmready";
@@ -22,12 +23,13 @@ async function pack(cwd: string): Promise<string> {
     await copyFile(packedTarball, path.join(cwd, archive));
     return archive;
   }
+  const root = repositoryRoot();
+  return reusePack(root, cwd, () => buildPack(root, cwd));
+}
+
+async function buildPack(root: string, cwd: string): Promise<string> {
   assertSuccess(
-    runCommand(
-      "pnpm",
-      ["--filter", packageName, "pack", "--pack-destination", cwd],
-      repositoryRoot(),
-    ),
+    runCommand("pnpm", ["--filter", packageName, "pack", "--pack-destination", cwd], root),
   );
   const archives = (await readdir(cwd)).filter((file) => file.endsWith(".tgz"));
   assert.equal(archives.length, 1);
