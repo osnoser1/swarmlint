@@ -7,6 +7,7 @@ import { killActiveCommandGroups, repositoryRoot, runCommandAsync } from "./git.
 
 const cheapGates = ["format:check", "lint", "typecheck", "check"];
 const lineLimit = 40;
+const gateOutputLimit = 4 * 1024 * 1024;
 const logPrefix = "swarmready-gates-";
 const logLifetime = 24 * 60 * 60 * 1000;
 
@@ -28,12 +29,19 @@ async function cleanLogs(temp: string) {
 
 function failureDetails(check: string, stdout: string, stderr: string) {
   const output = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
-  const lines = output === "" ? [] : output.split(/\r?\n/u);
-  const summary =
-    check === "test" ? lines.findLastIndex((line) => line.startsWith("✖ failing tests:")) : -1;
-  const maxStart = lines.length - lineLimit;
-  const details = maxStart <= 0 ? lines : lines.slice(Math.max(summary, maxStart));
-  return { output, details, truncated: lines.length - details.length };
+  let lineCount = output === "" ? 0 : 1;
+  let start = 0;
+  for (let index = output.length - 1; index >= 0; index--) {
+    if (output[index] !== "\n") continue;
+    lineCount++;
+    if (lineCount === lineLimit + 1) start = index + 1;
+  }
+  let details = output === "" ? [] : output.slice(start).split(/\r?\n/u);
+  if (check === "test" && lineCount > lineLimit) {
+    const summary = details.findLastIndex((line) => line.startsWith("✖ failing tests:"));
+    if (summary >= 0) details = details.slice(summary);
+  }
+  return { output, details, truncated: lineCount - details.length };
 }
 
 async function main(): Promise<void> {
@@ -51,7 +59,10 @@ async function main(): Promise<void> {
   await cleanLogs(temp).catch(() => {});
   const run = async (check: string) => ({
     check,
-    ...(await runCommandAsync("pnpm", ["--silent", "run", check], root, timeout)),
+    ...(await runCommandAsync("pnpm", ["--silent", "run", check], root, {
+      timeout,
+      maxBufferBytes: gateOutputLimit,
+    })),
   });
 
   const results = await Promise.all(cheapGates.map(run));
