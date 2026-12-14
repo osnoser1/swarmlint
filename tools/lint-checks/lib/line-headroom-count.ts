@@ -88,10 +88,14 @@ function scanToken(line: string, index: number, state: State): number {
   return index + 1;
 }
 
-function scanLine(line: string, state: State): { code: boolean; comment: boolean } {
+function scanLine(
+  line: string,
+  state: State,
+): { code: boolean; comment: boolean; lineComment: number | undefined } {
   let code = false;
   let comment = state.block;
   let index = 0;
+  let lineComment: number | undefined;
   while (index < line.length) {
     const char = line[index] ?? "";
     const next = line[index + 1];
@@ -105,6 +109,7 @@ function scanLine(line: string, state: State): { code: boolean; comment: boolean
       code = true;
       index = quotedEnd(line, index, state);
     } else if (char === "/" && next === "/") {
+      lineComment = index;
       comment = true;
       break;
     } else if (char === "/" && next === "*") {
@@ -117,7 +122,7 @@ function scanLine(line: string, state: State): { code: boolean; comment: boolean
       index = scanToken(line, index, state);
     }
   }
-  return { code, comment };
+  return { code, comment, lineComment };
 }
 
 export function countLines(source: string, options: Options): number {
@@ -134,4 +139,15 @@ export function countLines(source: string, options: Options): number {
     count += 1;
   }
   return count;
+}
+
+export function standaloneLineComments(source: string): { line: number; text: string }[] {
+  const state: State = { block: false, quote: "", previous: "", templates: [] };
+  const comments: { line: number; text: string }[] = [];
+  for (const [index, line] of source.split(/\r\n|[\n\r\u2028\u2029]/u).entries()) {
+    const result = scanLine(line, state);
+    if (result.lineComment !== undefined && line.slice(0, result.lineComment).trim() === "")
+      comments.push({ line: index + 1, text: line.slice(result.lineComment + 2).trim() });
+  }
+  return comments;
 }
