@@ -107,8 +107,14 @@ function measureCheckout(
     config: options.config,
     versions: {
       node: node.stdout.trim(),
-      oxlint: toolVersion("oxlint", cwd, tool, inputs.entries.length > 0),
-      tsrs: toolVersion("tsrs", cwd, tool, inputs.flags.length > 0),
+      oxlint: toolVersion("oxlint", cwd, tool, {
+        needed: inputs.entries.length > 0,
+        noInstall: options.noInstall === true,
+      }),
+      tsrs: toolVersion("tsrs", cwd, tool, {
+        needed: inputs.flags.length > 0,
+        noInstall: options.noInstall === true,
+      }),
     },
     rules: measureRules(
       inputs.entries,
@@ -124,7 +130,12 @@ function measureCheckout(
   };
 }
 
-function toolVersion(command: string, cwd: string, run: Runner, needed: boolean): string | null {
+function toolVersion(
+  command: string,
+  cwd: string,
+  run: Runner,
+  options: { needed: boolean; noInstall: boolean },
+): string | null {
   try {
     const result = run(command, ["--version"], cwd);
     const version = result.stdout.trim() || result.stderr.trim();
@@ -133,7 +144,16 @@ function toolVersion(command: string, cwd: string, run: Runner, needed: boolean)
       `Cannot record the ${command} version. ${commandDetails(result)} Check ${command} --version and retry.`,
     );
   } catch (error) {
-    if (needed) throw error;
+    const missing =
+      error instanceof Error &&
+      ((error as NodeJS.ErrnoException).code === "ENOENT" ||
+        error.message.includes(`spawn ${command} ENOENT`));
+    if (options.needed && options.noInstall && missing) {
+      throw new Error(
+        `Cannot run ${command}. Put ${command} on PATH or drop --no-install and retry.`,
+      );
+    }
+    if (options.needed) throw error;
     return null;
   }
 }

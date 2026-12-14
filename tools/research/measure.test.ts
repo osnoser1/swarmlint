@@ -188,3 +188,31 @@ void test(
     ]);
   },
 );
+
+void test("explains how to supply missing tools when installation is disabled", (context) => {
+  const dir = fixture(context);
+  const target = repoFixture(dir, { [config]: "{}" });
+  const candidates = write(dir, "candidates.txt", "eslint/no-console");
+  assert.throws(
+    () =>
+      measure({ ...target, config, candidates, noInstall: true }, (program) => {
+        if (program === "oxlint") throw new Error("spawn oxlint ENOENT");
+        return { status: 0, stdout: "v1\n", stderr: "" };
+      }),
+    /oxlint.*PATH.*--no-install/u,
+  );
+});
+
+void test("preserves the error from an installed tool that fails its version check", (context) => {
+  const dir = fixture(context);
+  const target = repoFixture(dir, { [config]: "{}" });
+  const candidates = write(dir, "candidates.txt", "eslint/no-console");
+  assert.throws(
+    () =>
+      measure({ ...target, config, candidates, noInstall: true }, (program) => {
+        if (program === "oxlint") return { status: 2, stdout: "", stderr: "unsupported CPU" };
+        return { status: 0, stdout: "v1\n", stderr: "" };
+      }),
+    /oxlint version.*unsupported CPU.*oxlint --version/u,
+  );
+});

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 
+import { repositoryRoot, runCommand } from "../git.ts";
 import { git } from "./git.ts";
 import { inventory } from "./inventory.ts";
 import { fixture, repoFixture, write } from "./test-fixture.ts";
@@ -58,7 +60,7 @@ void test("explains how to repair a missing origin/default mapping", (context) =
   const { repo } = repoFixture(dir, { "test.ts": "export {};" });
   git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
   const repos = write(dir, "repos.txt", repo);
-  assert.throws(() => inventory(repos), /remote set-head origin --auto/u);
+  assert.match(inventory(repos).errors[0]?.message ?? "", /remote set-head origin --auto/u);
 });
 
 void test("reads literal JavaScript settings without evaluating the config or its plugin", (context) => {
@@ -112,4 +114,35 @@ void test("recognizes Oxlint severities, built-in aliases, and the unused-direct
     "typescript/no-explicit-any",
     "typescript/no-floating-promises",
   ]);
+});
+
+void test("retains other repositories when one config is malformed", (context) => {
+  const dir = fixture(context);
+  const good = repoFixture(dir, { ".oxlintrc.json": '{"rules":{"no-console":"error"}}' });
+  const badDir = fixture(context);
+  const bad = repoFixture(badDir, { "tsconfig.json": "{invalid" });
+  const repos = write(dir, "repos.txt", `${bad.repo}\n${good.repo}\n`);
+  const result = inventory(repos);
+  assert.equal(result.repositories.length, 1);
+  assert.equal(result.repositories[0]?.repo, good.repo);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0]?.message ?? "", /tsconfig\.json/u);
+  assert.equal(result.errors[0]?.repo, bad.repo);
+});
+
+void test("inventory CLI writes partial output and exits unsuccessfully for a failed repository", (context) => {
+  const dir = fixture(context);
+  const good = repoFixture(dir, { ".oxlintrc.json": "{}" });
+  const bad = repoFixture(fixture(context), { "tsconfig.json": "{invalid" });
+  const repos = write(dir, "repos.txt", `${bad.repo}\n${good.repo}\n`);
+  const script = path.join(repositoryRoot(), "tools/research/inventory.ts");
+  const result = runCommand(process.execPath, [script, "--repos", repos], dir);
+  assert.equal(result.status, 1);
+  const output = JSON.parse(result.stdout) as {
+    repositories: { repo: string }[];
+    errors: { repo: string }[];
+  };
+  assert.equal(output.repositories[0]?.repo, good.repo);
+  assert.equal(output.errors[0]?.repo, bad.repo);
+  assert.match(result.stderr, /Error in .*tsconfig\.json.*\n$/u);
 });

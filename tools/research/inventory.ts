@@ -82,11 +82,23 @@ function defaultRef(repo: string): string {
   );
 }
 
-export function inventory(reposFile: string): { repositories: RepositoryInventory[] } {
+export function inventory(reposFile: string): {
+  repositories: RepositoryInventory[];
+  errors: { repo: string; message: string }[];
+} {
   const repos = listEntries(reposFile);
   if (repos.length === 0)
     throw new Error(`${reposFile} is empty. Add one local repo path per line.`);
-  return { repositories: repos.map((repo) => scanRepo(resolveRepo(repo, reposFile))) };
+  const repositories: RepositoryInventory[] = [];
+  const errors: { repo: string; message: string }[] = [];
+  for (const repo of repos) {
+    try {
+      repositories.push(scanRepo(resolveRepo(repo, reposFile)));
+    } catch (error) {
+      errors.push({ repo, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { repositories, errors };
 }
 
 function resolveRepo(repo: string, reposFile: string): string {
@@ -185,6 +197,8 @@ function markdown(result: ReturnType<typeof inventory>): string {
     "| --- | --- | ---: | ---: | ---: | ---: |",
     ...rows,
     "",
+    ...result.errors.map(({ repo, message }) => `Error in ${repo}: ${message}`),
+    ...(result.errors.length > 0 ? [""] : []),
   ].join("\n");
 }
 
@@ -195,6 +209,7 @@ function main(): void {
   const out = privateOutput(values.out);
   const result = inventory(required(values.repos, "--repos"));
   printReport(result, markdown(result), out);
+  if (result.errors.length > 0) process.exitCode = 1;
 }
 
 if (import.meta.main) runCli(main, usage);
