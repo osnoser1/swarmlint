@@ -12,7 +12,7 @@ An agent equates files solely by inode. Inodes can collide across devices, and a
 
 ## Configuration
 
-Keep this rule opt-in. Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/no-inode-only-identity": "error"` in an override for filesystem ownership and cleanup modules. It checks direct equality and inequality comparisons and `Object.is` between two `ino` or `inode` member reads, including simple constant aliases. It accepts a device comparison (`dev` or `device`) of the same two receivers in the same equality conjunction or inequality disjunction. It does not infer guards across statements or through arbitrary helpers, scalar inode values, or destructuring.
+Keep this rule opt-in. Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/no-inode-only-identity": "error"` in an override for filesystem ownership and cleanup modules. It checks direct equality and inequality comparisons and `Object.is` between two `ino` or `inode` member reads, including simple constant aliases. It accepts a device comparison (`dev` or `device`) of the same two receivers in the same equality conjunction or inequality disjunction. For equality it also accepts an immediately preceding device mismatch guard that returns `false` and a conditional with a device guard and a `false` fallback. Each guard must compare the same receivers. Arbitrary helper calls, scalar inode values, and destructuring are outside its scope.
 
 ## Message contract
 
@@ -20,11 +20,11 @@ Compare device and inode of both files. Include birth time when guarding cleanup
 
 ## Evidence
 
-In a sibling repo's PR #1364, a replacement reused the same inode on the same device and was accepted, copied, and deleted. Device plus inode catches cross-device collisions. Replacement-sensitive code also needs generation information such as birth time.
+In a sibling repo's PR #1364, a replacement reused the same inode on the same device and was accepted, copied, and deleted. The cleanup already compared device and inode, so this rule would have missed the incident. Device plus inode catches cross-device collisions. Replacement-sensitive code also needs generation information such as birth time.
 
 ## Cost
 
-An unscoped scan of this repository found 0 violations. Median callback time was 6.38 ms over seven measured Oxlint 1.97.0 runs with one thread and `--debug timings`. The replay emitted one agent-format line of 220 characters (roughly 55 tokens). Consumer timing has yet to be measured. A path-specific opt-in requires no shared baseline.
+An unscoped scan of this repository found 0 violations. Median callback time was 4.93 ms over seven measured Oxlint 1.97.0 runs with one thread and `--debug timings`. The replay emitted one agent-format line of 220 characters (roughly 55 tokens). Consumer timing has yet to be measured. A path-specific opt-in requires no shared baseline.
 
 ## Exceptions
 
@@ -32,4 +32,4 @@ Reading inode metadata, logging it, or checking for a sentinel is outside this r
 
 ### Bypass
 
-Changing operators from strict to loose equality, swapping the receivers, or adding a device check with the wrong receiver or boolean connective still reports the inode comparison. `swarmready/no-policy-suppression` detects inline disables. Use contract tests that preserve the original file and reject a replacement, including a same-device inode reuse case, to detect removed or weakened cleanup checks.
+Changing operators from strict to loose equality, swapping the receivers, or adding a device check with the wrong receiver or boolean connective still reports the inode comparison. `swarmready/no-policy-suppression` detects inline disables. The incident’s complete device-and-inode comparison passes this rule. Use contract tests that preserve the original file and reject a replacement, including a same-device inode reuse case, to detect removed or weakened cleanup checks.

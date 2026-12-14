@@ -1,33 +1,39 @@
 import { existsSync, globSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, matchesGlob, relative, resolve } from "node:path";
 
 import { defineRule, type ESTree, type SourceCode } from "@oxlint/plugins";
 
 import { member, property, reference, value } from "./test-determinism/ast.ts";
 
-type Package = { directory: string; name?: string };
+type Package = { directory: string; name: string | undefined };
 const mockMethods = new Set(["mock", "doMock", "importActual", "importMock", "unmock", "doUnmock"]);
 const relativePath = /^\.{1,2}(?:\/|$)/u;
 const globMagic = /[*?[\]{}()]/u;
 
-function manifest(directory: string): Package | undefined {
+function manifest(
+  directory: string,
+): { name: string | undefined; workspaces: string[] } | undefined {
   const file = join(directory, "package.json");
   if (!existsSync(file)) return;
   try {
     const source = readFileSync(file, "utf8");
     const data: unknown = JSON.parse(source);
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      "name" in data &&
-      typeof data.name === "string" &&
-      data.name !== ""
-    ) {
-      return { directory, name: data.name };
-    }
-    return { directory };
+    if (typeof data !== "object" || data === null) return;
+    const name =
+      "name" in data && typeof data.name === "string" && data.name.trim() !== ""
+        ? data.name
+        : undefined;
+    const declared = "workspaces" in data ? data.workspaces : undefined;
+    const patterns: unknown =
+      typeof declared === "object" && declared !== null && "packages" in declared
+        ? declared.packages
+        : declared;
+    const workspaces = Array.isArray(patterns)
+      ? patterns.filter((pattern): pattern is string => typeof pattern === "string")
+      : [];
+    return { name, workspaces };
   } catch (error) {
-    if (error instanceof SyntaxError) return { directory };
+    if (error instanceof SyntaxError) return;
     if (
       error instanceof Error &&
       "code" in error &&
@@ -163,10 +169,40 @@ function isModuleCall(sourceCode: SourceCode, callee: ESTree.Node): boolean {
 
 function packageLookup() {
   const owners = new Map<string, Package | undefined>();
+  const manifests = new Map<string, ReturnType<typeof manifest>>();
+
+  function read(directory: string) {
+    if (!manifests.has(directory)) manifests.set(directory, manifest(directory));
+    return manifests.get(directory);
+  }
+
+  function isWorkspace(directory: string): boolean {
+    for (let root = dirname(directory); root !== directory; root = dirname(root)) {
+      const path = relative(root, directory);
+      let included = false;
+      for (const pattern of read(root)?.workspaces ?? []) {
+        const excluded = pattern.startsWith("!");
+        if (matchesGlob(path, excluded ? pattern.slice(1) : pattern)) included = !excluded;
+      }
+      if (included) return true;
+      if (dirname(root) === root) break;
+    }
+    return false;
+  }
+
   return function owner(path: string): Package | undefined {
     if (!owners.has(path)) {
       const parent = dirname(path);
-      owners.set(path, manifest(path) ?? (parent === path ? undefined : owner(parent)));
+      const data = read(path);
+      const boundary = data !== undefined && (data.name !== undefined || isWorkspace(path));
+      owners.set(
+        path,
+        boundary
+          ? { directory: path, name: data.name }
+          : parent === path
+            ? undefined
+            : owner(parent),
+      );
     }
     return owners.get(path);
   };

@@ -49,12 +49,60 @@ function hasDeviceComparison(
       hasDeviceComparison(source, node.right, receivers, join)
     );
   }
+  return isDeviceComparison(source, node, receivers, join);
+}
+
+function isDeviceComparison(
+  source: SourceCode,
+  node: ESTree.Node,
+  receivers: readonly [string, string],
+  join: Comparison["join"],
+): boolean {
   const pair = comparison(source, node);
   if (pair?.join !== join) return false;
   const a = receiver(source, pair.left, deviceFields);
   const b = receiver(source, pair.right, deviceFields);
   const [left, right] = receivers;
   return (a === left && b === right) || (a === right && b === left);
+}
+
+function returnsFalse(statement: ESTree.Node | null | undefined): boolean {
+  const node =
+    statement?.type === "BlockStatement" && statement.body.length === 1
+      ? statement.body[0]
+      : statement;
+  return (
+    node?.type === "ReturnStatement" &&
+    node.argument?.type === "Literal" &&
+    node.argument.value === false
+  );
+}
+
+function hasEqualityGuard(
+  source: SourceCode,
+  expression: ESTree.Node,
+  receivers: readonly [string, string],
+): boolean {
+  const parent = expression.parent;
+  if (parent?.type === "ConditionalExpression") {
+    const fallback = parent.consequent === expression ? parent.alternate : parent.consequent;
+    const join = parent.consequent === expression ? "&&" : "||";
+    return (
+      parent.test !== expression &&
+      fallback.type === "Literal" &&
+      fallback.value === false &&
+      isDeviceComparison(source, parent.test, receivers, join)
+    );
+  }
+  if (parent?.type !== "ReturnStatement" || parent.parent.type !== "BlockStatement") return false;
+  const { body } = parent.parent;
+  const guard = body[body.indexOf(parent) - 1];
+  return (
+    guard?.type === "IfStatement" &&
+    guard.alternate === null &&
+    returnsFalse(guard.consequent) &&
+    isDeviceComparison(source, guard.test, receivers, "||")
+  );
 }
 
 export default defineRule({
@@ -76,6 +124,7 @@ export default defineRule({
         if (hasDeviceComparison(sourceCode, sibling, [left, right], pair.join)) return;
         part = part.parent;
       }
+      if (pair.join === "&&" && hasEqualityGuard(sourceCode, part, [left, right])) return;
       context.report({
         node,
         message:
