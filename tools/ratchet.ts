@@ -198,7 +198,14 @@ async function scan(
 
 function allowance({ filename, code, message }: Finding): { key: string; weight: number } {
   if (code !== "eslint(max-lines)") {
-    return { key: JSON.stringify([filename, code, message]), weight: 1 };
+    // Keep the surrounding diagnostic text, but ignore quoted identifier renames.
+    const normalized = isSyntaxDiagnostic(code)
+      ? message
+      : message.replaceAll(
+          /(['"`])[$_\p{ID_Start}][$_\u200c\u200d\p{ID_Continue}]*\1/gu,
+          "$1<identifier>$1",
+        );
+    return { key: JSON.stringify([filename, code, normalized]), weight: 1 };
   }
   const lines = /^File has too many lines \((\d+)\)\.$/u.exec(message)?.[1];
   if (lines === undefined) {
