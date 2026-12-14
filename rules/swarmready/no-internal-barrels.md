@@ -2,7 +2,7 @@
 id: swarmready/no-internal-barrels
 kind: lint
 verdict: adopt
-applies-to: [javascript, typescript]
+applies-to: [javascript, typescript, project-specific]
 blocking: true
 ---
 
@@ -21,7 +21,7 @@ Agents add unrelated feature re-exports through a common index and create merge 
 
 Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/no-internal-barrels": "error"` in an override matching internal indexes, such as `**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`. See [this repository's Oxlint config](../../.oxlintrc.json). The rule checks any file selected by the override and reports re-exports even for a single dependency. It covers star, namespace, named and type-only re-exports, including directly re-exported import bindings. Local implementations and declarations are allowed.
 
-The base preset matches index files without inspecting package `exports`, so public package entry points also match. Add a later consumer override that disables this rule for the exact exported entry paths.
+The preset does not enable this project-specific rule. Select internal paths in your own override and add a later override disabling it for exact public entry paths listed in each package’s `exports`. Automatic export exemptions are tracked in [issue #265](https://github.com/swarm-ax/swarmready/issues/265).
 
 Oxlint's native [`oxc/no-barrel-file`](../oxc/no-barrel-file.md) can also catch large import graphs with a configurable threshold, which defaults to 100. Keep the internal-index override when a single feature re-export would create a shared edit point. Use the [hotspot check](../process/split-hot-edit-points.md) to find frequently edited indexes.
 
