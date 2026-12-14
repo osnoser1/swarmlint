@@ -37,8 +37,13 @@ function rangeProblems(range: string, title: string | undefined, types: Set<stri
     ],
     process.cwd(),
   );
-  if (result.status !== 0)
+  if (result.status !== 0) {
+    const shallow = runCommand("git", ["rev-parse", "--is-shallow-repository"], process.cwd());
+    if (shallow.status === 0 && shallow.stdout.trim() === "true") {
+      throw new Error("Git could not read the range. Run git fetch --unshallow and retry.");
+    }
     throw new Error("Git could not read the range. Fetch both endpoints and retry.");
+  }
   const records = result.stdout.split("\0");
   const problems: string[] = [];
   for (let index = 0; index + 2 < records.length; index += 3) {
