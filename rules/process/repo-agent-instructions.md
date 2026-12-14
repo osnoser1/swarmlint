@@ -13,6 +13,7 @@ instructions or edit shared lists when adding independent features.
 
 ## Configuration
 
+Adapt [the AGENTS.md template](../../templates/AGENTS.template.md) to the repository.
 Keep repository-wide invariants in root `AGENTS.md`, followed by a short
 table mapping stable task categories to sections in the documents that own
 them. For example, in this repository:
