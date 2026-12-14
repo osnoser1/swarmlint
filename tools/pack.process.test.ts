@@ -218,6 +218,7 @@ async function verifyPresets(cwd: string, manager: Manager): Promise<void> {
     path.join(cwd, "typed.ts"),
     "export async function typed(value: number): Promise<void> { await value; }\n",
   );
+  await writeFile(path.join(cwd, "mismatch.ts"), 'export const mismatch: number = "wrong";\n');
   const timer = "export const timer = setTimeout(() => {}, 100);\n";
   await writeFile(path.join(cwd, "timer.test.ts"), timer);
   await writeFile(path.join(cwd, "timer.ts"), timer);
@@ -244,6 +245,27 @@ async function verifyPresets(cwd: string, manager: Manager): Promise<void> {
     assertDiagnostic(diagnostics, "typed.ts", "typescript(await-thenable)");
     assertDiagnostic(diagnostics, "timer.test.ts", "swarmready(no-real-time-sleeps)");
     assertSuccess(lintFiles(cwd, manager, ["clean.ts", "timer.ts"]));
+    assertDiagnostic(
+      lintFailures(cwd, manager, ["mismatch.ts"]),
+      "mismatch.ts",
+      "typescript(TS2322)",
+    );
+    await writeFile(
+      path.join(cwd, ".oxlintrc.json"),
+      JSON.stringify({
+        extends: [`./node_modules/${packageName}/presets/${preset}.json`],
+        options: { typeCheck: false },
+      }),
+    );
+    assertSuccess(lintFiles(cwd, manager, ["mismatch.ts"]));
+    await writeFile(
+      path.join(cwd, ".oxlintrc.json"),
+      JSON.stringify({
+        extends: [`./node_modules/${packageName}/presets/${preset}.json`],
+        options: { typeAware: false, typeCheck: false },
+      }),
+    );
+    assertSuccess(lintFiles(cwd, manager, ["mismatch.ts"]));
   }
 }
 

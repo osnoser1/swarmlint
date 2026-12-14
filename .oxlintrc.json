@@ -2,9 +2,6 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "extends": ["./packages/swarmready/presets/node-cli.source.json"],
   "ignorePatterns": ["packages/swarmready/dist/"],
-  "options": {
-    "typeCheck": true
-  },
   "rules": {
     "eslint/no-restricted-imports": [
       "error",
