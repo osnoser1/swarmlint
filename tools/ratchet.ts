@@ -168,25 +168,40 @@ function scan(root: string, files: Snapshot, rule: string, qualifiedRule: string
   return { findings, unscanned };
 }
 
+function allowance({ filename, code, message }: Finding): { key: string; weight: number } {
+  if (code !== "eslint(max-lines)") {
+    return { key: JSON.stringify([filename, code, message]), weight: 1 };
+  }
+  const lines = /^File has too many lines \((\d+)\)\.$/u.exec(message)?.[1];
+  if (lines === undefined) {
+    throw new Error(
+      `${filename}: Unrecognized max-lines diagnostic. Use the pinned Oxlint version and rerun.`,
+    );
+  }
+  return { key: JSON.stringify([filename, code]), weight: Number(lines) };
+}
+
 function regressions(before: Finding[], after: Finding[]): string[] {
   const allowances = new Map<string, number>();
-  const fingerprint = ({ filename, code, message }: Finding) =>
-    JSON.stringify([filename, code, message]);
   for (const finding of before) {
-    const key = fingerprint(finding);
-    allowances.set(key, (allowances.get(key) ?? 0) + 1);
+    const { key, weight } = allowance(finding);
+    allowances.set(key, (allowances.get(key) ?? 0) + weight);
   }
   const byFile = new Map<string, { finding: Finding; count: number }>();
   for (const finding of after) {
-    const key = fingerprint(finding);
+    const { key, weight } = allowance(finding);
     const remaining = allowances.get(key) ?? 0;
-    if (remaining > 0) {
-      allowances.set(key, remaining - 1);
+    if (remaining >= weight) {
+      allowances.set(key, remaining - weight);
       continue;
     }
+    const help =
+      finding.code === "eslint(max-lines)" && remaining > 0
+        ? `Shorten the file to at most ${remaining} lines, its count at the merge base.`
+        : finding.help;
     const previous = byFile.get(finding.filename);
     byFile.set(finding.filename, {
-      finding: previous?.finding ?? finding,
+      finding: previous?.finding ?? (help === undefined ? finding : { ...finding, help }),
       count: (previous?.count ?? 0) + 1,
     });
   }
@@ -196,7 +211,7 @@ function regressions(before: Finding[], after: Finding[]): string[] {
     const { finding, count } = regression;
     const fix = finding.help ?? `Refactor the changed code to satisfy ${finding.code}.`;
     return singleLine(
-      `${file}:${finding.labels[0]?.span.line ?? 1}: swarmready-check(ratchet): ${count} added ${finding.code} finding(s); first: ${finding.message}. ${fix}`,
+      `${file}:${finding.labels[0]?.span.line ?? 1}: swarmready-check(ratchet): ${count} added ${finding.code} finding(s); first: ${finding.message.replace(/\.$/u, "")}. ${fix}`,
     );
   });
 }

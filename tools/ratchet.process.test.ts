@@ -56,6 +56,11 @@ await test("ratchets committed fingerprints against the merge base", (t) => {
   commit("Reduce debt on the topic branch");
   assert.deepEqual(check("main"), { status: 0, stdout: "", stderr: "" });
 
+  write("legacy.ts", "debugger;\n".repeat(10));
+  write("untracked.ts", "debugger;\n");
+  assert.deepEqual(check("main"), { status: 0, stdout: "", stderr: "" });
+  rmSync(path.join(repo, "untracked.ts"));
+
   write("legacy.ts", "debugger;\ndebugger;\ndebugger;\ndebugger;\n");
   write("new file.ts", "debugger;\n");
   renameSync(path.join(repo, "original.ts"), path.join(repo, "renamed.ts"));
@@ -142,4 +147,19 @@ await test("ratchets suppressions and reports deletion of paths with debt", (t) 
   const deletion = check("HEAD^");
   assert.equal(deletion.status, 0, deletion.stderr);
   assert.match(deletion.stderr, /^untouched\.ts: .*Removed path had 1 base finding/u);
+});
+
+await test("ratchets an oversized file by line count", (t) => {
+  const { repo, commit, write, check } = fixture(t);
+  write("long.ts", "void 0;\n".repeat(350));
+  const base = commit("Oversized file");
+  write("long.ts", "void 0;\n".repeat(340));
+  const improved = commit("Shrink the file by ten lines");
+  assert.deepEqual(check(base, repo, "max-lines"), { status: 0, stdout: "", stderr: "" });
+
+  write("long.ts", "void 0;\n".repeat(341));
+  commit("Regrow the file");
+  const regression = check(improved, repo, "max-lines");
+  assert.equal(regression.status, 1, regression.stderr);
+  assert.match(regression.stderr, /^long\.ts:341: .*Shorten the file to at most 340 lines/u);
 });
