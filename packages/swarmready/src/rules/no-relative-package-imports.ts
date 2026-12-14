@@ -24,7 +24,7 @@ type Manifest = {
   workspaceRoot: boolean;
 };
 
-function pnpmPackages(source: string): string[] {
+export function pnpmPackages(source: string): string[] {
   const lines = source.split(/\r?\n/u);
   const header = lines.findIndex((line) => /^packages:\s*(?:#.*)?$/u.test(line));
   if (header === -1) return [];
@@ -33,7 +33,7 @@ function pnpmPackages(source: string): string[] {
     if (/^\s*(?:#.*)?$/u.test(line)) continue;
     if (/^\S/u.test(line) && !/^-\s/u.test(line)) break;
     const item =
-      /^\s*-\s+(?:'((?:[^']|'')*)'|"([^"\\]*)"|([^'"&*!>|[\]{].*?))\s*(?:\s+#.*)?$/u.exec(line);
+      /^\s*-\s+(?:'((?:[^']|'')*)'|"([^"\\]*)"|([^'"#&*!>|[\]{].*?))\s*(?:\s+#.*)?$/u.exec(line);
     if (item === null) continue;
     const pattern = item[1]?.replaceAll("''", "'") ?? item[2] ?? item[3];
     if (pattern !== undefined) patterns.push(pattern);
