@@ -43,6 +43,12 @@ export interface CommandResult {
   stderr: string;
 }
 
+type AsyncOptions = { timeout: number; input?: string; maxBufferBytes?: number };
+
+function asyncOptions(options: number | AsyncOptions): AsyncOptions {
+  return typeof options === "number" ? { timeout: options } : options;
+}
+
 export function runCommand(
   command: string,
   args: string[],
@@ -62,9 +68,9 @@ export async function runCommandAsync(
   command: string,
   args: string[],
   cwd: string,
-  options: number | { timeout: number; input: string } = 0,
+  options: number | AsyncOptions = 0,
 ): Promise<CommandResult & { executionError: boolean; timedOut: boolean }> {
-  const { timeout, input } = typeof options === "number" ? { timeout: options } : options;
+  const { timeout, input, maxBufferBytes = maxBuffer } = asyncOptions(options);
   return new Promise((resolve) => {
     const child =
       input === undefined
@@ -83,9 +89,11 @@ export async function runCommandAsync(
       if (pid !== undefined) kill(timeout > 0 ? -pid : pid);
     };
     const capture = (stream: Readable, name: string) =>
-      captureOutput(stream, () => {
+      captureOutput(stream, maxBufferBytes, () => {
         if (stopped || executionError !== undefined) return;
-        executionError = new Error(`${name} exceeded the ${maxBuffer}-byte output limit.`);
+        executionError = new Error(
+          `${name} exceeded the ${maxBufferBytes}-byte output limit; output truncated.`,
+        );
         stop();
       });
     const stdout = capture(child.stdout, "stdout");
@@ -135,11 +143,11 @@ export async function runCommandAsync(
   });
 }
 
-function captureOutput(stream: Readable, onOverflow: () => void): () => string {
+function captureOutput(stream: Readable, limit: number, onOverflow: () => void): () => string {
   const chunks: Buffer[] = [];
   let length = 0;
   stream.on("data", (chunk: Buffer) => {
-    const remaining = maxBuffer - length;
+    const remaining = limit - length;
     if (remaining > 0) {
       const captured = chunk.subarray(0, remaining);
       chunks.push(captured);

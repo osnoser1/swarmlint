@@ -50,6 +50,45 @@ void test("commands receive explicit stdin", async () => {
   assert.equal(result.stdout, "fixture input\n");
 });
 
+void test("a flooding gate stops at the output limit and reports truncation", async (t) => {
+  const cwd = await gateFixture(t);
+  await writeFile(
+    path.join(cwd, "package.json"),
+    JSON.stringify({
+      type: "module",
+      scripts: {
+        "format:check": "yes",
+        lint: "node -e ''",
+        typecheck: "node -e ''",
+        check: "node -e ''",
+        test: "node -e ''",
+      },
+    }),
+  );
+  const result = await runCommandAsync(
+    "env",
+    ["SWARMREADY_GATE_TIMEOUT_MS=10000", process.execPath, "gates.ts", "--json"],
+    cwd,
+    20000,
+  );
+  assert.equal(result.status, 2, result.stderr);
+  const firstLine = result.stdout.split("\n")[0];
+  assert.ok(firstLine !== undefined);
+  const report = JSON.parse(firstLine) as {
+    details: string[];
+    truncated: number;
+    log: string;
+  };
+  assert.match(
+    report.details.join("\n"),
+    /stdout exceeded the 4194304-byte output limit; output truncated/u,
+  );
+  assert.ok(report.truncated > 0);
+  const output = await readFile(report.log);
+  assert.ok(output.length < 4 * 1024 * 1024 + 256);
+  t.after(() => rm(path.dirname(report.log), { recursive: true, force: true }));
+});
+
 void test("gates summarize success and retain capped failure output", async (t) => {
   const cwd = await gateFixture(t);
   const advisory = "fixture.ts: swarmready-check(line-headroom): 9/10 lines";
