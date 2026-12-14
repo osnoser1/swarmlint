@@ -74,7 +74,15 @@ await test("ratchets committed fingerprints against the merge base", (t) => {
   assert.match(lines.shift() ?? "", /^original\.ts: .*Removed path had 1 base finding/u);
   assert.match(lines[0] ?? "", /^legacy\.ts:3: .*2 added .*Remove the debugger statement/u);
   assert.match(lines[1] ?? "", /^new file\.ts:1: .*1 added/u);
-  assert.match(lines[2] ?? "", /^renamed\.ts:1: .*1 added/u);
+  assert.match(
+    lines[2] ?? "",
+    /^renamed\.ts:1: .*1 added.*if the file was only renamed, fix the finding or move it in a separate change/u,
+  );
+  assert.match(
+    lines[1] ?? "",
+    /if the file was only renamed, fix the finding or move it in a separate change/u,
+  );
+  assert.doesNotMatch(lines[0] ?? "", /if the file was only renamed/u);
 
   const missing = check("missing-ref");
   assert.equal(missing.status, 2);
@@ -140,6 +148,18 @@ await test("identifies each file unscannable at the base or HEAD", (t) => {
   assert.match(scan.stderr, /^base syntax\.ts: .*merge base.*Fix its syntax/mu);
   assert.match(scan.stderr, /^both\.ts: .*merge base and HEAD.*Fix its syntax/mu);
   assert.match(scan.stderr, /^head syntax\.ts: .*at HEAD.*Fix its syntax/mu);
+});
+
+await test("reports syntax diagnostics with syntax repair guidance", (t) => {
+  const { commit, write, check } = fixture(t);
+  write("ambient.d.ts", "declare const a: number;\n");
+  const base = commit("Valid declaration");
+  write("ambient.d.ts", "declare const a: number;\na = 1;\n");
+  commit("Add invalid ambient statement");
+  const result = check(base);
+  assert.notEqual(result.status, 0, result.stderr);
+  assert.match(result.stderr, /fix the syntax/iu);
+  assert.doesNotMatch(result.stderr, /Refactor the changed code to satisfy TS\(1036\)/u);
 });
 
 await test("ratchets suppressions and reports deletion of paths with debt", (t) => {
