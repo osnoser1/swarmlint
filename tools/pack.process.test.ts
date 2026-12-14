@@ -139,7 +139,7 @@ function verifyPackedAgentGuard(cwd: string): void {
   assert.equal(blockedGuard.stdout, "");
   assert.match(
     blockedGuard.stderr,
-    /^Shared host: stop only a process you started with kill <recorded-pid> or kill -- -<owned-pgid>\.\n$/u,
+    /^Blocked "pkill -x sleep"\. Shared host: stop only a process you started with kill <recorded-pid> or kill -- -<owned-pgid>\.\n$/u,
   );
 }
 

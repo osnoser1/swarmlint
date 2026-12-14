@@ -61,3 +61,24 @@ void test("reports malformed Bash hook input", () => {
     assert.match(result.stderr, /Agent command guard: .*PreToolUse/u);
   }
 });
+
+void test("block diagnostics identify the offending segment", () => {
+  for (const [command, segment] of [
+    ["echo safe; pkill -x sleep", "pkill -x sleep"],
+    ["while true; do gh pr checks 12; done", "gh pr checks 12"],
+  ] as const) {
+    const result = run(payload(command));
+    assert.equal(result.status, 2);
+    assert.ok(result.stderr.includes(JSON.stringify(segment)), result.stderr);
+    assert.equal(result.stderr.split("\n").length, 2);
+  }
+});
+
+void test("block diagnostics normalize controls and bound the segment", () => {
+  const result = run(payload(`pkill '${"x".repeat(100)}\n\u001b[31m'`));
+  assert.equal(result.status, 2);
+  assert.equal(result.stderr.split("\n").length, 2);
+  assert.ok(result.stderr.includes('…"'), result.stderr);
+  assert.ok(!result.stderr.includes("\u001b"));
+  assert.ok(result.stderr.length < 250);
+});
