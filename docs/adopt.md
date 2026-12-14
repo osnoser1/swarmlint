@@ -1,5 +1,9 @@
 # Adopt swarmready
 
+## Beyond lint
+
+The [guardrail catalog](catalog.md) also lists checks, templates, and CI practices, including discouraged entries. Follow each entry's Configuration link to apply an adopted practice.
+
 Use Node.js 22.17 or later and a project `tsconfig.json`. The presets enable type-aware lint, which uses the `tsrs` runner.
 
 Exempt `@swarm-ax/swarmready` from your package manager's release-age gate. Tag-triggered releases include provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).

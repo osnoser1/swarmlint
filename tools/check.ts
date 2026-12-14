@@ -4,7 +4,7 @@ import path from "node:path";
 import { parseOptions, printReport, reportCliError, singleLine } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot } from "./git.ts";
 import { checkPrBody } from "./pr-body.ts";
-import { syncPresets } from "./presets.ts";
+import { checkGenerated } from "./presets.ts";
 import { checkPrivacyFiles, termsFromEnvironment } from "./privacy.ts";
 import { readCatalog } from "./schema.ts";
 import { checkPolicyCatalog } from "./schema/policy.ts";
@@ -40,8 +40,9 @@ async function main(): Promise<void> {
     }
   }
   const root = repositoryRoot();
-  const { errors, presets } = await readCatalog(root);
-  const presetErrors = errors.length === 0 ? await syncPresets(root, presets, false) : [];
+  const catalog = await readCatalog(root);
+  const { errors } = catalog;
+  const presetErrors = await checkGenerated(root, catalog);
   const { terms, skipped } = await termsFromEnvironment();
   const trackedPaths = gitFiles(root);
   const files = await Promise.all(
@@ -70,7 +71,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const singleError = errors[0] ?? versionErrors[0];
+  const singleError = errors[0] ?? presetErrors[0] ?? versionErrors[0];
   if (count === 1 && singleError !== undefined && values.json !== true) {
     console.error(singleLine(singleError));
     process.exitCode = 1;
