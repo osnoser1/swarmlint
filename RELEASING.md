@@ -18,6 +18,35 @@ npm publish ./swarm-ax-swarmready-0.2.0.tgz --access public
 
 Use an authorized npm account and complete the interactive 2FA/OTP prompt. After a manual 0.2.0 publish, skip the `v0.2.0` tag. Release tags must point to commits with unpublished versions.
 
+## Record changes
+
+When a PR touches a published package input, create and stage its own release note:
+
+```sh
+pnpm changes:add patch Fixed "Describe the fix for package users."
+```
+
+The command prints the path of the new `changes/` file. Stage that path with
+`git add`. The filename uses the branch slug and a generated UUID, so concurrent
+branches can record changes independently. Keep pending fragments from other
+PRs intact. For a release note, each line of the summary becomes a Markdown
+bullet of at least three words. Replace placeholders and omit HTML comments.
+
+The check covers `packages/swarmready/` and the root files used to build and
+pack it, including `LICENSE`, `tools/package-assets.ts`, and `tsconfig.json`.
+To guard more inputs, add a root `release-fragments.json` with a
+`guarded_paths` array of exact paths or directory prefixes ending in `/`.
+CI reads the additional paths from the base commit.
+
+Use `patch` for fixes, `minor` for compatible features, `major` for breaking
+changes, or `skip` for changes that need no release note. For `skip`, give a
+reason of at least three words. For release notes, choose `Added`, `Changed`,
+`Deprecated`, `Removed`, `Fixed`, or `Security` as the section. In 0.x, a
+breaking change increments the minor version.
+
+After staging the fragment, check with
+`node tools/release-fragments.ts --base origin/main`.
+
 ## Tag releases
 
 Ship a release whenever `main` contains a releasable change.
@@ -29,7 +58,12 @@ Before the first tag release, the release coordinator configures two GitHub prer
 
 Just before the first tag release, add a GitHub Actions trusted publisher in the npm package settings. Use organization `swarm-ax`, repository `swarmready`, workflow `release.yml`, and environment `npm-release`. Under **Allowed actions**, select **Allow npm publish** so the workflow can publish directly. A connection created without that permission must be deleted and re-created. npm expires a configuration after two days without a successful first publish. Delete and re-create it if it lapses. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
-Merge the package version and changelog update into `main`. Substitute the unpublished version and its merged commit below:
+From a clean branch at current `origin/main`, run
+`node tools/release-fragments.ts --prepare`. The command prints the new version,
+uses the highest pending bump, writes the package version and changelog, and
+consumes the pending fragments. Stage the generated files and fragment deletions
+and submit them together in a release PR. If another change lands first, regenerate from the updated base.
+After merging, substitute the printed version and its merged commit below:
 
 ```sh
 git tag vX.Y.Z <sha> && git push origin vX.Y.Z

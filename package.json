@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "changes:add": "node tools/release-fragments.ts --add",
     "check": "node tools/check.ts",
     "gates": "node tools/gates.ts",
     "overlap": "node tools/overlap.ts",

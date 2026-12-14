@@ -27,6 +27,9 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Check pull request changelog fragments
+        if: github.event_name == 'pull_request'
+        run: node tools/release-fragments.ts --base HEAD^1
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
