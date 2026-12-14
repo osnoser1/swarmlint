@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,9 @@ const hashTimeout = 1_000;
 const gitTimeout = 10_000;
 
 const oxlint = fileURLToPath(new URL("../../node_modules/oxlint/bin/oxlint", import.meta.url));
+const unsafeConfig = new Error(
+  "Skipped: could not read Oxlint configuration. Replace non-regular configuration files or pass --max.",
+);
 
 type MaxLines = string | number | [string | number, ({ max?: number } | number)?];
 interface OxlintConfig {
@@ -29,6 +32,7 @@ function directConfig(root: string): OxlintConfig {
   function visit(file: string): void {
     if (seen.has(file) || !file.endsWith(".json")) throw new Error("unsupported config");
     seen.add(file);
+    if (!statSync(file).isFile()) throw unsafeConfig;
     const config = JSON.parse(readFileSync(file, "utf8")) as OxlintConfig;
     if (config.categories !== undefined || !Array.isArray(config.extends ?? []))
       throw new Error("unsupported config");
@@ -43,7 +47,10 @@ function directConfig(root: string): OxlintConfig {
       if (candidate === undefined) continue;
       if (!Array.isArray(override.files) || override.files.some((glob) => typeof glob !== "string"))
         throw new Error("unsupported override");
-      const normalize = (glob: string) => (glob.includes("/") ? glob : `**/${glob}`);
+      const normalize = (glob: string) => {
+        const trimmed = glob.replace(/^(?:\.\/)+/u, "");
+        return trimmed.includes("/") ? trimmed : `**/${trimmed}`;
+      };
       combined.overrides?.push({
         files: override.files.map(normalize),
         ...(override.excludeFiles === undefined
@@ -66,7 +73,8 @@ function maxLinesRule(rules: OxlintConfig["rules"]): MaxLines | undefined {
 function loadConfig(root: string): OxlintConfig {
   try {
     return directConfig(root);
-  } catch {
+  } catch (error) {
+    if (error === unsafeConfig) throw error;
     return printConfig(root);
   }
 }
