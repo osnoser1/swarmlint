@@ -32,6 +32,8 @@ Locate the broad directive. Fix the underlying findings or name the permitted ru
 
 The engine inventory found 0 existing disable directives at `92b121a`. A direct Oxlint 1.97.0 probe reported one diagnostic for each bare block form, `oxlint-disable` and `eslint-disable`.
 
+Isolated runtime for this rule was not measured. The 42-rule overlay added a median 18.0 ms across 11 paired runs with the engine dependencies installed, using `oxlint --threads 1 --type-aware --debug timings -f json -c <config> .`. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
+
 ## Exceptions
 
 A reviewed exception must name a specific non-policy rule and carry a reason. Oxlint 1.97.0 flagged both bare block spellings in a two-file probe.

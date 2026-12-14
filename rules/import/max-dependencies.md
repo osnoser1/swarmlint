@@ -40,6 +40,8 @@ A sibling repo's renderer restricts modules to 14 runtime imports while excludin
 
 Oxlint 1.97.0 reported 0 diagnostics at the default limit of 10 imports at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
+Isolated runtime for this rule was not measured. The 42-rule overlay added a median 18.0 ms across 11 paired runs with the engine dependencies installed, using `oxlint --threads 1 --type-aware --debug timings -f json -c <config> .`. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
+
 ## Exceptions
 
 A composition root may need a narrow override at a measured limit. Preserve direct imports and avoid creating a barrel for the count.
