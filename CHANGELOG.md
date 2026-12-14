@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1
+
+### Fixed
+
+- Recognize device mismatch exit guards in inode identity checks.
+- Normalize workspace patterns before matching package boundaries.
+- Preserve workspace patterns containing hashes and apply later exclusions.
+- Bound glob scans and ignore installed dependencies when checking package boundaries.
+- Warn once when a package or workspace manifest cannot be read.
+- Skip comment-only pnpm workspace sequence items.
+- Allow scoped child process signals with optional kill flags.
+- Allow scoped child and process-group signals and bounded GitHub reads.
+- Suggest a bounded GitHub run watch in polling diagnostics.
+- Block discovery-to-signal loops and additional command wrappers in the agent guard.
+- Include the blocked command segment in agent guard diagnostics.
+
 ## 0.3.0
 
 ### Added
