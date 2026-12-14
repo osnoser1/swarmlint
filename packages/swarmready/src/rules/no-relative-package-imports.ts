@@ -17,6 +17,7 @@ type Package = { directory: string; name: string | undefined };
 const mockMethods = new Set(["mock", "doMock", "importActual", "importMock", "unmock", "doUnmock"]);
 const relativePath = /^\.{1,2}(?:\/|$)/u;
 const globMagic = /[*?[\]{}()]/u;
+const reportedManifests = new Set<string>();
 
 type Manifest = {
   name: string | undefined;
@@ -46,13 +47,30 @@ function readManifestFile(file: string): string | undefined {
     // Open without waiting for a FIFO writer, then check the resolved entry before reading.
     const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
-      return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : undefined;
+      if (fstatSync(fd).isFile()) return readFileSync(fd, "utf8");
+      warnManifest(file, "Replace it with a regular file.");
+      return undefined;
     } finally {
       closeSync(fd);
     }
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      warnManifest(
+        file,
+        code === "EACCES" || code === "EPERM"
+          ? "Restore read permissions."
+          : "Replace it with a readable regular file.",
+      );
+    }
     return undefined;
   }
+}
+
+function warnManifest(file: string, fix: string): void {
+  if (reportedManifests.has(file)) return;
+  reportedManifests.add(file);
+  process.stderr.write(`Skipped manifest ${JSON.stringify(file)}. ${fix}\n`);
 }
 
 function manifest(directory: string): Manifest | undefined {
