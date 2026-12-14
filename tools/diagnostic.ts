@@ -30,7 +30,8 @@ export function printReport(report: Report, json: boolean): void {
   for (const detail of details) console.error(detail);
   if (truncated > 0) {
     const hint = log === undefined ? "rerun with --full" : `full output: ${log}`;
-    console.error(`… ${truncated} more (${hint})`);
+    const omitted = log === undefined ? "more" : "earlier lines omitted";
+    console.error(`… ${truncated} ${omitted} (${hint})`);
   }
   if (next !== undefined) console.error(`Next: ${next}`);
 }

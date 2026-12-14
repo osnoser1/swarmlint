@@ -116,6 +116,7 @@ void test("gates summarize success and retain capped failure output", async (t) 
   assert.match(red.stderr, /test\): skipped because a prerequisite gate failed/u);
   assert.doesNotMatch(red.stderr, /UNEXPECTED TEST RUN/u);
   assert.equal(red.stderr.match(/^7$/gmu)?.length, 40);
+  assert.match(red.stderr, /… \d+ earlier lines omitted \(full output: .+\)/u);
   assert.equal(red.stderr.trimEnd().split("\n").at(-1), "Next: pnpm format");
   const log = /full output: (.*)\)$/mu.exec(red.stderr)?.[1];
   assert.ok(log !== undefined);
