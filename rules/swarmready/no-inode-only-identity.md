@@ -8,7 +8,7 @@ blocking: false
 
 ## Agent failure it prevents
 
-An agent equates files solely by inode. Inodes can collide across devices, and an inode can be reused after deletion. A cleanup operation can accept a different file as the original.
+An agent equates files solely by inode. Inodes can collide across devices. A cleanup operation can accept a file on a different device as the original.
 
 ## Configuration
 

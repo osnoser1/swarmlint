@@ -1,14 +1,16 @@
 import { ruleHarness } from "../test/rule-harness.ts";
 
 const rule = ruleHarness("no-relative-package-imports", undefined, false, {
-  "package.json": '{"name":"workspace","workspaces":["packages/*"]}',
-  "packages/api/package.json": '{"name":"@example/api"}',
-  "packages/api/src/fixture.ts": "export const fixture = true;",
-  "packages/api/src/nested/package.json": '{"name":"@example/nested"}',
-  "packages/unnamed/package.json": "{}",
-  "src/cjs/package.json": '{"type":"commonjs"}',
-  "src/cjs/legacy.cjs": "module.exports = true;",
-  "local/fixture.ts": "export const fixture = true;",
+  files: {
+    "package.json": '{"name":"workspace","workspaces":["packages/*"]}',
+    "packages/api/package.json": '{"name":"@example/api"}',
+    "packages/api/src/fixture.ts": "export const fixture = true;",
+    "packages/api/src/nested/package.json": '{"name":"@example/nested"}',
+    "packages/unnamed/package.json": "{}",
+    "src/cjs/package.json": '{"type":"commonjs"}',
+    "src/cjs/legacy.cjs": "module.exports = true;",
+    "local/fixture.ts": "export const fixture = true;",
+  },
 });
 const fix = "Use a public entry point of @example/api";
 
@@ -54,4 +56,61 @@ rule.valid(
     vi.mock("./packages/api/src/fixture.ts");
   }
 `,
+);
+
+for (const rootManifest of ['{"private":true,"workspaces":["packages/*"]}', '{"private":true}']) {
+  const files = {
+    "package.json": rootManifest,
+    "packages/api/package.json": '{"name":"@example/api"}',
+    "packages/web/package.json": '{"name":"@example/web"}',
+    "src/cjs/package.json": '{"type":"commonjs"}',
+  };
+  ruleHarness("no-relative-package-imports", undefined, false, {
+    files,
+    path: "tools/t.ts",
+  }).invalid(
+    `tools in a nameless root reach into a package (${rootManifest})`,
+    'import "../packages/api/src/a.ts";',
+    fix,
+  );
+  ruleHarness("no-relative-package-imports", undefined, false, {
+    files,
+    path: "packages/web/src/w.ts",
+  }).invalid(
+    `package reaches into a nameless root (${rootManifest})`,
+    'import "../../../tools/x.ts";',
+    "Use the target package's public entry point",
+  );
+  ruleHarness("no-relative-package-imports", undefined, false, { files }).valid(
+    `nested module marker inherits a nameless root (${rootManifest})`,
+    'import "./src/cjs/legacy.cjs";',
+  );
+}
+
+const pnpm = ruleHarness("no-relative-package-imports", undefined, false, {
+  files: {
+    "package.json": '{"private":true}',
+    "pnpm-workspace.yaml":
+      "packages: # Workspace members\n  - packages/*\n  - '!packages/excluded' # Local files\n",
+    "packages/member/package.json": "{}",
+    "packages/excluded/package.json": "{}",
+  },
+});
+pnpm.invalid(
+  "nameless pnpm workspace member",
+  'import "./packages/member/src/a.ts";',
+  "Use the target package's public entry point",
+);
+pnpm.valid("excluded pnpm workspace member", 'import "./packages/excluded/src/a.ts";');
+
+ruleHarness("no-relative-package-imports", undefined, false, {
+  files: {
+    "package.json": '{"name":"outer"}',
+    "repo/.git": "gitdir: elsewhere",
+    "repo/package.json": '{"private":true}',
+  },
+}).invalid(
+  "a nameless repository manifest is a boundary inside an outer package",
+  'import "./repo/tools/x.ts";',
+  "Use the target package's public entry point",
 );

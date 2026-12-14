@@ -10,9 +10,29 @@ const mockMethods = new Set(["mock", "doMock", "importActual", "importMock", "un
 const relativePath = /^\.{1,2}(?:\/|$)/u;
 const globMagic = /[*?[\]{}()]/u;
 
-function manifest(
-  directory: string,
-): { name: string | undefined; workspaces: string[] } | undefined {
+type Manifest = {
+  name: string | undefined;
+  workspaces: string[];
+  workspaceRoot: boolean;
+};
+
+function pnpmPackages(source: string): string[] {
+  const lines = source.split(/\r?\n/u);
+  const header = lines.findIndex((line) => /^packages:\s*(?:#.*)?$/u.test(line));
+  if (header === -1) return [];
+  const patterns: string[] = [];
+  for (const line of lines.slice(header + 1)) {
+    if (/^\s*(?:#.*)?$/u.test(line)) continue;
+    const item =
+      /^\s*-\s+(?:'((?:[^']|'')*)'|"([^"\\]*)"|([^'"&*!>|[\]{][^#]*?))\s*(?:\s+#.*)?$/u.exec(line);
+    if (item === null) break;
+    const pattern = item[1]?.replaceAll("''", "'") ?? item[2] ?? item[3];
+    if (pattern !== undefined) patterns.push(pattern);
+  }
+  return patterns;
+}
+
+function manifest(directory: string): Manifest | undefined {
   const file = join(directory, "package.json");
   if (!existsSync(file)) return;
   try {
@@ -31,7 +51,14 @@ function manifest(
     const workspaces = Array.isArray(patterns)
       ? patterns.filter((pattern): pattern is string => typeof pattern === "string")
       : [];
-    return { name, workspaces };
+    const pnpmFile = join(directory, "pnpm-workspace.yaml");
+    const hasPnpmWorkspace = existsSync(pnpmFile);
+    if (hasPnpmWorkspace) workspaces.push(...pnpmPackages(readFileSync(pnpmFile, "utf8")));
+    return {
+      name,
+      workspaces,
+      workspaceRoot: "workspaces" in data || hasPnpmWorkspace,
+    };
   } catch (error) {
     if (error instanceof SyntaxError) return;
     if (
@@ -185,7 +212,7 @@ function packageLookup() {
         if (matchesGlob(path, excluded ? pattern.slice(1) : pattern)) included = !excluded;
       }
       if (included) return true;
-      if (dirname(root) === root) break;
+      if (dirname(root) === root || existsSync(join(root, ".git"))) break;
     }
     return false;
   }
@@ -194,15 +221,16 @@ function packageLookup() {
     if (!owners.has(path)) {
       const parent = dirname(path);
       const data = read(path);
-      const boundary = data !== undefined && (data.name !== undefined || isWorkspace(path));
-      owners.set(
-        path,
-        boundary
-          ? { directory: path, name: data.name }
-          : parent === path
-            ? undefined
-            : owner(parent),
-      );
+      const repositoryRoot = existsSync(join(path, ".git"));
+      if (
+        data !== undefined &&
+        (data.name !== undefined || data.workspaceRoot || repositoryRoot || isWorkspace(path))
+      ) {
+        owners.set(path, { directory: path, name: data.name });
+      } else {
+        const inherited = parent === path || repositoryRoot ? undefined : owner(parent);
+        owners.set(path, inherited ?? (data && { directory: path, name: data.name }));
+      }
     }
     return owners.get(path);
   };
