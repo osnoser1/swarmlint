@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- Add the swarmready-agent-guard CLI, a pre-tool Bash hook that blocks kills by process name and unbounded GitHub polling loops (#80).
+- Add opt-in rules no-relative-package-imports, no-inode-only-identity and no-signal-zero-liveness (#82).
+
+### Fixed
+
+- Skip unreadable and non-regular package manifests in no-relative-package-imports.
+
 ## 0.2.1
 
 ### Changed
