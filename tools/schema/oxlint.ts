@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { diagnostic } from "../diagnostic.ts";
 
 type Setting = string | unknown[];
@@ -13,24 +15,41 @@ interface Location {
   line: number;
 }
 
-const namespaces = new Set([
-  "eslint",
-  "import",
-  "node",
-  "oxc",
-  "oxlint",
-  "swarmready",
-  "typescript",
-  "unicorn",
-]);
+let namespaces: Set<string> | undefined;
 const supportedOptions = new Set([
   "reportUnusedDisableDirectives",
   "respectEslintDisableDirectives",
   "typeAware",
 ]);
 
-export function expectsOxlint(id: string | undefined, scopes: string[]): boolean {
-  return namespaces.has(id?.split("/")[0] ?? "") && !scopes.includes("project-specific");
+function knownOxlintNamespace(namespace: string): boolean {
+  if (namespace === "oxlint" || namespace === "swarmready") return true;
+  namespaces ??= nativeNamespaces();
+  return namespaces.has(namespace);
+}
+
+function nativeNamespaces(): Set<string> {
+  // The config schema uses names accepted by presets, e.g. jsx-a11y for the jsx_a11y rule scope.
+  const fix = "Run pnpm install --frozen-lockfile and inspect oxlint/configuration_schema.json.";
+  let plugins: unknown;
+  try {
+    const file = new URL("configuration_schema.json", import.meta.resolve("oxlint/package.json"));
+    const schema = JSON.parse(readFileSync(file, "utf8")) as {
+      definitions?: { LintPluginOptionsSchema?: { enum?: unknown } };
+    };
+    plugins = schema.definitions?.LintPluginOptionsSchema?.enum;
+  } catch (error) {
+    throw new Error(`Could not load the installed Oxlint configuration schema. ${fix}`, {
+      cause: error,
+    });
+  }
+  if (
+    !Array.isArray(plugins) ||
+    plugins.length === 0 ||
+    !plugins.every((plugin: unknown): plugin is string => typeof plugin === "string")
+  )
+    throw new Error(`The Oxlint configuration schema is missing its plugin enum. ${fix}`);
+  return new Set(plugins);
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -66,9 +85,21 @@ function validFiles(value: unknown): value is string[] {
 export function readOxlint(
   body: string[],
   location: Location,
-  id: string | undefined,
+  id: string,
   errors: string[],
 ): Fragment | undefined {
+  const namespace = id.slice(0, id.indexOf("/"));
+  if (!knownOxlintNamespace(namespace)) {
+    errors.push(
+      diagnostic(
+        location,
+        "schema",
+        `unknown Oxlint namespace ${namespace}`,
+        "Move the file and update id to use a plugin from LintPluginOptionsSchema in node_modules/oxlint/configuration_schema.json.",
+      ),
+    );
+    return undefined;
+  }
   const start = body.indexOf("```json oxlint");
   const end = body.indexOf("```", start + 1);
   if (start >= 0 && end >= 0 && !body.slice(end + 1).includes("```json oxlint")) {
@@ -91,14 +122,14 @@ export function readOxlint(
   return undefined;
 }
 
-function parseFragment(value: unknown, id: string | undefined): Fragment | undefined {
+function parseFragment(value: unknown, id: string): Fragment | undefined {
   if (!record(value)) return undefined;
   const { rule, files, options } = value;
   if (Object.keys(value).some((key) => key !== "rule" && key !== "files" && key !== "options"))
     return undefined;
   if (files !== undefined && !validFiles(files)) return undefined;
   if (options !== undefined && !validOptions(options)) return undefined;
-  if (id?.startsWith("oxlint/") === true) {
+  if (id.startsWith("oxlint/")) {
     return rule === undefined &&
       files === undefined &&
       options !== undefined &&

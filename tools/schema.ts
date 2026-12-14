@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { diagnostic } from "./diagnostic.ts";
 import { parseFrontmatter, validateFields } from "./schema/frontmatter.ts";
-import { expectsOxlint, readOxlint } from "./schema/oxlint.ts";
+import { readOxlint } from "./schema/oxlint.ts";
 import { findHeadings, validateSections } from "./schema/sections.ts";
 
 interface RuleResult {
@@ -45,7 +45,9 @@ export function validateRule(text: string, pathname: string): RuleResult {
     fields.get("kind")?.value !== "lint" ||
     fields.get("verdict")?.value !== "adopt" ||
     fields.get("status")?.value === "planned" ||
-    !expectsOxlint(id, scopes)
+    scopes.includes("project-specific") ||
+    id === undefined ||
+    id !== expectedId
   )
     return { errors, id };
   const headings = findHeadings(body);

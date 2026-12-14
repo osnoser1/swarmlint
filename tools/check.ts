@@ -63,8 +63,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (count === 1 && versionErrors.length === 1 && values.json !== true) {
-    console.error(singleLine(versionErrors[0] ?? ""));
+  const singleError = errors[0] ?? versionErrors[0];
+  if (count === 1 && singleError !== undefined && values.json !== true) {
+    console.error(singleLine(singleError));
     process.exitCode = 1;
     return;
   }

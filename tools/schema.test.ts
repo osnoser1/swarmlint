@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import fc from "fast-check";
 
-import { checkSchema, validateRule } from "./schema.ts";
+import { syncPresets } from "./presets.ts";
+import { checkSchema, readCatalog, validateRule } from "./schema.ts";
 
 const validRule = `---
 id: typescript/no-console
@@ -248,11 +249,57 @@ await test("valid frontmatter preserves the rule ID across line endings", () => 
   fc.assert(
     fc.property(slug, slug, fc.constantFrom("\n", "\r\n"), (namespace, name, newline) => {
       const id = `${namespace}/${name}`;
-      const content = validRule.replace("typescript/no-console", id).replaceAll("\n", newline);
+      const content = validRule
+        .replace("typescript/no-console", id)
+        .replace("verdict: adopt", "verdict: discourage")
+        .replaceAll("\n", newline);
       const result = validateRule(content, `rules/${id}.md`);
       assert.deepEqual(result.errors, []);
       assert.equal(result.id, id);
     }),
     { seed: 20261213 },
   );
+});
+
+await test("requires preset configuration for native plugins listed by installed Oxlint", () => {
+  for (const id of ["promise/no-return-wrap", "jsx-a11y/alt-text"]) {
+    const rule = validRule.replace("typescript/no-console", id);
+    const pathname = `rules/${id}.md`;
+    assert.deepEqual(validateRule(rule, pathname).errors, []);
+    const { errors } = validateRule(rule.replace("json oxlint", "json"), pathname);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0] ?? "", /Add one fenced json oxlint block/u);
+  }
+});
+
+await test("rejects an unknown namespace in an adopted lint entry", () => {
+  const id = "promsie/no-return-wrap";
+  const { errors } = validateRule(validRule.replace("typescript/no-console", id), `rules/${id}.md`);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /unknown Oxlint namespace promsie.*LintPluginOptionsSchema/u);
+});
+
+await test("includes JavaScript Node rules in the Node presets", async (t) => {
+  const root = await tempDir(t);
+  const id = "promise/no-return-wrap";
+  await mkdir(path.join(root, "rules/promise"), { recursive: true });
+  await writeFile(
+    path.join(root, `rules/${id}.md`),
+    validRule.replace("typescript/no-console", id).replace("[typescript]", "[javascript, node]"),
+  );
+  const { errors, presets } = await readCatalog(root);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(await syncPresets(root, presets, true), []);
+  for (const name of ["base", "node-cli", "node-cli.source"]) {
+    const output = await readFile(
+      path.join(root, "packages/swarmready/presets", `${name}.json`),
+      "utf8",
+    );
+    const { rules, plugins } = JSON.parse(output) as {
+      rules: Record<string, unknown>;
+      plugins: string[];
+    };
+    assert.equal(rules[id], name === "base" ? undefined : "error");
+    assert.equal(plugins.includes("promise"), name !== "base");
+  }
 });

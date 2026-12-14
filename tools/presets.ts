@@ -24,10 +24,7 @@ function render(entries: Entries, { node, plugin }: (typeof variants)[number]): 
     id,
     preset: { scopes, fragment },
   } of entries) {
-    if (
-      !(scopes.includes("typescript") || scopes.includes("any")) ||
-      (!node && scopes.includes("node"))
-    )
+    if (scopes.includes("node") ? !node : !scopes.includes("typescript") && !scopes.includes("any"))
       continue;
 
     for (const [key, value] of Object.entries(fragment.options ?? {})) {
