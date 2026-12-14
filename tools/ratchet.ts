@@ -17,7 +17,8 @@ const parsedTimeout = timeoutOverride === undefined ? Number.NaN : Number(timeou
 const oxlintTimeout =
   timeoutOverride !== undefined &&
   /^[1-9]\d*$/u.test(timeoutOverride) &&
-  Number.isSafeInteger(parsedTimeout)
+  Number.isSafeInteger(parsedTimeout) &&
+  parsedTimeout <= 2_147_483_647
     ? parsedTimeout
     : defaultOxlintTimeout;
 const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
