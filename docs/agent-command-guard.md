@@ -7,9 +7,10 @@ practices on Bash calls before they execute.
 
 ## Install the hook
 
-Use Node.js 26 and install a pinned release of `@swarm-ax/swarmready` that
-includes the guard. Merge the relevant `PreToolUse` entry into your existing
-hook configuration. Both entries invoke the locally installed CLI directly.
+Use Node.js 22.17.0 or later and install a pinned release of
+`@swarm-ax/swarmready` that includes the guard. Merge the relevant
+`PreToolUse` entry into your existing hook configuration. Both entries invoke
+the locally installed CLI directly.
 
 ### Claude Code
 

@@ -110,6 +110,39 @@ async function verifySuppressionGuards(cwd: string, t: TestContext): Promise<voi
   }
 }
 
+function verifyPackedAgentGuard(cwd: string): void {
+  const guard = path.join(cwd, "node_modules", ".bin", "swarmready-agent-guard");
+  const allowedGuard = runCommand(
+    guard,
+    [],
+    cwd,
+    `${JSON.stringify({
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "gh pr checks 12" },
+    })}\n`,
+  );
+  assertSuccess(allowedGuard);
+  assert.equal(allowedGuard.stdout + allowedGuard.stderr, "");
+
+  const blockedGuard = runCommand(
+    guard,
+    [],
+    cwd,
+    `${JSON.stringify({
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "pkill -x sleep" },
+    })}\n`,
+  );
+  assert.equal(blockedGuard.status, 2, blockedGuard.stdout + blockedGuard.stderr);
+  assert.equal(blockedGuard.stdout, "");
+  assert.match(
+    blockedGuard.stderr,
+    /^Shared host: stop only a process you started with kill <recorded-pid> or kill -- -<owned-pgid>\.\n$/u,
+  );
+}
+
 if (process.env.SWARMREADY_PACK_IT === "1") {
   await test("the npm tarball supplies working Oxlint presets to a separate consumer", async (t) => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-pack-"));
@@ -139,6 +172,8 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
     assertSuccess(
       runCommand("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], cwd),
     );
+
+    verifyPackedAgentGuard(cwd);
 
     await writeFile(
       path.join(cwd, "bad.ts"),
