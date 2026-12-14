@@ -18,6 +18,9 @@
     "url": "git+https://github.com/swarm-ax/swarmready.git",
     "directory": "packages/swarmready"
   },
+  "bin": {
+    "swarmready-agent-guard": "./dist/agent-guard/cli.js"
+  },
   "files": [
     "dist/",
     "presets/base.json",

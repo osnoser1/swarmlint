@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const cli = fileURLToPath(
+  new URL("../packages/swarmready/src/agent-guard/cli.ts", import.meta.url),
+);
+
+function payload(command: string, toolName = "Bash"): string {
+  return JSON.stringify({
+    hook_event_name: "PreToolUse",
+    tool_name: toolName,
+    tool_input: { command },
+  });
+}
+
+function run(input: string, pollOverride = "") {
+  const result = spawnSync(process.execPath, [cli], {
+    encoding: "utf8",
+    input,
+    env: { ...process.env, SWARMREADY_GITHUB_POLL: pollOverride },
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.stdout, "");
+  return result;
+}
+
+void test("allows shell reads and ignores other tools", () => {
+  for (const input of [payload("gh pr checks 12"), payload("pkill node", "apply_patch")]) {
+    const result = run(input);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+  }
+});
+
+void test("blocks one line per call with a replacement command", () => {
+  for (const [command, fix] of [
+    ["pkill node; killall node", "kill <recorded-pid>"],
+    ["gh run watch", "gh pr checks <pr> once"],
+  ] as const) {
+    const result = run(payload(command));
+    assert.equal(result.status, 2);
+    assert.equal(result.stderr.trim().split("\n").length, 1);
+    assert.ok(result.stderr.includes(fix));
+  }
+});
+
+void test("accepts the polling opt-in only from the hook environment", () => {
+  assert.equal(run(payload("gh run watch"), "user-requested").status, 0);
+  assert.equal(run(payload("gh run watch; kill 0"), "user-requested").status, 2);
+  assert.equal(run(payload("SWARMREADY_GITHUB_POLL=user-requested gh run watch")).status, 2);
+});
+
+void test("reports malformed Bash hook input", () => {
+  for (const input of ["{", '{"hook_event_name":"PreToolUse","tool_name":"Bash"}']) {
+    const result = run(input);
+    assert.equal(result.status, 2);
+    assert.equal(result.stderr.trim().split("\n").length, 1);
+    assert.match(result.stderr, /Agent command guard: .*PreToolUse/u);
+  }
+});
