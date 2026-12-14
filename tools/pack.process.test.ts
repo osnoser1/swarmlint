@@ -258,6 +258,14 @@ async function verifyPresets(cwd: string, manager: Manager): Promise<void> {
       }),
     );
     assertSuccess(lintFiles(cwd, manager, ["mismatch.ts"]));
+    await writeFile(
+      path.join(cwd, ".oxlintrc.json"),
+      JSON.stringify({
+        extends: [`./node_modules/${packageName}/presets/${preset}.json`],
+        options: { typeAware: false, typeCheck: false },
+      }),
+    );
+    assertSuccess(lintFiles(cwd, manager, ["mismatch.ts"]));
   }
 }
 

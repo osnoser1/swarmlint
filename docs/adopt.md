@@ -2,15 +2,7 @@
 
 Use Node.js 22.17 or later and a project `tsconfig.json`. The presets enable type-aware lint, which uses the `tsrs` runner.
 
-TypeScript compiler options are enforced by the checker the project runs, such as `tsc`, `tsrs`, or Oxlint with type checking enabled. Type-aware lint alone does not enable compiler diagnostics. To report them in the lint pass, set `options.typeCheck` in the root Oxlint config or a config it extends. Oxlint 1.97 inherits this option through `extends`, but rejects it in nested configs. The shipped presets do not enable it:
-
-```json
-{
-  "extends": ["./node_modules/@swarm-ax/swarmready/presets/base.json"],
-  "ignorePatterns": ["**/node_modules/**"],
-  "options": { "typeCheck": true }
-}
-```
+The presets enable `options.typeCheck`, so lint reports TypeScript compiler diagnostics. Oxlint 1.97 inherits this option through `extends`; set overrides in the root config, since nested configs cannot set it.
 
 Before replacing a separate compiler check, compare the files and diagnostics in your own project, including declarations. Files excluded from lint by `.gitignore` or `ignorePatterns` will no longer be type-checked by that lint pass even if the separate checker included them. The [repository parity experiment](../research/oxlint-typecheck-parity.md) covers only its stated corpus and probes.
 
@@ -66,7 +58,6 @@ const swarmready = {
 
 export default defineConfig({
   extends: [shared, swarmready],
-  options: { typeCheck: true },
   ignorePatterns: ["**/node_modules/**"],
 });
 ```
@@ -86,14 +77,14 @@ Keep the explicit `node_modules` ignore in the consumer config. Oxlint 1.97 does
 
 Both presets load the swarmready plugin and change four options project-wide. Set overrides in your own config's `options` object.
 
-| Preset option                            | Effect                                                               | Override                                                                                      |
-| ---------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `typeCheck: true`                        | Reports TypeScript compiler diagnostics during lint.                 | Set `typeCheck` to `false` to disable compiler diagnostics in lint.                           |
-| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set `typeAware` to `false` if the project lacks a compatible TypeScript setup.                |
-| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration. |
-| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                        |
+| Preset option                            | Effect                                                               | Override                                                                                            |
+| ---------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `typeCheck: true`                        | Reports TypeScript compiler diagnostics during lint.                 | Set `typeCheck` to `false` to disable compiler diagnostics in lint.                                 |
+| `typeAware: true`                        | Runs lint rules that use TypeScript types.                           | Set both `typeAware` and `typeCheck` to `false` if the project lacks a compatible TypeScript setup. |
+| `respectEslintDisableDirectives: false`  | Oxlint ignores existing `eslint-disable` directives for suppression. | Set `respectEslintDisableDirectives` to `true` if you need those directives during migration.       |
+| `reportUnusedDisableDirectives: "error"` | Fails lint on unused disable directives.                             | Set `reportUnusedDisableDirectives` to `"off"` to turn off this check.                              |
 
-After comparing compiler diagnostic coverage, projects can remove a duplicate `tsc` or `tsrs` pass. Oxlint does not type-check files ignored by lint; see the [coverage experiment](../research/oxlint-typecheck-parity.md) for measurements and limitations.
+With `noUnusedLocals: true`, an unused local can produce both `eslint/no-unused-vars` and TS6133. To avoid duplicate reports while retaining the catalog recommendation for `noUnusedLocals`, turn off `eslint/no-unused-vars` for TypeScript files in an Oxlint override. Compare their coverage before changing either check.
 
 In both modes, the suppression guards inspect `oxlint-disable` and `eslint-disable` directives. Oxlint 1.97 can suppress the underlying rule's diagnostic when it honors a directive. The guards report disallowed directives at the end of the file, outside the disable ranges, and include each directive's line and column in the message.
 
