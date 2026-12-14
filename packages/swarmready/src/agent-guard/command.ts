@@ -26,10 +26,10 @@ SOFTWARE.
 
 import { basename } from "node:path";
 
+import { loopDiscovery, loopVariables, type Loop } from "./loop-discovery.ts";
 import { commands, type Command } from "./shell.ts";
 
 type Verdict = "allow" | "process" | "poll";
-type Loop = { kind: string; read: boolean; delay: boolean };
 const wrappers = new Set([
   "command",
   "builtin",
@@ -40,6 +40,11 @@ const wrappers = new Set([
   "nohup",
   "nice",
   "timeout",
+  "setsid",
+  "stdbuf",
+  "ionice",
+  "doas",
+  "busybox",
 ]);
 
 const wrapperValueOptions = new Map([
@@ -48,6 +53,12 @@ const wrapperValueOptions = new Map([
   ["env", new Set(["-u", "--unset", "-C", "--chdir"])],
   ["nice", new Set(["-n", "--adjustment"])],
   ["xargs", new Set(["-I", "-P", "-L", "-n", "-d", "-s", "-a", "--arg-file"])],
+  ["stdbuf", new Set(["-i", "-o", "-e", "--input", "--output", "--error"])],
+  [
+    "ionice",
+    new Set(["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"]),
+  ],
+  ["doas", new Set(["-u", "-C"])],
 ]);
 
 function isCommandPrefix(word: string): boolean {
@@ -304,12 +315,14 @@ export function guardDetail(
       if (previous === "allow" && verdict === "poll") segment = original;
     }
     function visit({ words, nested, pipe, body }: Command) {
+      const loopWords = [...words];
       prepare(words, loops, inherited);
       const original = words.join(" ");
       let expanded = false;
       for (const inner of nested)
         expanded =
           scan(inner, { inherited: loops, depth: depth + 1, bounded: outerBound }) || expanded;
+      loopDiscovery(loops.at(-1), loopWords, nested, { expanded, pipeline, safeChildrenPipeline });
       const { name, args, bounded, fromStdin } = executable(words);
       const found = updateDiscovery(words, name, expanded, discovered);
       discovery ||= found || expanded;
@@ -317,7 +330,7 @@ export function guardDetail(
         !scopedSignal(name, args, nested, fromStdin && safeChildrenPipeline) &&
         isProcess(name, args, expanded && args.some((arg) => arg.includes("$()")), {
           pipeline: pipeline && fromStdin,
-          discovered,
+          discovered: loopVariables(discovered, loops),
         })
       ) {
         verdict = "process";

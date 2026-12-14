@@ -105,6 +105,10 @@ void test("allows scoped signals and bounded reads while blocking broad targets 
   for (const command of [
     "pkill -P $$",
     "pgrep -P $$ | xargs kill",
+    "for p in $(pgrep -P $$); do kill $p; done",
+    "pgrep -P $$ | while read p; do kill $p; done",
+    "setsid node server.js",
+    "stdbuf -oL pnpm test",
     "pgrep -P $$ | xargs kill -9",
     "pgrep -P $$ | xargs kill -s TERM",
     "kill $(pgrep -P $$)",
@@ -121,6 +125,13 @@ void test("allows scoped signals and bounded reads while blocking broad targets 
     assert.equal(run(payload(command)).status, 0, command);
   for (const command of [
     "pkill -P 1",
+    "for p in $(pgrep node); do kill $p; done",
+    'pgrep node | while IFS= read -r p; do kill -9 "$p"; done',
+    "setsid pkill node",
+    "stdbuf -oL killall node",
+    "ionice -c3 -n7 pkill node",
+    "doas -u root pkill node",
+    "busybox kill -9 -1",
     "pkill node",
     "killall node",
     "kill -9 -1",

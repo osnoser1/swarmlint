@@ -107,6 +107,8 @@ the hook is disabled, follow the shared-host practices manually.
   `kill -- -$$`, or `trap 'kill 0' EXIT`. A recorded PID's group can be
   targeted with `kill -s TERM -- -$(ps -o pgid= -p $PID)`.
   Other parent IDs and broad discovery remain blocked.
+  This includes discovery feeding `for` and `while read` signal loops; loops
+  fed by `pgrep -P $$` remain allowed.
 - GitHub quota: unbounded `gh run watch` and `gh pr checks --watch`, reads
   under `watch` or `while`/`until`, and `for`/`select` reads with a literal sleep
   of at least five seconds. One-shot reads, writes, `gh api rate_limit`,
@@ -126,5 +128,6 @@ polling only. Setting it inside the proposed Bash command has no effect.
 The guard heuristically inspects literal shell commands, including common
 wrappers, substitutions, and shell entry points. Coverage is limited to text
 in the hook payload. Shell aliases, dynamic commands, external scripts, and
-tools outside the Bash hook can hide behavior. Use the harness smoke check to
+tools outside the Bash hook can hide behavior. Variable indirection such as
+`P=pkill; $P node` or `pkill$IFS-f node` is not resolved. Use the harness smoke check to
 confirm the hook is active in each configured harness.
