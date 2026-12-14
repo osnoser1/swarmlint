@@ -57,7 +57,12 @@ function labelKey(value: string): string {
   return value.trim().replaceAll(/\s+/gu, " ").toLowerCase();
 }
 
-function addAnchor(document: Document, title: string, labels: Set<string>): void {
+function addAnchor(
+  document: Document,
+  title: string,
+  labels: Set<string>,
+  counts: Map<string, number>,
+): void {
   const { anchors } = document;
   const rendered = title
     .replaceAll(inlineLink, "$1")
@@ -77,12 +82,13 @@ function addAnchor(document: Document, title: string, labels: Set<string>): void
     .replaceAll(/[^\p{L}\p{M}\p{N}_\- ]/gu, "")
     .replaceAll(" ", "-");
   let candidate = slug;
-  let suffix = 1;
+  let suffix = counts.get(slug) ?? 1;
   while (anchors.has(candidate)) {
     candidate = `${slug}-${suffix}`;
     suffix += 1;
   }
   anchors.add(candidate);
+  counts.set(slug, suffix);
 }
 
 function addLink(links: Reference[], raw: string, line: number): boolean {
@@ -136,6 +142,7 @@ export function readMarkdown(source: string): Document {
   let previous = "";
   let consumedLine = -1;
   const lines = source.split(/\r?\n/u).map((raw) => raw.replace(/^(?: {0,3}>[ \t]?)+/u, ""));
+  const tails = indexTails(lines);
   for (const [index, raw] of lines.entries()) {
     if (index === consumedLine) continue;
     const line = index + 1;
@@ -152,7 +159,9 @@ export function readMarkdown(source: string): Document {
       document.commands.push({ value, line });
       previous = "";
     } else {
-      const cleaned = stripComments(value, inComment, () => paragraphTail(lines, index + 1));
+      const cleaned = stripComments(value, inComment, (length) =>
+        paragraphTail(lines, tails, index + 1, length),
+      );
       ({ value, inComment } = cleaned);
       if (cleaned.continuation.length > 0) code.continuation = cleaned.continuation;
       const continuedReference = readContent(
@@ -167,7 +176,9 @@ export function readMarkdown(source: string): Document {
   }
   content.headings.push(...htmlHeadings(source, content.prose));
   const headingDocument = { ...document, anchors: new Set<string>() };
-  for (const heading of content.headings) addAnchor(headingDocument, heading, content.labels);
+  const counts = new Map<string, number>();
+  for (const heading of content.headings)
+    addAnchor(headingDocument, heading, content.labels, counts);
   document.anchors = headingDocument.anchors.union(document.anchors);
   document.uncertainAnchors = headingDocument.uncertainAnchors;
   for (const { value, line } of content.prose) readProse(document, value, line, content.labels);
@@ -183,19 +194,47 @@ function htmlHeadings(source: string, prose: Reference[]): string[] {
   );
 }
 
-function paragraphTail(lines: string[], start: number): string {
-  const tail: string[] = [];
-  for (const line of lines.slice(start)) {
-    if (line.trim() === "" || fenceMarker.test(line) || /^ {0,3}#{1,6}\s/u.test(line)) break;
-    tail.push(line);
+function indexTails(lines: string[]) {
+  const positions = new Map<number, number[]>();
+  const ends: number[] = [];
+  let end = lines.length;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i] ?? "";
+    if (line.trim() === "" || fenceMarker.test(line) || /^ {0,3}#{1,6}\s/u.test(line)) end = i;
+    ends[i] = end;
+    for (const match of line.matchAll(/`+/gu)) {
+      const length = match[0].length;
+      const found = positions.get(length) ?? [];
+      found.push(i);
+      positions.set(length, found);
+    }
   }
-  return tail.length === 0 ? "" : "\n" + tail.join("\n");
+  return { positions, ends };
+}
+
+function paragraphTail(
+  lines: string[],
+  index: ReturnType<typeof indexTails>,
+  start: number,
+  length: number,
+): string {
+  const positions = index.positions.get(length) ?? [];
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if ((positions[middle] ?? -1) >= start) low = middle + 1;
+    else high = middle;
+  }
+  const closing = positions[low - 1];
+  if (closing === undefined || closing >= (index.ends[start] ?? lines.length)) return "";
+  return "\n" + lines.slice(start, closing + 1).join("\n");
 }
 
 function stripComments(
   value: string,
   wasInComment: boolean,
-  tail: () => string,
+  tail: (length: number) => string,
 ): { value: string; inComment: boolean; continuation: string[] } {
   let inComment = wasInComment;
   let visible = "";
@@ -223,7 +262,7 @@ function stripComments(
       continue;
     }
     codeSpan.lastIndex = token.index;
-    const multiline = codeSpan.exec(value + tail());
+    const multiline = codeSpan.exec(value + tail(token[0].length));
     if (multiline !== null) {
       const continuation = multiline[0].split("\n").slice(1);
       return { value: visible + multiline[0].replaceAll("\n", " "), inComment, continuation };

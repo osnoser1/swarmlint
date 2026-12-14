@@ -12,7 +12,7 @@ An agent can follow a local documentation link or copy a command after a paralle
 
 ## Configuration
 
-Run `node tools/lint-checks/docs-links.ts` from a checkout with Node 26. The lint runner discovers the script by filename. It validates relative and repository-root paths, images, reference definitions, Markdown fragments, literal pnpm script invocations, and literal `node tools/…` paths. It resolves scripts from the nearest package manifest above the document or the workspace selected by an exact package name or `./workspace` filter. Quoting a literal filter does not change how it resolves.
+Run `node tools/lint-checks/docs-links.ts` from a checkout with Node 26. The lint runner discovers the script by filename. It validates relative and repository-root paths, images, reference definitions, Markdown fragments and GitHub source line anchors, literal pnpm script invocations, and literal `node tools/…` paths. It resolves scripts from the nearest package manifest above the document (including package READMEs for consumers) or the workspace selected by a literal package name or `./workspace` filter. Quoting a literal filter does not change how it resolves. Implicit pnpm commands also accept locally installed binaries.
 
 The check scans all tracked and non-ignored untracked Markdown files in the checkout. It checks incoming links from unchanged documents when targets move or anchors change.
 
@@ -30,4 +30,8 @@ On Node 26.15.0, seven interleaved runs over 107 Markdown files had a median wal
 
 ## Exceptions
 
-The check uses a small parser for the Markdown forms in this repository. External URLs, links in fenced samples, dynamic workspace selectors, and shell command expansions are outside its scope. It checks missing reference labels only when the document contains a reference definition and the bracketed text resembles a link. It skips fragment validation when an unrecognized HTML entity makes the target’s anchors uncertain. It reads commands as text. The existing privacy check handles personal paths.
+The check uses a small parser for the Markdown forms in this repository. External URLs, links in fenced samples, dynamic or ambiguous workspace selectors, and shell command expansions are outside its scope. Commands following another command on the same line or code span, pnpm options before the command other than the supported silent and filter options, and raw HTML link and image targets are not checked. Uppercase and angle-bracket script placeholders are skipped. It checks missing reference labels only when the document contains a reference definition and the bracketed text resembles a link. It skips fragment validation when an unrecognized HTML entity makes the target’s anchors uncertain. It reads commands as text. The existing privacy check handles personal paths.
+
+### Bypass
+
+Removing a documentation reference also removes its validation; this check cannot determine whether the documentation still describes the intended workflow. Review and behavioral tests must detect missing documentation or weakened behavior.

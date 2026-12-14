@@ -3,6 +3,16 @@ import { test } from "node:test";
 
 import { readMarkdown } from "./markdown.ts";
 
+void test("retains unique anchors and multiline spans in large repetitive documents", () => {
+  const headings = readMarkdown("# same\n".repeat(20000));
+  assert.equal(headings.anchors.size, 20000);
+  assert.ok(headings.anchors.has("same-19999"));
+  const spans = readMarkdown("`a\n".repeat(20000) + "[guide](guide.md)\n");
+  assert.deepEqual(spans.links, [{ value: "guide.md", line: 20001 }]);
+  const collision = readMarkdown("# x\n# x-1\n# x\n# x\n");
+  assert.deepEqual([...collision.anchors], ["x", "x-1", "x-2", "x-3"]);
+});
+
 void test("reads local inline, image and reference destinations outside code", () => {
   const document = readMarkdown(
     [
