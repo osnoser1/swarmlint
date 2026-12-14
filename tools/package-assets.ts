@@ -4,12 +4,20 @@ const pkg = new URL("../packages/swarmready/", import.meta.url);
 const dist = new URL("dist/", pkg);
 const staging = new URL(".pack/", pkg);
 
-if (process.argv[2] === "--clean") {
+export function stripPackageManifest(manifest: Record<string, unknown>): Record<string, unknown> {
+  const result = { ...manifest };
+  delete result.scripts;
+  delete result.devDependencies;
+  delete result.publishConfig;
+  return result;
+}
+
+if (import.meta.main && process.argv[2] === "--clean") {
   await Promise.all([
     rm(dist, { recursive: true, force: true }),
     rm(staging, { recursive: true, force: true }),
   ]);
-} else {
+} else if (import.meta.main) {
   await cp(new URL("src/policy/", pkg), new URL("policy/", dist), { recursive: true });
   await mkdir(new URL("presets/", staging), { recursive: true });
 
@@ -17,11 +25,9 @@ if (process.argv[2] === "--clean") {
     string,
     unknown
   >;
-  delete manifest.scripts;
-  delete manifest.devDependencies;
-  delete manifest.publishConfig;
+  const packedManifest = stripPackageManifest(manifest);
   await Promise.all([
-    writeFile(new URL("package.json", staging), JSON.stringify(manifest, null, 2) + "\n"),
+    writeFile(new URL("package.json", staging), JSON.stringify(packedManifest, null, 2) + "\n"),
     cp(dist, new URL("dist/", staging), { recursive: true }),
     cp(new URL("../LICENSE", import.meta.url), new URL("LICENSE", staging)),
     cp(new URL("README.md", pkg), new URL("README.md", staging)),

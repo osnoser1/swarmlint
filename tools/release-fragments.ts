@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseOptions, reportCliError } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot, runCommand } from "./git.ts";
 import { fragments, parseFragment, type Fragment } from "./release-fragment-parser.ts";
-import { changesBuildInput } from "./release-inputs.ts";
+import { changesBuildInput, MissingYamlError } from "./release-inputs.ts";
 
 const directory = "changes/";
 const fragmentPath = /^changes\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/u;
@@ -196,7 +196,8 @@ function rootInputChanged(root: string, base: string, file: string, read: Read):
   if (!entry.startsWith("100644 ")) return true;
   try {
     return changesBuildInput(file, git(root, ["show", `${base}:${file}`]), read(file));
-  } catch {
+  } catch (error) {
+    if (error instanceof MissingYamlError) throw error;
     return true;
   }
 }
@@ -209,13 +210,14 @@ function guardedPath(
 ): string | undefined {
   const config = runCommand("git", ["show", `${base}:${configFile}`], root);
   const extra = config.status === 0 ? parseGuardedPaths(config.stdout) : [];
+  const matches = (file: string, entries: string[]) =>
+    entries.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry));
   return changed.find(
     (file) =>
-      [...defaultGuardedPaths, ...extra].some((guarded) =>
-        guarded.endsWith("/") ? file.startsWith(guarded) : file === guarded,
-      ) ||
-      ((file === "package.json" || file === "pnpm-lock.yaml") &&
-        rootInputChanged(root, base, file, read)),
+      matches(file, extra) ||
+      (file === manifest || file === "package.json" || file === "pnpm-lock.yaml"
+        ? rootInputChanged(root, base, file, read)
+        : matches(file, defaultGuardedPaths)),
   );
 }
 

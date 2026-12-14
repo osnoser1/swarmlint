@@ -55,6 +55,7 @@ function fixture(t: TestContext) {
     "release-fragments.ts",
     "release-fragment-parser.ts",
     "release-inputs.ts",
+    "package-assets.ts",
     "git.ts",
     "diagnostic.ts",
   ])

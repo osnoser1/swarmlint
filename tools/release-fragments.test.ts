@@ -55,6 +55,7 @@ function fixture(t: TestContext) {
     "release-fragments.ts",
     "release-fragment-parser.ts",
     "release-inputs.ts",
+    "package-assets.ts",
     "git.ts",
     "diagnostic.ts",
   ])
@@ -285,8 +286,7 @@ await test("requires a fragment for root package inputs and configured additiona
     "pnpm-workspace.yaml",
     ".nvmrc",
   ];
-  for (const file of inputs)
-    write(file, file === "package.json" ? '{"type":"module"}\n' : "input\n");
+  for (const file of inputs) if (file !== "tools/package-assets.ts") write(file, "input\n");
   write("release-fragments.json", '{"guarded_paths":["docs/build-input.md","external/"]}\n');
   commit();
   for (const file of [...inputs, "release-fragments.json"]) {
@@ -313,6 +313,15 @@ await test("allows a root-only Dependabot npm bump and root check scripts", (t) 
   write("package.json", rootPackage("4.11.0", "node tools/check.ts"));
   write("pnpm-lock.yaml", dependencyLock("4.11.0"));
   assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("explains how to install yaml when inspecting a changed lockfile", (t) => {
+  const { root, write, commit, fails } = fixture(t);
+  write("pnpm-lock.yaml", dependencyLock("4.10.0"));
+  commit();
+  write("pnpm-lock.yaml", dependencyLock("4.11.0"));
+  rmSync(path.join(root, "node_modules"));
+  fails(/pnpm install --frozen-lockfile/u, "--base", "HEAD");
 });
 
 function rootPackage(fastCheck: string, check = "node tools/old-check.ts") {
