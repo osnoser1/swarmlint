@@ -32,8 +32,14 @@ Name the exit call. Return an exit status to the entrypoint, throw a typed error
 
 ## Cost
 
-Oxlint 1.97.0 reported 2 diagnostics before CLI overrides, both in tooling entrypoints at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). `--debug timings` recorded 0.034 ms in one combined-rule run on `92b121a`. The base run did not report a timing row for this rule.
+Oxlint 1.97.0 reported 2 diagnostics before CLI overrides, both in tooling entrypoints at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
+
+Isolated runtime for this rule was not measured. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 
 ## Exceptions
 
 An entrypoint needing immediate termination must document why normal shutdown is insufficient.
+
+## Bypass
+
+Exercise success and failure in a child process and assert the exit status, final output and required cleanup.

@@ -37,7 +37,9 @@ A sibling audit counted 279 re-exports in 92 application indexes. An Oxlint 1.97
 
 ## Exceptions
 
-Exclude documented package endpoints using `excludeFiles` in the same override. Keep each public surface limited to its supported contract. Apply exceptions in reviewed configuration.
+Use a later override to set `swarmready/no-internal-barrels` to `off` for exact public entry paths listed in the consumer's package exports. Keep each public surface limited to its supported contract. Apply exceptions in reviewed configuration.
+
+A consumer loaded the packaged 0.3.1 base preset and added an exact override for its exported `src/public/index.ts`. A matching re-export in `src/internal/index.ts` produced one diagnostic with Oxlint 1.97.0. The public file produced zero, and the Node 26 consumer could import the public export by package name.
 
 ### Limits
 

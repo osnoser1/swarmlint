@@ -30,8 +30,14 @@ Name the import and show the cycle. Move shared contracts into a leaf module or 
 
 ## Cost
 
-Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). The updated `--debug timings` profile recorded 0.013 ms for this rule. The base profile recorded 0.010 ms.
+Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
+
+Isolated runtime for this rule was not measured. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 
 ## Exceptions
 
 Resolve the edge structurally. For a type-only cycle, use explicit type imports where appropriate and follow the workspace's rules for its type graph.
+
+## Bypass
+
+Check the configured graph after moving an import behind a helper. Run a cold-start test of the affected entrypoints to detect cycle-induced initialization failures.

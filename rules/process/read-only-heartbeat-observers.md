@@ -27,7 +27,11 @@ A sibling repo's PR #1770 (issues #1735 and #1742) changed two heartbeat tests t
 
 ## Cost
 
-The incident fix kept the original blocked deadline and used the same tests for the before and after measurements. The guard's wall time and false positives outside the sibling repo's schema and globs remain unmeasured. Keep the portable check advisory pending that measurement.
+A replay of the sibling's PR #1770 ran the production worker under Bun 1.4.3 against a file-backed ledger in WAL mode. The observer saw a later committed heartbeat while the calling thread was blocked. Stopping the worker failed the readiness test. An explicit writer lock made the old reset fail with `SQLITE_BUSY` while a reader could still sample the committed value.
+
+On a 12-file paired isolation fixture with one lint thread, Oxlint 1.97.0 took a median 82.2 ms with the heartbeat check disabled and 87.2 ms enabled, over 11 interleaved runs per setting after warm-up. The paired median delta was +5.6 ms. The median `--debug timings` callback total was 1.5 ms over 9 calls when enabled and zero when disabled.
+
+The local globs picked up a new observer support file automatically. The check produced three findings: one expected live reset and two false positives for the same literal reset during pre-start seeding and deliberate contention. It accepted the read-only observer and missed a parameterized live reset. A portable check still needs to distinguish writes by lifecycle and intent and be measured on a second consumer.
 
 ## Exceptions
 
