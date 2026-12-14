@@ -7,6 +7,8 @@ import { checkPrBody } from "./pr-body.ts";
 import { syncPresets } from "./presets.ts";
 import { checkPrivacyFiles, termsFromEnvironment } from "./privacy.ts";
 import { readCatalog } from "./schema.ts";
+import { checkPolicyCatalog } from "./schema/policy.ts";
+import { checkTrackedPaths } from "./schema/privacy-paths.ts";
 
 const usage = "node tools/check.ts [--full] [--json] [--pr-body <file>] [--pr-sections <file>]";
 const categoryLimit = 10;
@@ -41,8 +43,9 @@ async function main(): Promise<void> {
   const { errors, presets } = await readCatalog(root);
   const presetErrors = errors.length === 0 ? await syncPresets(root, presets, false) : [];
   const { terms, skipped } = await termsFromEnvironment();
+  const trackedPaths = gitFiles(root);
   const files = await Promise.all(
-    gitFiles(root).map(async (pathname) => ({
+    trackedPaths.map(async (pathname) => ({
       pathname,
       contents: await readFile(path.join(root, pathname)),
     })),
@@ -51,12 +54,16 @@ async function main(): Promise<void> {
   if (skipped)
     console.error("swarmready-check(privacy): private-term scan skipped (no terms file found).");
 
-  const privacyErrors = checkPrivacyFiles(files, terms);
+  const privacyErrors = [
+    ...checkTrackedPaths(trackedPaths, terms),
+    ...checkPrivacyFiles(files, terms),
+  ];
   const manifest = JSON.parse(
     await readFile(path.join(root, "packages/swarmready/package.json"), "utf8"),
   ) as { version: string };
   const versionErrors = await checkDocumentation(root, manifest.version);
-  const categories = [errors, presetErrors, privacyErrors, versionErrors];
+  const policyErrors = await checkPolicyCatalog(root);
+  const categories = [errors, presetErrors, privacyErrors, versionErrors, policyErrors];
   const count = categories.reduce((total, category) => total + category.length, 0);
   if (count === 0) {
     if (values.json === true) console.log(JSON.stringify({ check: "repository", severity: "ok" }));

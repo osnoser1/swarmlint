@@ -36,7 +36,10 @@ export function getSuppression(node: Comment): Suppression | undefined {
 }
 
 export function reportDisable(
-  context: Pick<Context, "report"> & { sourceCode: Pick<Context["sourceCode"], "lines"> },
+  context: Pick<Context, "report"> & {
+    filename?: string;
+    sourceCode: Pick<Context["sourceCode"], "lines">;
+  },
   directive: Suppression,
   message: string,
 ): void {
@@ -47,6 +50,6 @@ export function reportDisable(
   const { line, column } = directive.node.loc.start;
   context.report({
     loc: { start: end, end },
-    message: `${message} Directive at ${line}:${column + 1}.`,
+    message: `${message} Directive at ${line}:${column + 1}${/\.(?:vue|svelte|astro)$/iu.test(context.filename ?? "") ? " in the <script> block" : ""}.`,
   });
 }

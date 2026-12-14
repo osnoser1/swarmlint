@@ -45,11 +45,15 @@ jobs:
       - name: Prepare private terms
         env:
           SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
+          REQUIRE_PRIVATE_TERMS: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           if [ -n "$SWARMREADY_PRIVATE_TERMS" ]; then
             terms_file=$(mktemp)
             printf '%s' "$SWARMREADY_PRIVATE_TERMS" > "$terms_file"
             echo "SWARMREADY_PRIVATE_TERMS_FILE=$terms_file" >> "$GITHUB_ENV"
+          elif [ "$REQUIRE_PRIVATE_TERMS" = "true" ]; then
+            echo "Private-term scan requires the SWARMREADY_PRIVATE_TERMS secret for same-repository pull requests." >&2
+            exit 1
           else
             echo "Private-term scan skipped: secret is empty."
           fi
@@ -73,3 +77,9 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           SWARMREADY_COMMIT_TYPES: ${{ vars.SWARMREADY_COMMIT_TYPES }}
         run: node tools/commit-subject.ts --commit-range "${PR_BASE}..${PR_HEAD}" --pr-title="$PR_TITLE"
+      - name: Remove private terms file
+        if: always()
+        run: |
+          if [ -n "${SWARMREADY_PRIVATE_TERMS_FILE:-}" ]; then
+            rm -f "$SWARMREADY_PRIVATE_TERMS_FILE"
+          fi

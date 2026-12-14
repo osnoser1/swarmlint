@@ -79,3 +79,23 @@ void test("reporting arbitrary suppression comments never throws", () => {
     { seed: 2_526, numRuns: 500 },
   );
 });
+
+void test("identifies positions inside single-file component script blocks", () => {
+  for (const filename of ["fixture.vue", "fixture.svelte", "fixture.astro"]) {
+    let message = "";
+    const directive = getSuppression(comment("Block", " oxlint-disable "));
+    assert.ok(directive);
+    reportDisable(
+      {
+        filename,
+        sourceCode: { lines: ["fixture"] },
+        report(report) {
+          message = String(report.message);
+        },
+      },
+      directive,
+      "Remove it.",
+    );
+    assert.match(message, /Directive at 1:1 in the <script> block\./u);
+  }
+});
