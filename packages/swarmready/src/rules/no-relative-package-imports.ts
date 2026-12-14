@@ -31,9 +31,10 @@ function pnpmPackages(source: string): string[] {
   const patterns: string[] = [];
   for (const line of lines.slice(header + 1)) {
     if (/^\s*(?:#.*)?$/u.test(line)) continue;
+    if (/^\S/u.test(line) && !/^-\s/u.test(line)) break;
     const item =
-      /^\s*-\s+(?:'((?:[^']|'')*)'|"([^"\\]*)"|([^'"&*!>|[\]{][^#]*?))\s*(?:\s+#.*)?$/u.exec(line);
-    if (item === null) break;
+      /^\s*-\s+(?:'((?:[^']|'')*)'|"([^"\\]*)"|([^'"&*!>|[\]{].*?))\s*(?:\s+#.*)?$/u.exec(line);
+    if (item === null) continue;
     const pattern = item[1]?.replaceAll("''", "'") ?? item[2] ?? item[3];
     if (pattern !== undefined) patterns.push(pattern);
   }

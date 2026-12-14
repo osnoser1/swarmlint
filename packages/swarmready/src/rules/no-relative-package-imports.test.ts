@@ -116,6 +116,71 @@ pnpm.invalid(
 );
 pnpm.valid("excluded pnpm workspace member", 'import "./packages/excluded/src/a.ts";');
 
+const pnpmHash = ruleHarness("no-relative-package-imports", undefined, false, {
+  files: {
+    "package.json": '{"private":true}',
+    "pnpm-workspace.yaml": `packages:
+  - packages/*#x
+  - packages/* # comment
+  - '!packages/ignored'
+  - 'quoted/*#x'
+  - "double/*#x"
+`,
+    "packages/member#x/package.json": "{}",
+    "packages/member#x/src/a.ts": "export {};",
+    "packages/member/package.json": "{}",
+    "packages/ignored/package.json": "{}",
+    "quoted/member#x/package.json": "{}",
+    "quoted/member#x/src/a.ts": "export {};",
+    "double/member#x/package.json": "{}",
+    "double/member#x/src/a.ts": "export {};",
+  },
+});
+pnpmHash.invalid(
+  "unquoted hash in workspace scalar",
+  'import.meta.glob("./packages/*#x/src/*.ts");',
+  "Use the target package's public entry point",
+);
+pnpmHash.invalid(
+  "pattern after unquoted hash and inline comment",
+  'import "./packages/member/src/a.ts";',
+  "Use the target package's public entry point",
+);
+pnpmHash.valid("exclusion after unquoted hash", 'import "./packages/ignored/src/a.ts";');
+pnpmHash.invalid(
+  "single quoted hash",
+  'import.meta.glob("./quoted/*#x/src/*.ts");',
+  "Use the target package's public entry point",
+);
+pnpmHash.invalid(
+  "double quoted hash",
+  'import.meta.glob("./double/*#x/src/*.ts");',
+  "Use the target package's public entry point",
+);
+
+const pnpmUnsupported = ruleHarness("no-relative-package-imports", undefined, false, {
+  files: {
+    "package.json": '{"private":true}',
+    "pnpm-workspace.yaml": `packages:
+  - packages/*
+  - [unsupported]
+  - '!packages/ignored'
+other:
+  - other/*
+`,
+    "packages/member/package.json": "{}",
+    "packages/ignored/package.json": "{}",
+    "other/after/package.json": "{}",
+  },
+});
+pnpmUnsupported.invalid(
+  "included before unsupported item",
+  'import "./packages/member/src/a.ts";',
+  "Use the target package's public entry point",
+);
+pnpmUnsupported.valid("next section is not read", 'import "./other/after/src/a.ts";');
+pnpmUnsupported.valid("exclusion after unsupported item", 'import "./packages/ignored/src/a.ts";');
+
 ruleHarness("no-relative-package-imports", undefined, false, {
   files: {
     "package.json": '{"name":"outer"}',
