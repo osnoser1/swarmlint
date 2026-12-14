@@ -58,6 +58,10 @@ function git(args: string[], cwd: string): string {
 function localChanges(base: string) {
   const root = git(["rev-parse", "--show-toplevel"], process.cwd()).trimEnd();
   const mergeBase = git(["merge-base", "--", base, "HEAD"], root).trim();
+  const baseCommit = git(
+    ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`],
+    root,
+  ).trim();
   const branch = git(["branch", "--show-current"], root).trimEnd();
   const head = git(["rev-parse", "HEAD"], root).trim();
   const diffArgs = ["diff", "--name-only", "--no-renames", "-z"];
@@ -68,7 +72,22 @@ function localChanges(base: string) {
     ...(committed + staged + unstaged).split("\0").filter(Boolean),
     ...gitFiles(root, ["--others", "--exclude-standard"]),
   ]);
-  return { root, branch, head, paths };
+  return { root, branch, head, baseCommit, paths };
+}
+
+function isOwnAncestor(
+  pull: Pull,
+  local: ReturnType<typeof localChanges>,
+  repository: string,
+): boolean {
+  if (
+    pull.headRepository?.nameWithOwner !== repository ||
+    !/^(?:[a-f\d]{40}|[a-f\d]{64})$/u.test(pull.headRefOid)
+  )
+    return false;
+  const ancestor = (target: string) =>
+    runCommand("git", ["merge-base", "--is-ancestor", pull.headRefOid, target], local.root).status;
+  return ancestor(local.baseCommit) === 1 && ancestor(local.head) === 0;
 }
 
 async function openPulls(root: string) {
@@ -104,6 +123,15 @@ interface Overlap {
   files: string[];
 }
 
+function isOwnPull(pull: Pull | null, local: ReturnType<typeof localChanges>, repository: string) {
+  return (
+    pull?.headRefOid === local.head ||
+    (local.branch !== "" &&
+      pull?.headRefName === local.branch &&
+      pull.headRepository?.nameWithOwner === repository)
+  );
+}
+
 function reportOverlaps(
   local: ReturnType<typeof localChanges>,
   remote: Awaited<ReturnType<typeof openPulls>>,
@@ -111,13 +139,7 @@ function reportOverlaps(
   const overlaps: Overlap[] = [];
   let incomplete = remote.incomplete;
   for (const pull of remote.pulls) {
-    if (
-      pull?.headRefOid === local.head ||
-      (local.branch !== "" &&
-        pull?.headRefName === local.branch &&
-        pull.headRepository?.nameWithOwner === remote.repository)
-    )
-      continue;
+    if (isOwnPull(pull, local, remote.repository)) continue;
     const files = pull?.files;
     const nodes = files?.nodes;
     if (
@@ -134,7 +156,8 @@ function reportOverlaps(
     const shared = nodes
       .flatMap((file) => (file !== null && local.paths.has(file.path) ? [file.path] : []))
       .sort();
-    if (shared.length > 0) overlaps.push({ number: pull.number, files: shared });
+    if (shared.length > 0 && !isOwnAncestor(pull, local, remote.repository))
+      overlaps.push({ number: pull.number, files: shared });
   }
   printOverlaps(overlaps, incomplete);
 }

@@ -116,6 +116,49 @@ void test("excludes the current pull by commit on a renamed branch and detached 
   assert.deepEqual([detached.status, detached.stdout, detached.stderr], [0, renamed.stdout, ""]);
 });
 
+void test("excludes same-repository ancestors ahead of base but reports other overlaps", (t) => {
+  const repo = fixture(t);
+  const base = repo.git("rev-parse", "main").toString().trim();
+  const commit = (message: string) =>
+    repo.git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=noreply@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "--allow-empty",
+      "-m",
+      message,
+    );
+  writeFileSync(path.join(repo.cwd, "a"), "new");
+  repo.git("add", "a");
+  commit("remote PR head");
+  const headRefOid = repo.git("rev-parse", "HEAD").toString().trim();
+  commit("unpushed work");
+  repo.git("branch", "-m", "renamed");
+  repo.git("switch", "-c", "unrelated", "main");
+  commit("unrelated work");
+  const unrelatedHead = repo.git("rev-parse", "HEAD").toString().trim();
+  repo.git("switch", "renamed");
+  const result = repo.run(
+    response([
+      { ...pull(1, ["a"], "remote-feature"), headRefOid },
+      { ...pull(2, ["a"]), headRefOid: base },
+      { ...pull(3, ["a"]), headRefOid, headRepository: { nameWithOwner: "fork/project" } },
+      { ...pull(4, ["a"]), headRefOid: unrelatedHead },
+      { ...pull(5, ["a"]), headRefOid: "f".repeat(40) },
+    ]),
+  );
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout, /#1\b/u);
+  for (const number of [2, 3, 4, 5]) assert.match(result.stdout, new RegExp(`#${number}\\b`, "u"));
+  assert.equal(result.stderr, "");
+});
+
 void test("bounds file and pull output even when results are incomplete", (t) => {
   const repo = fixture(t);
   const paths = ["a", "b", "c", "d", "e", "f", "g"];
