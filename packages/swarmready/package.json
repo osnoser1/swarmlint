@@ -19,7 +19,8 @@
     "directory": "packages/swarmready"
   },
   "bin": {
-    "swarmready-agent-guard": "./dist/agent-guard/cli.js"
+    "swarmready-agent-guard": "./dist/agent-guard/cli.js",
+    "swarmready-hotspots": "./dist/hotspots/cli.js"
   },
   "files": [
     "dist/",

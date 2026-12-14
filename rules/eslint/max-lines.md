@@ -33,7 +33,7 @@ Print the path, line count and limit. Split the file at a responsibility boundar
 
 ## Evidence
 
-[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-lines). A sibling repo #740 and #744 adopted owner-selected limits of 400 source and 600 test code lines for navigation and agent reading cost. Five paired lint runs showed no measurable wall-time change. The value 400 itself was not varied or measured. For conflict exposure, split hot shared edit points by ownership; see [no central lists](../process/no-central-lists.md).
+[Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-lines). A sibling repo #740 and #744 adopted owner-selected limits of 400 source and 600 test code lines for navigation and agent reading cost. Five paired lint runs showed no measurable wall-time change. The value 400 itself was not varied or measured. For conflict exposure, use the [hotspot check](../process/split-hot-edit-points.md) to find shared edit points to split by ownership, and keep independently edited entries out of [central lists](../process/no-central-lists.md).
 
 ## Cost
 

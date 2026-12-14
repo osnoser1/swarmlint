@@ -144,6 +144,10 @@ Use this suffix only for helpers owned by unit tests. Keep helpers shared with p
 
 After installation, `node_modules/@swarm-ax/swarmready/catalog.md` lists checks, templates, and CI practices alongside lint rules, including discouraged entries. Follow the Configuration links for adoption guidance, or browse [`rules/`](https://github.com/swarm-ax/swarmready/tree/main/rules) on GitHub.
 
+## Find shared edit points
+
+Run `pnpm exec swarmready-hotspots` to find files touched by at least four commits within 48 hours across the last 100 first-parent commits of the local default branch. Review shared registries, internal indexes, lists, baselines, and test suites before splitting work by owner. The check runs offline and is advisory by default. Use `--help` to see the window, ref, threshold, and blocking options. See [the hotspot check](../rules/process/split-hot-edit-points.md) for how to interpret the results.
+
 ## Measure and migrate
 
 1. Run the installed binary from the directory containing the config and record the diagnostic counts and elapsed time. Repeat with the current configuration for comparison. The report contains diagnostics even when lint exits with failures. Run the counting command separately after lint completes.
