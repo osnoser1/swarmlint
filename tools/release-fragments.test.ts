@@ -97,7 +97,7 @@ await test("independent fragments merge and produce a deterministic sectioned 0.
   assert.match(breaking, /^changes\/topic-a-[a-f0-9-]{36}\.md$/u);
   commit();
   git("switch", "-qc", "topic-a", "main");
-  const patch = ok("--add", "patch", "Fixed", "Repair output.");
+  const patch = ok("--add", "patch", "Fixed", "Repair release output.");
   assert.notEqual(breaking, patch);
   ok("--add", "skip", "Changed", "Refactor tests only.");
   commit();
@@ -108,7 +108,7 @@ await test("independent fragments merge and produce a deterministic sectioned 0.
   assert.equal(ok("--base", "HEAD"), "");
   assert.equal(
     readFileSync(path.join(root, "CHANGELOG.md"), "utf8"),
-    "# Changelog\n\n## 0.3.0\n\n### Changed\n\n- Replace the old API.\n\n### Fixed\n\n- Repair output.\n\n" +
+    "# Changelog\n\n## 0.3.0\n\n### Changed\n\n- Replace the old API.\n\n### Fixed\n\n- Repair release output.\n\n" +
       initialChangelog.slice("# Changelog\n\n".length),
   );
   const release = git("diff", "HEAD");
@@ -117,4 +117,85 @@ await test("independent fragments merge and produce a deterministic sectioned 0.
   assert.equal(git("diff", "HEAD"), release);
   writeFileSync(path.join(root, "CHANGELOG.md"), initialChangelog);
   fails(/outside a generated release/u, "--base", "HEAD");
+});
+
+await test("rejects placeholder and malformed release notes in staged fragments", (t) => {
+  const { git, write, ok, fails } = fixture(t);
+  const file = ok("--add", "patch", "Fixed", "Repair release output.");
+  for (const body of [
+    "TODO",
+    "x",
+    "- TODO: Fill later",
+    "- tbd give details",
+    "- ...",
+    "- Repair output <!-- internal -->",
+    "- x",
+    "- Repair release output.\nSecond line without a bullet",
+  ]) {
+    write(file, `---\nbump: patch\nsection: Fixed\n---\n\n${body}\n`);
+    git("add", "--", file);
+    fails(/changelog bullets.*pnpm changes:add/u, "--base", "HEAD");
+  }
+  write(
+    file,
+    "---\nbump: patch\nsection: Fixed\n---\n\n- Repair release output.\n\n- Preserve changelog format.\n",
+  );
+  git("add", "--", file);
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("diagnoses a stale generated release against the proposed merge parent", (t) => {
+  const { git, commit, ok, fails } = fixture(t);
+  ok("--add", "patch", "Fixed", "Repair release output.");
+  commit();
+  git("switch", "-qc", "release");
+  ok("--prepare");
+  commit();
+  git("switch", "main");
+  ok("--add", "minor", "Added", "Add release sections.");
+  commit();
+  const regenerate = /base advanced.*node tools\/release-fragments\.ts --prepare/u;
+  git("switch", "release");
+  fails(regenerate, "--base", "main");
+  git("switch", "main");
+  git("merge", "--no-ff", "--no-edit", "release");
+  fails(regenerate, "--base", "HEAD^1");
+});
+
+await test("truncates long branch slugs before appending a UUID", (t) => {
+  const { git, ok } = fixture(t);
+  git("switch", "-qc", `${"a".repeat(59)}-${"b".repeat(110)}/${"c".repeat(110)}`);
+  const file = ok("--add", "patch", "Fixed", "Repair release output.");
+  assert.match(file, /^changes\/a{59}-[a-f0-9-]{36}\.md$/u);
+});
+
+await test("requires a fragment for root package inputs and configured additional paths", (t) => {
+  const { root, git, write, commit, ok, fails } = fixture(t);
+  const inputs = [
+    "LICENSE",
+    "tools/package-assets.ts",
+    "tsconfig.json",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".nvmrc",
+  ];
+  for (const file of inputs)
+    write(file, file === "package.json" ? '{"type":"module"}\n' : "input\n");
+  write("release-fragments.json", '{"guarded_paths":["docs/build-input.md","external/"]}\n');
+  commit();
+  for (const file of [...inputs, "release-fragments.json"]) {
+    write(file, readFileSync(path.join(root, file), "utf8") + "\n");
+    fails(/missing change fragment/u, "--base", "HEAD");
+    git("restore", "--", file);
+  }
+  write("release-fragments.json", '{"guarded_paths":[]}\n');
+  mkdirSync(path.join(root, "docs"));
+  write("docs/build-input.md", "custom input\n");
+  fails(/missing change fragment/u, "--base", "HEAD");
+  git("restore", "release-fragments.json");
+  fails(/docs\/build-input\.md: missing change fragment/u, "--base", "HEAD");
+  ok("--add", "patch", "Fixed", "Update build input.");
+  git("add", ".");
+  assert.equal(ok("--base", "HEAD"), "");
 });

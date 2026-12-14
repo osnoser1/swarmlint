@@ -10,6 +10,20 @@ const fragmentPath = /^changes\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/u;
 const packageDir = "packages/swarmready/";
 const manifest = `${packageDir}package.json`;
 const changelog = "CHANGELOG.md";
+const configFile = "release-fragments.json";
+const defaultGuardedPaths = [
+  packageDir,
+  "LICENSE",
+  "tools/package-assets.ts",
+  "tsconfig.json",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  ".nvmrc",
+  ".gitattributes",
+  ".github/workflows/release.yml",
+  configFile,
+];
 const levels = ["patch", "minor", "major"];
 const sections = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
 const addCommand = "pnpm changes:add <bump> <section> <summary>";
@@ -23,7 +37,7 @@ interface Fragment {
   file: string;
   level: number;
   section: string;
-  body: string;
+  bullets: string[];
 }
 
 function git(root: string, args: string[]): string {
@@ -56,9 +70,32 @@ function parseFragment(file: string, content: string): Fragment {
   const body = match?.[3]?.trim() ?? "";
   if (!fragmentPath.test(file) || !sections.includes(section) || body === "")
     throw new Error(`${file}: invalid change fragment. ${fragmentHelp}`);
-  if (bump === "skip" && (body.match(/[\p{L}\p{N}]+/gu)?.length ?? 0) < 3)
-    throw new Error(`${file}: explain the skip in at least three words. ${fragmentHelp}`);
-  return { file, level: levels.indexOf(bump), section, body };
+  if (bump === "skip") {
+    if (wordCount(body) < 3)
+      throw new Error(`${file}: explain the skip in at least three words. ${fragmentHelp}`);
+    return { file, level: -1, section, bullets: [] };
+  }
+  const bullets = body
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter(Boolean);
+  if (
+    bullets.some(
+      (line) =>
+        !line.startsWith("- ") ||
+        line.includes("<!--") ||
+        /^- (?:TODO\b|TBD\b|\.\.\.$)/iu.test(line) ||
+        wordCount(line) < 3,
+    )
+  )
+    throw new Error(
+      `${file}: write changelog bullets with at least three words each. ${fragmentHelp}`,
+    );
+  return { file, level: levels.indexOf(bump), section, bullets };
+}
+
+function wordCount(text: string): number {
+  return text.match(/[\p{L}\p{N}]+/gu)?.length ?? 0;
 }
 
 function fragments(files: string[], read: Read): Fragment[] {
@@ -69,9 +106,22 @@ function add(root: string, [bump, section, summary, ...extra]: string[]) {
   if (bump === undefined || section === undefined || summary === undefined || extra.length > 0)
     throw new Error(fragmentHelp);
   const branch = git(root, ["branch", "--show-current"]).trim().toLowerCase();
-  const slug = branch.replaceAll(/[^a-z0-9]+/gu, "-").replaceAll(/^-|-$/gu, "");
+  const slug = branch
+    .replaceAll(/[^a-z0-9]+/gu, "-")
+    .slice(0, 60)
+    .replaceAll(/^-|-$/gu, "");
   const file = `${directory}${slug === "" ? "change" : slug}-${randomUUID()}.md`;
-  const content = `---\nbump: ${bump}\nsection: ${section}\n---\n\n${summary.trim()}\n`;
+  const body =
+    bump === "skip"
+      ? summary.trim()
+      : summary
+          .trim()
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => `- ${line}`)
+          .join("\n");
+  const content = `---\nbump: ${bump}\nsection: ${section}\n---\n\n${body}\n`;
   parseFragment(file, content);
   mkdirSync(path.join(root, directory), { recursive: true });
   writeFileSync(path.join(root, file), content, { flag: "wx" });
@@ -106,7 +156,7 @@ function releaseFiles(pending: Fragment[], read: Read) {
   const entries = sections.flatMap((section) => {
     const bullets = pending
       .filter((fragment) => fragment.level >= 0 && fragment.section === section)
-      .map(({ body }) => `- ${body.replaceAll("\n", "\n  ")}`);
+      .flatMap((fragment) => fragment.bullets);
     return bullets.length === 0 ? [] : [`### ${section}\n\n${bullets.join("\n")}`];
   });
   pkg.version = version;
@@ -119,24 +169,65 @@ function releaseFiles(pending: Fragment[], read: Read) {
   };
 }
 
-function checkRelease(root: string, base: string, changed: string[], read: Read) {
+function checkRelease(
+  root: string,
+  refs: { base: string; tip: string },
+  changed: string[],
+  read: Read,
+) {
   const edited = changed.includes(changelog) ? changelog : manifest;
-  const baseRead = (file: string) => git(root, ["show", `${base}:${file}`]);
-  const pending = fragments(
-    paths(git(root, ["ls-tree", "-rz", "--name-only", base, "--", directory])),
-    baseRead,
-  );
-  const manualEdit = `${edited}: edited outside a generated release. Restore the edited files and run ${addCommand}, or regenerate a release with node tools/release-fragments.ts --prepare.`;
-  if (!pending.some(({ level }) => level >= 0)) throw new Error(manualEdit);
-  const release = releaseFiles(pending, baseRead);
-  const expected = [...Object.keys(release.files), ...pending.map(({ file }) => file)].sort();
+  const baseRead = (file: string) => git(root, ["show", `${refs.base}:${file}`]);
+  const pending = paths(git(root, ["ls-tree", "-rz", "--name-only", refs.base, "--", directory]));
   const tracked = new Set(gitFiles(root, ["--", directory]));
-  if (
-    changed.join("\0") !== expected.join("\0") ||
-    Object.entries(release.files).some(([file, content]) => read(file) !== content) ||
-    pending.some(({ file }) => tracked.has(file))
-  )
-    throw new Error(manualEdit);
+  const consumed = pending.filter((file) => !tracked.has(file));
+  const expected = [manifest, changelog, ...consumed].sort();
+  if (changed.join("\0") === expected.join("\0")) {
+    const notes = fragments(consumed, baseRead);
+    if (notes.some(({ level }) => level >= 0)) {
+      const release = releaseFiles(notes, baseRead);
+      if (Object.entries(release.files).every(([file, content]) => read(file) === content)) {
+        if (refs.base === refs.tip && consumed.length === pending.length) return;
+        throw new Error(
+          "The base advanced. Regenerate the release from current main with node tools/release-fragments.ts --prepare.",
+        );
+      }
+    }
+  }
+  throw new Error(
+    `${edited}: edited outside a generated release. Restore the edited files and run ${addCommand}.`,
+  );
+}
+
+function parseGuardedPaths(content: string): string[] {
+  try {
+    const config = JSON.parse(content) as { guarded_paths?: unknown } | null;
+    const entries = config?.guarded_paths;
+    if (
+      Array.isArray(entries) &&
+      entries.every(
+        (entry): entry is string =>
+          typeof entry === "string" &&
+          /^(?:[\w.-]+\/)*[\w.-]+\/?$/u.test(entry) &&
+          !entry.split("/").some((part) => part === "." || part === ".."),
+      )
+    )
+      return entries;
+  } catch {
+    // Share the repair message with invalid path entries.
+  }
+  throw new Error(
+    `${configFile}: set guarded_paths to an array of repository-relative files or directories ending in /.`,
+  );
+}
+
+function guardedPath(root: string, base: string, changed: string[]): string | undefined {
+  const config = runCommand("git", ["show", `${base}:${configFile}`], root);
+  const extra = config.status === 0 ? parseGuardedPaths(config.stdout) : [];
+  return changed.find((file) =>
+    [...defaultGuardedPaths, ...extra].some((guarded) =>
+      guarded.endsWith("/") ? file.startsWith(guarded) : file === guarded,
+    ),
+  );
 }
 
 function check(root: string, ref: string, read: Read) {
@@ -151,11 +242,7 @@ function check(root: string, ref: string, read: Read) {
     version(read(manifest)) !== version(git(root, ["show", `${base}:${manifest}`]));
   const edited = changed.includes(changelog) ? changelog : versionEdited ? manifest : undefined;
   if (edited !== undefined) {
-    if (base !== tip)
-      throw new Error(
-        "The base advanced. Regenerate the release from current main with node tools/release-fragments.ts --prepare.",
-      );
-    checkRelease(root, base, changed, read);
+    checkRelease(root, { base, tip }, [...new Set([...changed, ...untracked()])].sort(), read);
     return;
   }
   const removed = paths(git(root, [...diff, "--diff-filter=D", base, "--", directory]));
@@ -174,13 +261,16 @@ function check(root: string, ref: string, read: Read) {
       `${file}: pending fragment edited. Restore it with git restore --source=${base} --staged --worktree -- ${file} and run ${addCommand} for this PR.`,
     );
   }
-  if (added.size > 0) return;
   const unstagedFiles = untracked();
-  if (![...changed, ...unstagedFiles].some((file) => file.startsWith(packageDir))) return;
+  if (changed.includes(configFile) && gitFiles(root, ["--", configFile]).includes(configFile))
+    parseGuardedPaths(read(configFile));
+  if (added.size > 0) return;
+  const guarded = guardedPath(root, base, [...changed, ...unstagedFiles]);
+  if (guarded === undefined) return;
   const unstaged = unstagedFiles.find((file) => fragmentPath.test(file));
   if (unstaged !== undefined)
     throw new Error(`${unstaged}: unstaged change fragment. Stage it with git add -- ${unstaged}.`);
-  throw new Error(`${packageDir}: missing change fragment. ${fragmentHelp}`);
+  throw new Error(`${guarded}: missing change fragment. ${fragmentHelp}`);
 }
 
 function prepare(root: string, read: Read) {

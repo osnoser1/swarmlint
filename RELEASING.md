@@ -20,7 +20,7 @@ Use an authorized npm account and complete the interactive 2FA/OTP prompt. After
 
 ## Record changes
 
-When a PR touches `packages/swarmready/`, create and stage its own release note:
+When a PR touches a published package input, create and stage its own release note:
 
 ```sh
 pnpm changes:add patch Fixed "Describe the fix for package users."
@@ -29,7 +29,14 @@ pnpm changes:add patch Fixed "Describe the fix for package users."
 The command prints the path of the new `changes/` file. Stage that path with
 `git add`. The filename uses the branch slug and a generated UUID, so concurrent
 branches can record changes independently. Keep pending fragments from other
-PRs intact.
+PRs intact. For a release note, each line of the summary becomes a Markdown
+bullet of at least three words. Replace placeholders and omit HTML comments.
+
+The check covers `packages/swarmready/` and the root files used to build and
+pack it, including `LICENSE`, `tools/package-assets.ts`, and `tsconfig.json`.
+To guard more inputs, add a root `release-fragments.json` with a
+`guarded_paths` array of exact paths or directory prefixes ending in `/`.
+CI reads the additional paths from the base commit.
 
 Use `patch` for fixes, `minor` for compatible features, `major` for breaking
 changes, or `skip` for changes that need no release note. For `skip`, give a
