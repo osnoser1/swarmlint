@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -22,6 +22,7 @@ export function ruleHarness(
   rule: string,
   options?: unknown,
   respectEslintDisableDirectives = false,
+  fixtures: Readonly<Record<string, string>> = {},
 ): Harness {
   const id = `swarmready/${rule}`;
   function run(source: string): { status: number | null; output: string } {
@@ -38,6 +39,11 @@ export function ruleHarness(
           rules: { [id]: options === undefined ? "error" : ["error", options] },
         }),
       );
+      for (const [relative, contents] of Object.entries(fixtures)) {
+        const path = join(folder, relative);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, contents);
+      }
       writeFileSync(fixture, source);
       const result = spawnSync(
         process.execPath,

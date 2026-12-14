@@ -1,0 +1,1 @@
+keep the dependency and import it through a public entry point of the target package
