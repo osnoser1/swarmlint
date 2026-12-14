@@ -37,7 +37,9 @@ replacement for the timing pattern.
 
 ## Evidence
 
-A sibling repo's PR #579 fixed four classes of flakes identified by CI history
+A sibling repo's procedure audit found 12 queue reruns in 10 days; its shared
+flaky-test issue still had no comments (PR #833). Another sibling repo's
+PR #579 fixed four classes of flakes identified by CI history
 and stress runs, pairing fixes with lint rules. Another sibling repo's PR #815
 attributed 14% of failed CI minutes to flakes and counted 44 test files with
 fixed sleeps. t3code's timing rules also target real-time waits, polling
@@ -45,10 +47,11 @@ loops, and timeout or skip changes.
 
 ## Cost
 
-The sibling procedure measures 31 lines and 2,474 bytes in its validation
+The sibling procedure measures 31 lines and 2,495 bytes in its validation
 runbook. Paired trials run the selection `2 × N` times, with `N` the chosen
 repeat count per revision. For a 15 s selection and 20 repeats
-per revision, budget 10 minutes of serial test execution. Measure the
+per revision, an illustration is 10 minutes of serial test execution; this
+is a calculation, not a measured duration. Measure the
 selection first and use the smallest set that preserves the trigger. The
 procedure adds zero runs to ordinary validation.
 
