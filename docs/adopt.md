@@ -37,6 +37,29 @@ Use `base` for TypeScript projects. Add this to the project's `.oxlintrc.json`:
 }
 ```
 
+For an existing TypeScript config, import the preset as an object and compose it with the shared config. For example, with a local `shared-oxlint.config.ts` exporting a config object:
+
+```ts
+import { fileURLToPath } from "node:url";
+
+import preset from "@swarm-ax/swarmready/presets/base.json" with { type: "json" };
+import { defineConfig, type OxlintConfig } from "oxlint";
+
+import shared from "./shared-oxlint.config.ts";
+
+const swarmready = {
+  ...preset,
+  jsPlugins: [fileURLToPath(import.meta.resolve("@swarm-ax/swarmready"))],
+} as unknown as OxlintConfig;
+
+export default defineConfig({
+  extends: [shared, swarmready],
+  ignorePatterns: ["**/node_modules/**"],
+});
+```
+
+Oxlint's TypeScript config `extends` accepts config objects, not paths. The preset's `../dist/index.js` plugin path is relative to the JSON file; after importing the object, replace it with the resolved package entry point as shown. The double assertion is needed because TypeScript widens JSON rule tuples; it bypasses static validation of the imported preset, so keep the package pin and validate with Oxlint. Later configs take precedence; check the resolved configuration when shared rules overlap.
+
 For a Node.js CLI or library, use `node-cli` to include the Node-specific rules:
 
 ```json
@@ -87,6 +110,29 @@ Run the root binary from the workspace root. The ignore pattern excludes depende
 ./node_modules/.bin/oxlint --deny-warnings .
 ```
 
+A config-shape test must inspect the resolved configuration (for example, `oxlint --print-config` or the equivalent for your Oxlint version), rather than only the raw workspace files: inherited rules may live in `extends`. A sibling repo #1170 encountered this during adoption.
+
+Isolated installs do not automatically inherit the workspace release-age policy. Copy the relevant `minimumReleaseAge` and `minimumReleaseAgeExclude` settings into each staging directory, deployment install, or Docker build context that performs its own install. Verify the effective policy for that install; copying only the lockfile is insufficient.
+
+## Unit test helpers
+
+The preset enables `swarmready/no-real-time-sleeps` for test and spec files. Opt helper files into the same rule with a naming convention reserved for unit-only helpers, for example in `.oxlintrc.json`:
+
+```json
+{
+  "extends": ["./node_modules/@swarm-ax/swarmready/presets/base.json"],
+  "ignorePatterns": ["**/node_modules/**"],
+  "overrides": [
+    {
+      "files": ["**/*.unit-support.ts"],
+      "rules": { "swarmready/no-real-time-sleeps": "error" }
+    }
+  ]
+}
+```
+
+Use this suffix only for helpers owned by unit tests. Keep helpers shared with process or integration suites outside this scope, such as `*.process-support.ts`. The preset's `*.process.test.ts` and `*.integration.test.ts` files retain their runtime exceptions; a helper's name does not inherit an exception from its callers.
+
 ## Measure and migrate
 
 1. Run the installed binary from the directory containing the config and record the diagnostic counts and elapsed time. Repeat with the current configuration for comparison. The report contains diagnostics even when lint exits with failures. Run the counting command separately after lint completes.
@@ -128,7 +174,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
 
 ## Keep the lint toolchain together
 
-In `.github/dependabot.yml`, put all three packages in the same npm update group. The preset's Oxlint peer range is `~1.97.0`, so review peer compatibility when upgrading.
+In `.github/dependabot.yml`, put all three packages in the same npm update group and apply the same cooldown to each. This keeps an exempt swarmready update from arriving before its Oxlint peers are eligible. The preset's Oxlint peer range is `~1.97.0`, so review peer compatibility when upgrading. Grouping does not guarantee that compatible releases appear together: check the proposed versions before merging. This cooldown is separate from the package manager install exemption above.
 
 ```yaml
 version: 2
@@ -139,8 +185,6 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-      exclude:
-        - "@swarm-ax/swarmready"
     groups:
       oxlint:
         patterns:
