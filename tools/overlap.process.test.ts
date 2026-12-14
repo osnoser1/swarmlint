@@ -98,6 +98,42 @@ void test("reports overlapping pulls in descending order and excludes its own pu
   assert.equal(repo.calls(), 1);
 });
 
+void test("excludes the current pull by commit on a renamed branch and detached HEAD", (t) => {
+  const repo = fixture(t);
+  writeFileSync(path.join(repo.cwd, "a"), "new");
+  const headRefOid = repo.git("rev-parse", "HEAD").toString().trim();
+  const current = { ...pull(1, ["a"], "remote-feature"), headRefOid };
+  const other = pull(2, ["a"]);
+
+  repo.git("branch", "-m", "local-feature");
+  const renamed = repo.run(response([current, other]));
+  assert.equal(renamed.status, 0);
+  assert.doesNotMatch(renamed.stdout, /#1\b/u);
+  assert.match(renamed.stdout, /#2\b/u);
+
+  repo.git("switch", "--detach");
+  const detached = repo.run(response([current, other]));
+  assert.deepEqual([detached.status, detached.stdout, detached.stderr], [0, renamed.stdout, ""]);
+});
+
+void test("bounds file and pull output even when results are incomplete", (t) => {
+  const repo = fixture(t);
+  const paths = ["a", "b", "c", "d", "e", "f", "g"];
+  for (const file of paths) writeFileSync(path.join(repo.cwd, file), "new");
+  const pulls = Array.from({ length: 10 }, (_, index) => pull(index + 1, paths));
+  const result = repo.run(response(pulls, true));
+  assert.equal(result.status, 0);
+  const lines = result.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 9);
+  assert.match(
+    lines[0] ?? "",
+    /#1 shares "a", "b", "c", "d", "e" \+2 more.*gh pr diff 1.*rebase/iu,
+  );
+  assert.match(lines[7] ?? "", /#8\b/u);
+  assert.match(lines[8] ?? "", /\+2 more PRs$/u);
+  assert.match(result.stderr, /^.*incomplete.*\n$/u);
+});
+
 void test("is silent for disjoint pulls and does not query a clean branch", (t) => {
   const repo = fixture(t);
   const clean = repo.run(response([]));

@@ -1,6 +1,9 @@
 import { printReport } from "./diagnostic.ts";
 import { gitFiles, runCommand, runCommandAsync } from "./git.ts";
 
+const maxReportedPulls = 8;
+const maxReportedFiles = 5;
+
 const query = `
 query OverlappingPulls($owner: String!, $repo: String!) {
   rateLimit { cost }
@@ -55,7 +58,7 @@ function git(args: string[], cwd: string): string {
 function localChanges(base: string) {
   const root = git(["rev-parse", "--show-toplevel"], process.cwd()).trimEnd();
   const mergeBase = git(["merge-base", "--", base, "HEAD"], root).trim();
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], root).trim();
+  const branch = git(["branch", "--show-current"], root).trimEnd();
   const head = git(["rev-parse", "HEAD"], root).trim();
   const diffArgs = ["diff", "--name-only", "--no-renames", "-z"];
   const committed = git([...diffArgs, mergeBase, "HEAD", "--"], root);
@@ -96,16 +99,23 @@ async function openPulls(root: string) {
   };
 }
 
+interface Overlap {
+  number: number;
+  files: string[];
+}
+
 function reportOverlaps(
   local: ReturnType<typeof localChanges>,
   remote: Awaited<ReturnType<typeof openPulls>>,
 ): void {
-  const overlaps: { number: number; files: string[] }[] = [];
+  const overlaps: Overlap[] = [];
   let incomplete = remote.incomplete;
   for (const pull of remote.pulls) {
     if (
-      pull?.headRefName === local.branch &&
-      (pull.headRepository?.nameWithOwner === remote.repository || pull.headRefOid === local.head)
+      pull?.headRefOid === local.head ||
+      (local.branch !== "" &&
+        pull?.headRefName === local.branch &&
+        pull.headRepository?.nameWithOwner === remote.repository)
     )
       continue;
     const files = pull?.files;
@@ -126,16 +136,24 @@ function reportOverlaps(
       .sort();
     if (shared.length > 0) overlaps.push({ number: pull.number, files: shared });
   }
+  printOverlaps(overlaps, incomplete);
+}
+
+function printOverlaps(overlaps: Overlap[], incomplete: boolean): void {
   overlaps.sort((a, b) => b.files.length - a.files.length || a.number - b.number);
-  for (const { number, files } of overlaps) {
+  for (const { number, files } of overlaps.slice(0, maxReportedPulls)) {
+    const shown = files.slice(0, maxReportedFiles).map((file) => JSON.stringify(file));
+    const hidden = files.length - shown.length;
     console.log(
-      `swarmready-check(overlap): PR #${number} shares ${files.map((file) => JSON.stringify(file)).join(", ")}. Review with gh pr diff ${number} before opening or updating your PR.`,
+      `swarmready-check(overlap): PR #${number} shares ${shown.join(", ")}${hidden > 0 ? ` +${hidden} more` : ""}. Inspect with gh pr diff ${number}, then rebase onto its changes after it lands or coordinate by commenting on it.`,
     );
   }
   if (incomplete)
     advise(
       "GitHub results incomplete. Use gh pr list --state open and gh pr diff <number> to inspect additional changes.",
     );
+  const hidden = overlaps.length - maxReportedPulls;
+  if (hidden > 0) console.log(`swarmready-check(overlap): +${hidden} more PRs`);
 }
 
 async function checkOverlap(): Promise<void> {
@@ -144,7 +162,7 @@ async function checkOverlap(): Promise<void> {
     local = localChanges(process.argv[2] ?? "origin/HEAD");
   } catch {
     advise(
-      "local changes unreadable. Fetch the target branch and run node tools/overlap.ts <base-ref> from the checkout.",
+      "local changes unreadable. Fetch the target branch and run pnpm overlap <base-ref> from the checkout.",
     );
     return;
   }
@@ -155,6 +173,6 @@ async function checkOverlap(): Promise<void> {
 
 if (import.meta.main) {
   await checkOverlap().catch(() => {
-    advise("GitHub results unreadable. Check gh auth status and rerun node tools/overlap.ts.");
+    advise("GitHub results unreadable. Check gh auth status and rerun pnpm overlap.");
   });
 }
