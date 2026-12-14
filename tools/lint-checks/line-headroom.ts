@@ -5,9 +5,11 @@ import { fileURLToPath } from "node:url";
 
 import { parseOptions, singleLine } from "../diagnostic.ts";
 import { runCommand, runCommandAsync } from "../git.ts";
+import { countLines } from "./lib/line-headroom-count.ts";
 
 const check = "swarmready-check(line-headroom)";
-const usage = "node tools/lint-checks/line-headroom.ts [--base <ref>] [--max <lines>] [--verbose]";
+const usage =
+  "node tools/lint-checks/line-headroom.ts [--base <ref>] [--max <lines>] [--exclude <glob>] [--verbose]";
 const sourceExtension = /\.[cm]?[jt]sx?$/u;
 const hashTimeout = 1_000;
 // Git can run clean filters while listing changes; never let one block lint.
@@ -18,7 +20,8 @@ const unsafeConfig = new Error(
   "Skipped: could not read Oxlint configuration. Replace non-regular configuration files or pass --max.",
 );
 
-type MaxLines = string | number | [string | number, ({ max?: number } | number)?];
+type Options = { max?: number; skipComments?: boolean; skipBlankLines?: boolean };
+type MaxLines = string | number | [string | number, (Options | number)?];
 interface OxlintConfig {
   extends?: string[];
   categories?: unknown;
@@ -89,11 +92,11 @@ function printConfig(root: string): OxlintConfig {
   return JSON.parse(result.stdout) as OxlintConfig;
 }
 
-function configuredLimit(config: OxlintConfig, file: string): number | undefined {
+function configuredLimit(config: OxlintConfig, file: string): Options | undefined {
   // Oxlint 1.97 prints normalized globs and keeps overrides in application order.
-  let rule = config.rules?.["max-lines"];
+  let rule = maxLinesRule(config.rules);
   for (const override of config.overrides ?? []) {
-    const candidate = override.rules?.["max-lines"];
+    const candidate = maxLinesRule(override.rules);
     if (
       candidate !== undefined &&
       override.files.some((glob) => path.posix.matchesGlob(file, glob)) &&
@@ -105,9 +108,9 @@ function configuredLimit(config: OxlintConfig, file: string): number | undefined
   const severity = Array.isArray(rule) ? rule[0] : rule;
   if (severity === undefined || severity === "allow" || severity === "off" || severity === 0)
     return undefined;
-  if (!Array.isArray(rule)) return 300;
+  if (!Array.isArray(rule)) return { max: 300 };
   const option = rule[1];
-  return typeof option === "number" ? option : (option?.max ?? 300);
+  return typeof option === "number" ? { max: option } : { ...option, max: option?.max ?? 300 };
 }
 
 // An exact rename keeps its source path so the caller can skip it only when the limit is unchanged.
@@ -190,7 +193,7 @@ async function readDiff(root: string, args: string[]): Promise<string> {
 }
 
 function isSource(file: string): boolean {
-  return sourceExtension.test(file) && !file.startsWith("packages/swarmready/dist/");
+  return sourceExtension.test(file);
 }
 
 async function untrackedAdditions(
@@ -266,14 +269,11 @@ async function hashFiles(
   return hash.status === 0 && hashes.length === files.length ? hashes : undefined;
 }
 
-async function fileLines(file: string): Promise<number> {
+async function fileLines(file: string, options: Options): Promise<number> {
   try {
     if (!(await lstat(file)).isFile()) return 0;
     const content = await readFile(file, "utf8");
-    return content === ""
-      ? 0
-      : content.split(/\r\n|[\n\r\u2028\u2029]/u).length -
-          Number(/[\n\r\u2028\u2029]$/u.test(content));
+    return countLines(content, options);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
     throw error;
@@ -283,7 +283,12 @@ async function fileLines(file: string): Promise<number> {
 async function main(): Promise<void> {
   const { values } = parseOptions(
     {
-      options: { base: { type: "string" }, max: { type: "string" }, verbose: { type: "boolean" } },
+      options: {
+        base: { type: "string" },
+        max: { type: "string" },
+        exclude: { type: "string", multiple: true },
+        verbose: { type: "boolean" },
+      },
     },
     usage,
   );
@@ -293,11 +298,16 @@ async function main(): Promise<void> {
     throw new Error(`Set --max to a positive integer. Usage: ${usage}`);
   }
   let config: OxlintConfig | undefined;
-  const limitFor = (file: string) => max ?? configuredLimit((config ??= loadConfig(root)), file);
+  const optionsFor = (file: string): Options | undefined =>
+    max === undefined ? configuredLimit((config ??= loadConfig(root)), file) : { max };
+  const exclusions = values.exclude ?? ["packages/swarmready/dist/**"];
   for (const { file, from } of await changedSources(root, values.base, values.verbose === true)) {
+    if (exclusions.some((glob) => path.posix.matchesGlob(file, glob))) continue;
+    const options = optionsFor(file);
+    if (options === undefined) continue;
     let lines: number;
     try {
-      lines = await fileLines(path.join(root, file));
+      lines = await fileLines(path.join(root, file), options);
     } catch (error) {
       const reason = (error as NodeJS.ErrnoException).code ?? "read error";
       console.error(
@@ -306,9 +316,15 @@ async function main(): Promise<void> {
       continue;
     }
     if (lines === 0) continue;
-    const limit = limitFor(file);
+    const limit = options.max;
     // An exact move under the same limit changes nothing; a move into a new limit is new exposure.
-    if (from !== undefined && isSource(from) && limitFor(from) === limit) continue;
+    if (
+      from !== undefined &&
+      isSource(from) &&
+      !exclusions.some((glob) => path.posix.matchesGlob(from, glob)) &&
+      JSON.stringify(optionsFor(from)) === JSON.stringify(options)
+    )
+      continue;
     if (limit !== undefined && lines >= Math.ceil(limit * 0.9)) {
       console.error(
         `${singleLine(file)}: ${check}: ${lines}/${limit} lines (90% threshold reached). Split by responsibility: move a cohesive block and its helpers into a sibling module and import it here.`,
