@@ -55,6 +55,7 @@ function configuredLimit(config: OxlintConfig, file: string): number | undefined
 interface Change {
   file: string;
   from?: string;
+  blob?: string;
 }
 
 async function changedSources(root: string, base: string | undefined): Promise<Change[]> {
@@ -66,14 +67,17 @@ async function changedSources(root: string, base: string | undefined): Promise<C
     );
   }
   const comparison = ["--no-relative", "--find-renames=100%", "-z", common.stdout.trim(), "--"];
-  const fields = (await readDiff(root, ["--name-status", "--diff-filter=AMRT", ...comparison]))
+  const fields = (
+    await readDiff(root, ["--raw", "--no-abbrev", "--diff-filter=AMRT", ...comparison])
+  )
     .split("\0")
     .filter(Boolean);
   const changes: Change[] = [];
   for (let index = 0; index < fields.length;) {
-    const status = fields[index] ?? "";
+    // Raw entries: ":<old mode> <new mode> <old blob> <new blob> <status>", then one or two paths.
+    const [, , blob = "", , status = ""] = (fields[index] ?? "").split(" ");
     if (status.startsWith("R")) {
-      changes.push({ from: fields[index + 1] ?? "", file: fields[index + 2] ?? "" });
+      changes.push({ from: fields[index + 1] ?? "", file: fields[index + 2] ?? "", blob });
       index += 3;
     } else {
       changes.push({ file: fields[index + 1] ?? "" });
@@ -91,7 +95,8 @@ async function changedSources(root: string, base: string | undefined): Promise<C
     );
   const added = untracked.length === 0 ? [] : await untrackedAdditions(root, comparison, untracked);
   const unique = new Map<string, Change>();
-  for (const change of [...changes, ...added])
+  const verified = await verifyRenames(root, [...changes, ...added]);
+  for (const change of verified)
     if (isSource(change.file) && !unique.has(change.file)) unique.set(change.file, change);
   return [...unique.values()].sort((left, right) => (left.file < right.file ? -1 : 1));
 }
@@ -132,6 +137,38 @@ async function untrackedAdditions(
     });
   const plain = files.map((file) => ({ file }));
   if (deleted.length === 0) return plain;
+  const hashes = await hashFiles(root, files, []);
+  if (hashes === undefined) return plain;
+  return files.map((file, index) => {
+    const old = deleted.findIndex(({ blob }) => blob === hashes[index]);
+    if (old === -1) return { file };
+    const pair = deleted.splice(old, 1)[0];
+    return pair === undefined ? { file } : { file, from: pair.path, blob: pair.blob };
+  });
+}
+
+// Git pairs renames after clean filters; skip a rename only if the raw bytes still match.
+async function verifyRenames(root: string, changes: Change[]): Promise<Change[]> {
+  const renamed = changes.filter((change) => change.from !== undefined);
+  if (renamed.length === 0) return changes;
+  const hashes = await hashFiles(
+    root,
+    renamed.map(({ file }) => file),
+    ["--no-filters"],
+  );
+  const exact = new Set(
+    renamed.filter((change, index) => hashes?.[index] === change.blob).map(({ file }) => file),
+  );
+  return changes.map((change) =>
+    change.from === undefined || exact.has(change.file) ? change : { file: change.file },
+  );
+}
+
+async function hashFiles(
+  root: string,
+  files: string[],
+  options: string[],
+): Promise<string[] | undefined> {
   // --stdin-paths accepts C-quoted paths, including names containing newlines.
   const input = files
     .map(
@@ -139,18 +176,12 @@ async function untrackedAdditions(
         `"${file.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"\n`,
     )
     .join("");
-  const hash = await runCommandAsync("git", ["hash-object", "--stdin-paths"], root, {
+  const hash = await runCommandAsync("git", ["hash-object", ...options, "--stdin-paths"], root, {
     timeout: hashTimeout,
     input,
   });
   const hashes = hash.stdout.trimEnd().split("\n");
-  if (hash.status !== 0 || hashes.length !== files.length) return plain;
-  return files.map((file, index) => {
-    const old = deleted.findIndex(({ blob }) => blob === hashes[index]);
-    if (old === -1) return { file };
-    const from = deleted.splice(old, 1)[0]?.path;
-    return from === undefined ? { file } : { file, from };
-  });
+  return hash.status === 0 && hashes.length === files.length ? hashes : undefined;
 }
 
 async function fileLines(file: string): Promise<number> {

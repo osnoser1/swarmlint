@@ -231,3 +231,31 @@ await test("advises on exact renames that move a file under a new limit", (t) =>
   assert.match(lines[1] ?? "", /^tight\.ts: .*20\/10 lines/u);
   assert.match(lines[2] ?? "", /^unstaged\.ts: .*20\/10 lines/u);
 });
+
+await test("advises on a rename that only matches after a clean filter", (t) => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-filtered-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(path.join(cwd, "old.ts"), "// first\n");
+  writeFileSync(path.join(cwd, "staged-old.ts"), "// first\n// staged\n");
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  writeFileSync(path.join(cwd, ".git", "info", "attributes"), "*.ts filter=first\n");
+  git("config", "filter.first.clean", "head -n 1");
+  // Unstaged: Git pairs new.ts with old.ts because the filtered content matches.
+  renameSync(path.join(cwd, "old.ts"), path.join(cwd, "new.ts"));
+  writeFileSync(path.join(cwd, "new.ts"), "// first\n" + "// added\n".repeat(9));
+  // Staged: the index holds the filtered blob, but the working file grew.
+  git("mv", "staged-old.ts", "staged-new.ts");
+  writeFileSync(path.join(cwd, "staged-new.ts"), "// first\n" + "// added\n".repeat(9));
+  const result = spawnSync(process.execPath, [script, "--base", "HEAD", "--max", "10"], {
+    cwd,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.stderr.trimEnd().split("\n");
+  assert.equal(lines.length, 2, result.stderr);
+  assert.match(lines[0] ?? "", /^new\.ts: .*10\/10 lines/u);
+  assert.match(lines[1] ?? "", /^staged-new\.ts: .*10\/10 lines/u);
+});

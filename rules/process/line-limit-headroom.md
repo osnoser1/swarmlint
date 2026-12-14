@@ -12,7 +12,7 @@ Parallel edits push shared modules up against their file-size ceiling. An early 
 
 ## Configuration
 
-Compare editable JavaScript and TypeScript files against the merge base with the default branch. Include non-ignored untracked files. Skip an unchanged rename only when both paths are sources under the same effective limit; a rename into a new limit, such as `.txt` to `.ts` or out of a looser override, is checked like an addition. For each candidate, use the effective physical line ceiling of its blocking size check, including per-file overrides. Count comments and blank lines. A trailing line terminator adds zero lines.
+Compare editable JavaScript and TypeScript files against the merge base with the default branch. Include non-ignored untracked files. Skip an unchanged rename only when both paths are sources under the same effective limit; a rename into a new limit, such as `.txt` to `.ts` or out of a looser override, is checked like an addition. Git pairs renames after clean filters, so a rename is skipped only when the destination's raw bytes (`git hash-object --no-filters`) still match the source blob; files normalized by filters, such as CRLF checkouts, are therefore checked like additions. For each candidate, use the effective physical line ceiling of its blocking size check, including per-file overrides. Count comments and blank lines. A trailing line terminator adds zero lines.
 
 Every Git call runs with a 10-second process-group deadline; if one does not finish, for example because a clean filter blocks, the check prints one line naming the fix and exits zero. For unstaged rename pairing, hash regular files in one batch with a one-second deadline. If hashing fails or reaches the deadline, check the candidates as additions.
 
