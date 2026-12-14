@@ -116,6 +116,32 @@ pnpm.invalid(
 );
 pnpm.valid("excluded pnpm workspace member", 'import "./packages/excluded/src/a.ts";');
 
+for (const source of ["package.json", "pnpm-workspace.yaml"] as const) {
+  for (const pattern of ["./packages/*", "././packages/*", "packages/*/"]) {
+    const files = {
+      "package.json": JSON.stringify({
+        private: true,
+        ...(source === "package.json" ? { workspaces: [pattern, "!./packages/ignored/"] } : {}),
+      }),
+      ...(source === "pnpm-workspace.yaml"
+        ? { "pnpm-workspace.yaml": `packages:\n  - '${pattern}'\n  - '!./packages/ignored/'\n` }
+        : {}),
+      "packages/member/package.json": "{}",
+      "packages/ignored/package.json": "{}",
+    };
+    const workspace = ruleHarness("no-relative-package-imports", undefined, false, { files });
+    workspace.invalid(
+      `${source}: ${pattern}`,
+      'import "./packages/member/src/a.ts";',
+      "Use the target package's public entry point",
+    );
+    workspace.valid(
+      `${source}: normalized exclusion with ${pattern}`,
+      'import "./packages/ignored/src/a.ts";',
+    );
+  }
+}
+
 const pnpmHash = ruleHarness("no-relative-package-imports", undefined, false, {
   files: {
     "package.json": '{"private":true}',
