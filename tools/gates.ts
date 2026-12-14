@@ -139,12 +139,15 @@ if (import.meta.main) {
   };
   const interrupt = () => stop(130);
   const terminate = () => stop(143);
+  const hangup = () => stop(129);
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
+  process.on("SIGHUP", hangup);
   try {
     await main().catch((error: unknown) => reportCliError("gates", error));
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", terminate);
+    process.off("SIGHUP", hangup);
   }
 }
