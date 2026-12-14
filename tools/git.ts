@@ -62,8 +62,9 @@ export async function runCommandAsync(
   command: string,
   args: string[],
   cwd: string,
-  timeout = 0,
+  options: number | { timeout: number; input: string } = 0,
 ): Promise<CommandResult & { executionError: boolean; timedOut: boolean }> {
+  const { timeout, input } = typeof options === "number" ? { timeout: options } : options;
   return new Promise((resolve) => {
     const child = spawn(command, args, { cwd, detached: timeout > 0 });
     const pid = child.pid;
@@ -89,6 +90,12 @@ export async function runCommandAsync(
     child.on("error", (error) => {
       executionError ??= error;
     });
+    if (input !== undefined) {
+      child.stdin.on("error", (error) => {
+        executionError ??= error;
+      });
+      child.stdin.end(input);
+    }
     const timer =
       timeout > 0 && pid !== undefined
         ? setTimeout(() => {

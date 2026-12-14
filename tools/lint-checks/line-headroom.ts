@@ -1,13 +1,15 @@
+import { lstatSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseOptions, singleLine } from "../diagnostic.ts";
-import { gitFiles, runCommand } from "../git.ts";
+import { gitFiles, runCommand, runCommandAsync } from "../git.ts";
 
 const check = "swarmready-check(line-headroom)";
 const usage = "node tools/lint-checks/line-headroom.ts [--base <ref>] [--max <lines>]";
 const sourceExtension = /\.[cm]?[jt]sx?$/u;
+const hashTimeout = 1_000;
 
 const oxlint = fileURLToPath(new URL("../../node_modules/oxlint/bin/oxlint", import.meta.url));
 
@@ -47,7 +49,7 @@ function configuredLimit(config: OxlintConfig, file: string): number | undefined
   return typeof option === "number" ? option : (option?.max ?? 300);
 }
 
-function changedSources(root: string, base: string | undefined): string[] {
+async function changedSources(root: string, base: string | undefined): Promise<string[]> {
   const ref = base ?? "origin/main";
   const common = runCommand("git", ["merge-base", "--", "HEAD", ref], root);
   if (common.status !== 0) {
@@ -57,8 +59,12 @@ function changedSources(root: string, base: string | undefined): string[] {
   }
   const comparison = ["--no-relative", "--find-renames=100%", "-z", common.stdout.trim(), "--"];
   const diff = readDiff(root, ["--name-only", "--diff-filter=AMT", ...comparison]);
-  const untracked = gitFiles(root, ["--others", "--exclude-standard"]).filter(isSource);
-  const added = untracked.length === 0 ? [] : untrackedAdditions(root, comparison, untracked);
+  const untracked = gitFiles(root, ["--others", "--exclude-standard"])
+    .filter(isSource)
+    .filter(
+      (file) => lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isFile() === true,
+    );
+  const added = untracked.length === 0 ? [] : await untrackedAdditions(root, comparison, untracked);
   return [...new Set([...diff.split("\0").filter(isSource), ...added])].sort();
 }
 
@@ -73,7 +79,11 @@ function isSource(file: string): boolean {
   return sourceExtension.test(file) && !file.startsWith("packages/swarmready/dist/");
 }
 
-function untrackedAdditions(root: string, comparison: string[], files: string[]): string[] {
+async function untrackedAdditions(
+  root: string,
+  comparison: string[],
+  files: string[],
+): Promise<string[]> {
   // Git diff detects staged moves. Pair unstaged destinations with deleted blobs once each.
   const deleted = readDiff(root, ["--raw", "--no-abbrev", "--diff-filter=D", ...comparison])
     .split("\0")
@@ -82,10 +92,22 @@ function untrackedAdditions(root: string, comparison: string[], files: string[])
         index % 2 === 0 ? /^:100[67]\d{2} 000000 ([a-f0-9]+) /u.exec(entry)?.[1] : undefined;
       return blob === undefined ? [] : [blob];
     });
-  return files.filter((file) => {
-    if (deleted.length === 0) return true;
-    const hash = runCommand("git", ["hash-object", "--", file], root);
-    const old = hash.status === 0 ? deleted.indexOf(hash.stdout.trim()) : -1;
+  if (deleted.length === 0) return files;
+  // --stdin-paths accepts C-quoted paths, including names containing newlines.
+  const input = files
+    .map(
+      (file) =>
+        `"${file.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"\n`,
+    )
+    .join("");
+  const hash = await runCommandAsync("git", ["hash-object", "--stdin-paths"], root, {
+    timeout: hashTimeout,
+    input,
+  });
+  const hashes = hash.stdout.trimEnd().split("\n");
+  if (hash.status !== 0 || hashes.length !== files.length) return files;
+  return files.filter((_file, index) => {
+    const old = deleted.indexOf(hashes[index] ?? "");
     if (old === -1) return true;
     deleted.splice(old, 1);
     return false;
@@ -117,7 +139,7 @@ async function main(): Promise<void> {
     throw new Error(`Set --max to a positive integer. Usage: ${usage}`);
   }
   let config: OxlintConfig | undefined;
-  for (const file of changedSources(root, values.base)) {
+  for (const file of await changedSources(root, values.base)) {
     const lines = await fileLines(path.join(root, file));
     if (lines === 0) continue;
     const limit = max ?? configuredLimit((config ??= loadConfig(root)), file);

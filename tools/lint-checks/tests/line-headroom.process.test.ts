@@ -6,6 +6,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runCommandAsync } from "../../git.ts";
+
 const script = fileURLToPath(new URL("../line-headroom.ts", import.meta.url));
 
 await test("advises once per changed source at or above 90% of its configured limit", (t) => {
@@ -86,4 +88,36 @@ await test("advises once per changed source at or above 90% of its configured li
   );
   write("numeric.mts", "// numeric option form\n".repeat(19));
   assert.match(run(), /^numeric\.mts: .*19\/20 lines/mu);
+});
+
+await test("rename pairing skips special files and falls back when hashing times out", async (t) => {
+  if (process.platform === "win32") return;
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-fifo-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(path.join(cwd, "old.ts"), "// unchanged\n".repeat(20));
+  git("add", "old.ts");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  const moved = 'moved"\\\nfile.ts';
+  renameSync(path.join(cwd, "old.ts"), path.join(cwd, moved));
+  execFileSync("mkfifo", ["probe.fifo"], { cwd });
+  symlinkSync("probe.fifo", path.join(cwd, "aaa-probe.ts"));
+  writeFileSync(path.join(cwd, "added.ts"), "// added\n".repeat(20));
+  const run = () =>
+    runCommandAsync(process.execPath, [script, "--base", "HEAD", "--max", "10"], cwd, 4_000);
+
+  const regular = await run();
+  assert.equal(regular.timedOut, false, "line-headroom blocked on a symlink to a FIFO");
+  assert.equal(regular.status, 0, regular.stderr);
+  assert.match(regular.stderr, /^added\.ts: .*20\/10 lines[^\n]*\n$/u);
+
+  // A clean filter can block even after lstat confirmed a regular file.
+  writeFileSync(path.join(cwd, ".gitattributes"), "added.ts filter=blocking\n");
+  git("config", "filter.blocking.clean", "cat probe.fifo");
+  const fallback = await run();
+  assert.equal(fallback.timedOut, false, "line-headroom blocked on a clean filter");
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.match(fallback.stderr, /^added\.ts: .*20\/10 lines/mu);
+  assert.match(fallback.stderr, /^moved.*file\.ts: .*20\/10 lines/mu);
 });

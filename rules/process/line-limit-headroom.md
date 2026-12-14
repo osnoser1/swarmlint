@@ -14,6 +14,8 @@ Parallel edits push shared modules up against their file-size ceiling. An early 
 
 Compare editable JavaScript and TypeScript files against the merge base with the default branch. Include non-ignored untracked files and skip unchanged renames. For each candidate, use the effective physical line ceiling of its blocking size check, including per-file overrides. Count comments and blank lines. A trailing line terminator adds zero lines.
 
+For unstaged rename pairing, hash regular files in one batch with a one-second deadline. If hashing fails or reaches the deadline, check the candidates as additions.
+
 In this repository, [the reference implementation](../../tools/lint-checks/line-headroom.ts) is discovered by `pnpm lint` and surfaced by `pnpm --silent gates`. It reads the root Oxlint configuration and applies matching overrides to each changed path. To choose a different base or explicitly set the same physical limit as the blocking check, run `node tools/lint-checks/line-headroom.ts --base <ref> --max <lines>`. If the merge base is missing, the check reports how to fetch it or provide a local ref and exits zero.
 
 ## Message contract
@@ -26,7 +28,7 @@ A closed proposal reported five files near an earlier 800-line ceiling with 24 t
 
 ## Cost
 
-Ten Node 26.15.0 runs per case on a synthetic repository with 1,000 tracked TypeScript files, including startup and Git. The median was 69.6 ms for an empty diff (54.4–96.0 ms) and 159.1 ms when all 1,000 files changed to 351 physical lines each (149.9–173.1 ms). Both cases were silent. Each reported file costs one short diagnostic line. The check uses read-only Git operations and creates no shared state.
+Ten Node 26.15.0 runs per case on a synthetic repository with 1,000 tracked TypeScript files, including startup and Git. Median times were 41.6 ms for an empty diff, 101.2 ms for 1,000 edits below the threshold, and 51.6 ms for 1,000 exact unstaged renames (974.1 ms with one Git process per candidate). All three cases were silent. Each reported file costs one short diagnostic line. The check uses read-only Git operations and creates no shared state.
 
 ## Exceptions
 
