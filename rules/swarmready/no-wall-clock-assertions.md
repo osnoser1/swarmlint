@@ -43,6 +43,6 @@ A dedicated `*.perf.test.ts` test with its own calibration and thresholds can pl
 
 The rule recognizes known numeric Math transformations, read-only local object-literal properties, and live timestamps compared with a base plus a finite numeric offset. Opaque calls, escaped or mutated objects, arbitrary deadline calculations, and cross-function flow are outside the check. The timing-exception marker is checked for placement, rule, issue-number syntax, and a reason. The offline lint rule cannot verify that a ticket exists or is open without a configured issue tracker and externally supplied state.
 
-### Bypass
+## Bypass
 
 Wrapping a live duration in a supported Math call, storing it in a read-only local object, or spelling the bound as a relative deadline still triggers the check. A timing exception in an ordinary unit-test file does not suppress it.

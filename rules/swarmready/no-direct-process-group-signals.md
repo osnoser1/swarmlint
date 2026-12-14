@@ -40,6 +40,6 @@ Disable the rule for the exact process-group owner file with a reviewed Oxlint o
 
 Mutable aliases, arbitrary arithmetic, higher-order wrappers, `bind`, and `apply` are outside the check.
 
-### Bypass
+## Bypass
 
 Aliases and simple arithmetic spellings still trigger the check. Route the group signal through the configured owner.

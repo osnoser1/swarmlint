@@ -43,6 +43,6 @@ Exclude documented package endpoints using `excludeFiles` in the same override. 
 
 Export assignments to local implementations are allowed. The rule follows direct import bindings, including TypeScript external import-equals declarations. Computed or indirect CommonJS exports are outside this check.
 
-### Bypass
+## Bypass
 
 Changing a direct re-export to `export = importedBinding` or re-exporting an external import-equals binding still reports the owning module.
