@@ -18,6 +18,23 @@ npm publish ./swarm-ax-swarmready-0.2.0.tgz --access public
 
 Use an authorized npm account and complete the interactive 2FA/OTP prompt. After a manual 0.2.0 publish, skip the `v0.2.0` tag. Release tags must point to commits with unpublished versions.
 
+## Record changes
+
+When a PR touches `packages/swarmready/`, add `.changes/<unique-slug>.md`.
+Use a slug specific to the change. Give the user-facing summary after the frontmatter:
+
+```markdown
+---
+bump: patch
+---
+
+Describe the change for package users.
+```
+
+Use `patch` for fixes, `minor` for compatible features, `major` for breaking
+changes, or `skip` with a reason for changes that need no release note.
+After staging the fragment, check with `node tools/release-fragments.ts --base "$(git merge-base origin/main HEAD)"`.
+
 ## Tag releases
 
 Ship a release whenever `main` contains a releasable change.
@@ -29,7 +46,12 @@ Before the first tag release, the release coordinator configures two GitHub prer
 
 Just before the first tag release, add a GitHub Actions trusted publisher in the npm package settings. Use organization `swarm-ax`, repository `swarmready`, workflow `release.yml`, and environment `npm-release`. Under **Allowed actions**, select **Allow npm publish** so the workflow can publish directly. A connection created without that permission must be deleted and re-created. npm expires a configuration after two days without a successful first publish. Delete and re-create it if it lapses. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
-Merge the package version and changelog update into `main`. Substitute the unpublished version and its merged commit below:
+From a clean branch at current `origin/main`, run
+`node tools/release-fragments.ts --prepare`. The command prints the new version,
+uses the highest pending bump, writes the package version and changelog, and
+consumes the pending fragments. Submit the generated changes together in a
+release PR. If another change lands first, regenerate from the updated base.
+After merging, substitute the printed version and its merged commit below:
 
 ```sh
 git tag vX.Y.Z <sha> && git push origin vX.Y.Z
