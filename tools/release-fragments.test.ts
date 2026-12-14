@@ -83,6 +83,15 @@ await test("checks the first merge parent when main advances after the event", (
   fails(/missing change fragment\. Run pnpm changes:add/u, "--base", "HEAD^1");
 });
 
+await test("requires the pull request merge checkout before using HEAD^1", (t) => {
+  const { fails } = fixture(t);
+  fails(
+    /Expected checkout refs\/pull\/N\/merge with enough depth, or pass --base <ref> explicitly/u,
+    "--base",
+    "HEAD^1",
+  );
+});
+
 await test("distinguishes unstaged fragments, hand edits, weakened bumps and invalid skips", (t) => {
   const { git, write, commit, ok, fails } = fixture(t);
   write("packages/swarmready/topic.ts", "export {};\n");
