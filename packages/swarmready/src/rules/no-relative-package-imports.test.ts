@@ -1,4 +1,8 @@
+import { deepStrictEqual } from "node:assert";
+import { test } from "node:test";
+
 import { ruleHarness } from "../test/rule-harness.ts";
+import { pnpmPackages } from "./no-relative-package-imports.ts";
 
 const rule = ruleHarness("no-relative-package-imports", undefined, false, {
   files: {
@@ -218,3 +222,13 @@ ruleHarness("no-relative-package-imports", undefined, false, {
   'import "./repo/tools/x.ts";',
   "Use the target package's public entry point",
 );
+
+await test("pnpm workspace comments and hash characters", () => {
+  deepStrictEqual(pnpmPackages("packages:\n  - # just a comment\n  - packages/*\n"), [
+    "packages/*",
+  ]);
+  deepStrictEqual(pnpmPackages("packages:\n  - '#quoted'\n  - packages/*#x\n"), [
+    "#quoted",
+    "packages/*#x",
+  ]);
+});
