@@ -21,7 +21,7 @@ const oxlintTimeout =
   parsedTimeout <= 2_147_483_647
     ? parsedTimeout
     : defaultOxlintTimeout;
-const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
+const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte|astro)$/u;
 
 function git(args: string[], fix: string): string {
   const result = runCommand("git", args, process.cwd());

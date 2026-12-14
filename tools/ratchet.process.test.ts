@@ -44,6 +44,31 @@ function fixture(t: TestContext) {
   return { root, repo, git, commit, write, check };
 }
 
+await test("reports a debugger introduced in a Vue script", (t) => {
+  const { commit, write, check } = fixture(t);
+  write("component.vue", "<script>\nconst value = 1;\n</script>\n");
+  const base = commit("Base component");
+  write("component.vue", "<script>\ndebugger;\n</script>\n");
+  commit("Introduce debugger");
+  const result = check(base);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^component\.vue:2: .*1 added .*no-debugger/mu);
+});
+
+await test("reports debugger findings in Svelte scripts and Astro frontmatter", (t) => {
+  const { commit, write, check } = fixture(t);
+  write("component.svelte", "<script>\nconst value = 1;\n</script>\n");
+  write("page.astro", "---\nconst value = 1;\n---\n");
+  const base = commit("Base components");
+  write("component.svelte", "<script>\ndebugger;\n</script>\n");
+  write("page.astro", "---\ndebugger;\n---\n");
+  commit("Introduce debuggers");
+  const result = check(base);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^component\.svelte:2: .*1 added .*no-debugger/mu);
+  assert.match(result.stderr, /^page\.astro:2: .*1 added .*no-debugger/mu);
+});
+
 await test("ratchets committed fingerprints against the merge base", (t) => {
   const { root, repo, git, commit, write, check } = fixture(t);
   write("legacy.ts", "debugger;\ndebugger;\n");
