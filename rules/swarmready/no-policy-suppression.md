@@ -24,7 +24,9 @@ By default it protects [boundary, size, and test-timing rules](../../packages/sw
 
 ## Message contract
 
-Name the suppressed policy rule and its admissible repair. Remove the disable and apply the repair. Route any genuine project-wide exception through reviewed policy configuration.
+Anchor the report at end of file and include `Directive at L:C.` in the
+message: a same-line directive pair could otherwise suppress the report. Name
+the suppressed policy rule and its admissible repair. Remove the disable and apply the repair. Route any genuine project-wide exception through reviewed policy configuration.
 
 ## Evidence
 
@@ -40,4 +42,4 @@ No inline exceptions. Apply an approved path-specific configuration change only 
 
 ### Bypass
 
-Named and blanket disables of protected rules are rejected, including directives targeting this guard itself. Keep a real-linter probe with a protected violation and a directive. Require review for changes to preset severity, file coverage, or the protected rule list.
+Named and blanket disables of protected rules are rejected, including directives targeting this guard itself. Lint fixtures with a protected disable and a same-line disable pair; both must report. Keep a real-linter probe with a protected violation and a directive. Run the protected check and behavioral tests after removing a directive to detect deletion or weakening of the guarded code. Require review for changes to preset severity, file coverage, or the protected rule list.

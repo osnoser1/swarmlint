@@ -43,9 +43,12 @@ cache-preferred fallback covered both store states.
 
 ## Cost
 
-On the Swarmready lockfile with Node 26.15.0 and pnpm 12.29.0, five warm offline
-installs took a median of 0.27 s (0.25–0.28 s). A cache miss can run both
-attempts and adds registry latency. No manual locking across agents is needed.
+On the Swarmready lockfile with Node 26.15.0 and pnpm 12.29.0, three fresh
+worktrees with a populated shared store took 0.73–1.36 s for the first offline
+install (median 0.92 s); repeats took 0.63–0.92 s (median 0.71 s). The host
+was heavily loaded (one-minute load average about 111), so timings vary with
+contention. A store miss can run both attempts and adds registry latency. No
+manual locking across agents is needed.
 
 ## Exceptions
 
