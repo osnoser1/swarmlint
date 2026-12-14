@@ -99,5 +99,16 @@ jobs:
         if: steps.prior-validation.outputs.verified != 'true'
         env:
           SWARMREADY_ACTIONLINT_IT: "1"
+      - name: Check pack inputs changed
+        id: pack-inputs
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet --no-ext-diff --no-renames HEAD^1 HEAD -- . \
+            ':(exclude,glob)docs/**/*.md' \
+            ':(exclude,glob)research/**/*.md' \
+            ':(exclude,glob)changes/**/*.md'; then
+            echo "Only repository documentation or changelog fragments changed."
+            echo "docs-only=true" >> "$GITHUB_OUTPUT"
+          fi
       - run: pnpm test:pack
-        if: steps.prior-validation.outputs.verified != 'true'
+        if: steps.prior-validation.outputs.verified != 'true' && steps.pack-inputs.outputs.docs-only != 'true'
