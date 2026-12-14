@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { parseOptions, reportCliError } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot, runCommand } from "./git.ts";
+import { changesBuildInput } from "./release-inputs.ts";
 
 const directory = "changes/";
 const fragmentPath = /^changes\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/u;
@@ -16,10 +17,11 @@ const defaultGuardedPaths = [
   "LICENSE",
   "tools/package-assets.ts",
   "tsconfig.json",
-  "package.json",
-  "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
   ".nvmrc",
+  ".npmrc",
+  ".pnpmfile.cjs",
+  ".pnpmfile.mjs",
   ".gitattributes",
   ".github/workflows/release.yml",
   configFile,
@@ -220,13 +222,31 @@ function parseGuardedPaths(content: string): string[] {
   );
 }
 
-function guardedPath(root: string, base: string, changed: string[]): string | undefined {
+function rootInputChanged(root: string, base: string, file: string, read: Read): boolean {
+  const entry = git(root, ["ls-tree", base, "--", file]);
+  if (!entry.startsWith("100644 ")) return true;
+  try {
+    return changesBuildInput(file, git(root, ["show", `${base}:${file}`]), read(file));
+  } catch {
+    return true;
+  }
+}
+
+function guardedPath(
+  root: string,
+  base: string,
+  changed: string[],
+  read: Read,
+): string | undefined {
   const config = runCommand("git", ["show", `${base}:${configFile}`], root);
   const extra = config.status === 0 ? parseGuardedPaths(config.stdout) : [];
-  return changed.find((file) =>
-    [...defaultGuardedPaths, ...extra].some((guarded) =>
-      guarded.endsWith("/") ? file.startsWith(guarded) : file === guarded,
-    ),
+  return changed.find(
+    (file) =>
+      [...defaultGuardedPaths, ...extra].some((guarded) =>
+        guarded.endsWith("/") ? file.startsWith(guarded) : file === guarded,
+      ) ||
+      ((file === "package.json" || file === "pnpm-lock.yaml") &&
+        rootInputChanged(root, base, file, read)),
   );
 }
 
@@ -265,7 +285,7 @@ function check(root: string, ref: string, read: Read) {
   if (changed.includes(configFile) && gitFiles(root, ["--", configFile]).includes(configFile))
     parseGuardedPaths(read(configFile));
   if (added.size > 0) return;
-  const guarded = guardedPath(root, base, [...changed, ...unstagedFiles]);
+  const guarded = guardedPath(root, base, [...changed, ...unstagedFiles], read);
   if (guarded === undefined) return;
   const unstaged = unstagedFiles.find((file) => fragmentPath.test(file));
   if (unstaged !== undefined)

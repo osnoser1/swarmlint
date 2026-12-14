@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { runCommand } from "./git.ts";
 
@@ -41,8 +50,13 @@ function fixture(t: TestContext) {
     assert.match(result.stderr, message);
   }
   mkdirSync(path.join(root, "tools"));
-  for (const file of ["release-fragments.ts", "git.ts", "diagnostic.ts"])
+  for (const file of ["release-fragments.ts", "release-inputs.ts", "git.ts", "diagnostic.ts"])
     cpSync(new URL(file, import.meta.url), path.join(root, "tools", file));
+  symlinkSync(
+    fileURLToPath(new URL("../node_modules", import.meta.url)),
+    path.join(root, "node_modules"),
+    "dir",
+  );
   mkdirSync(path.join(root, "packages/swarmready"), { recursive: true });
   write("package.json", '{"type":"module"}\n');
   write(manifest, '{\n  "version": "0.2.1"\n}\n');
@@ -175,8 +189,6 @@ await test("requires a fragment for root package inputs and configured additiona
     "LICENSE",
     "tools/package-assets.ts",
     "tsconfig.json",
-    "package.json",
-    "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     ".nvmrc",
   ];
@@ -198,4 +210,72 @@ await test("requires a fragment for root package inputs and configured additiona
   ok("--add", "patch", "Fixed", "Update build input.");
   git("add", ".");
   assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("allows a root-only Dependabot npm bump and root check scripts", (t) => {
+  const { write, commit, ok } = fixture(t);
+  write("package.json", rootPackage("4.10.0"));
+  write("pnpm-lock.yaml", dependencyLock("4.10.0"));
+  commit();
+  write("package.json", rootPackage("4.11.0", "node tools/check.ts"));
+  write("pnpm-lock.yaml", dependencyLock("4.11.0"));
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
+function rootPackage(fastCheck: string, check = "node tools/old-check.ts") {
+  return JSON.stringify({
+    type: "module",
+    scripts: { check },
+    devDependencies: { "fast-check": fastCheck, tsrs: "7.1.0" },
+  });
+}
+
+function dependencyLock(fastCheck: string, integrity = "sha512-compiler") {
+  return `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    devDependencies:
+      fast-check: {specifier: ${fastCheck}, version: ${fastCheck}}
+      tsrs: {specifier: 7.1.0, version: 7.1.0}
+  packages/swarmready:
+    dependencies:
+      example: {specifier: 1.0.0, version: 1.0.0}
+packages:
+  fast-check@${fastCheck}: {resolution: {integrity: sha512-test}}
+  tsrs@7.1.0: {resolution: {integrity: ${integrity}}}
+  example@1.0.0: {resolution: {integrity: sha512-example}}
+  shared@2.0.0: {resolution: {integrity: sha512-shared}}
+snapshots:
+  fast-check@${fastCheck}: {dependencies: {shared: 2.0.0}}
+  tsrs@7.1.0: {}
+  example@1.0.0: {dependencies: {shared: 2.0.0}}
+  shared@2.0.0: {}
+`;
+}
+
+await test("requires a fragment for package contents and resolved build inputs", (t) => {
+  const { root, git, write, commit, fails } = fixture(t);
+  mkdirSync(path.join(root, "packages/swarmready/presets"));
+  write("package.json", rootPackage("4.10.0"));
+  write("pnpm-lock.yaml", dependencyLock("4.10.0"));
+  commit();
+  const cases = [
+    [manifest, '{"version":"0.2.1","dependencies":{"example":"2.0.0"}}'],
+    ["packages/swarmready/tsconfig.build.json", '{"compilerOptions":{"target":"ES2024"}}'],
+    ["packages/swarmready/README.md", "# Installed documentation"],
+    ["packages/swarmready/presets/base.json", "{}"],
+    ["package.json", rootPackage("4.10.0").replace("7.1.0", "7.2.0")],
+    ["pnpm-lock.yaml", dependencyLock("4.10.0", "sha512-other-compiler")],
+    ["pnpm-lock.yaml", dependencyLock("4.10.0").replace("sha512-example", "sha512-other")],
+    ["pnpm-lock.yaml", dependencyLock("4.11.0").replace("sha512-shared", "sha512-other")],
+    ["pnpm-lock.yaml", "lockfileVersion: ["],
+    ["package.json", rootPackage("file:./another-tool")],
+  ] as const;
+  for (const [file, content] of cases) {
+    write(file, content);
+    fails(/missing change fragment\. Run pnpm changes:add/u, "--base", "HEAD");
+    if (file === manifest || !file.startsWith("packages/")) git("restore", "--", file);
+    else rmSync(path.join(root, file));
+  }
 });

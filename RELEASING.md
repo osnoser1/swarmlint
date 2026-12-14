@@ -34,6 +34,11 @@ bullet of at least three words. Replace placeholders and omit HTML comments.
 
 The check covers `packages/swarmready/` and the root files used to build and
 pack it, including `LICENSE`, `tools/package-assets.ts`, and `tsconfig.json`.
+Root-only pinned version bumps to lint, formatting, test, and check dependencies can pass
+without a fragment. The check still guards root build and install settings,
+the pnpm bootstrap lock, and the lockfile entries reachable from the
+published package and its build tools. A lockfile the check cannot trace
+is compared conservatively.
 To guard more inputs, add a root `release-fragments.json` with a
 `guarded_paths` array of exact paths or directory prefixes ending in `/`.
 CI reads the additional paths from the base commit.
