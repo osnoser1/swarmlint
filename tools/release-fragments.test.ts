@@ -48,6 +48,7 @@ function fixture(t: TestContext) {
     assert.equal(result.stdout, "");
     assert.equal(result.stderr.trim().split("\n").length, 1);
     assert.match(result.stderr, message);
+    return result.stderr.trim();
   }
   mkdirSync(path.join(root, "tools"));
   for (const file of ["release-fragments.ts", "release-inputs.ts", "git.ts", "diagnostic.ts"])
@@ -102,7 +103,11 @@ await test("distinguishes unstaged fragments, hand edits, weakened bumps and inv
   git("add", "--", skip);
   assert.equal(ok("--base", "HEAD"), "");
   write("CHANGELOG.md", `${initialChangelog}\n- Hand edit.\n`);
-  fails(/CHANGELOG\.md.*outside a generated release/u, "--base", "HEAD");
+  fails(
+    /packages\/swarmready\/topic\.ts.*node tools\/release-fragments\.ts --prepare/u,
+    "--base",
+    "HEAD",
+  );
   git("restore", "CHANGELOG.md");
   const inherited = ok("--add", "minor", "Added", "Add release command.");
   commit();
@@ -139,7 +144,8 @@ await test("independent fragments merge and produce a deterministic sectioned 0.
   assert.equal(ok("--prepare"), "0.3.0");
   assert.equal(git("diff", "HEAD"), release);
   writeFileSync(path.join(root, "CHANGELOG.md"), initialChangelog);
-  fails(/outside a generated release/u, "--base", "HEAD");
+  git("add", "-A");
+  fails(/CHANGELOG\.md: does not match the generated release/u, "--base", "HEAD");
 });
 
 await test("rejects placeholder and malformed release notes in staged fragments", (t) => {
@@ -183,6 +189,38 @@ await test("diagnoses a stale generated release against the proposed merge paren
   git("switch", "main");
   git("merge", "--no-ff", "--no-edit", "release");
   fails(regenerate, "--base", "HEAD^1");
+});
+
+await test("points hand-edited release changelogs to the release prepare command", (t) => {
+  const { root, git, write, commit, ok, fails } = fixture(t);
+  ok("--add", "patch", "Fixed", "Repair release output.");
+  commit();
+  ok("--prepare");
+  write("CHANGELOG.md", `${readFileSync(path.join(root, "CHANGELOG.md"), "utf8")}\n- Hand edit.\n`);
+  git("add", "-A");
+  const message = fails(
+    /CHANGELOG\.md.*node tools\/release-fragments\.ts --prepare/u,
+    "--base",
+    "HEAD",
+  );
+  assert.doesNotMatch(message, /pnpm changes:add/u);
+  git("restore", "--", "CHANGELOG.md");
+});
+
+await test("names unexpected files added to a release and points to the prepare command", (t) => {
+  const { root, git, commit, ok, fails } = fixture(t);
+  ok("--add", "patch", "Fixed", "Repair release output.");
+  commit();
+  ok("--prepare");
+  mkdirSync(path.join(root, "docs"));
+  writeFileSync(path.join(root, "docs/adopt.md"), "# Adoption\n");
+  git("add", "-A");
+  const message = fails(
+    /docs\/adopt\.md.*node tools\/release-fragments\.ts --prepare/u,
+    "--base",
+    "HEAD",
+  );
+  assert.doesNotMatch(message, /CHANGELOG\.md|pnpm changes:add/u);
 });
 
 await test("truncates long branch slugs before appending a UUID", (t) => {
