@@ -20,7 +20,7 @@ Name the rejected commit and provide the autosquash or rebase command that prese
 
 ## Evidence
 
-A sibling repo's audit of 650 PRs found 13 landing-queue evictions for commit policy, including base merges. Each required a force-push to reenter the queue. That evidence supports checking temporary markers and merge commits before queue admission. See [GitHub’s squash merge mechanics](https://docs.github.com/en/pull-requests/reference/pull-request-merges#squash-and-merge).
+A sibling repo's audit of 650 PRs recorded the category "commit policy incl. base merge: 13 evictions, 13 force-pushes" before queue reentry. The policy also enforced commit types, and the audit did not break the counts down by cause. This evidence supports checking for base merges before queue admission; it does not separately measure temporary-marker checks. See [GitHub’s squash merge mechanics](https://docs.github.com/en/pull-requests/reference/pull-request-merges#squash-and-merge).
 
 ## Cost
 
