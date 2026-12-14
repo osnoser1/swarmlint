@@ -2,7 +2,7 @@
 
 import { readFileSync } from "node:fs";
 
-import { guard } from "./command.ts";
+import { guardDetail } from "./command.ts";
 
 const messages = {
   process:
@@ -34,9 +34,15 @@ function main(): void {
     return;
   }
 
-  const verdict = guard(command, process.env.SWARMREADY_GITHUB_POLL === "user-requested");
+  const { verdict, segment } = guardDetail(
+    command,
+    process.env.SWARMREADY_GITHUB_POLL === "user-requested",
+  );
   if (verdict !== "allow") {
-    console.error(messages[verdict]);
+    const clean = segment.replaceAll(/[\p{C}\s]+/gu, " ").trim();
+    const chars = Array.from(clean);
+    const short = chars.length > 80 ? chars.slice(0, 79).join("") + "…" : clean;
+    console.error(`Blocked ${JSON.stringify(short)}. ${messages[verdict]}`);
     process.exitCode = 2;
   }
 }

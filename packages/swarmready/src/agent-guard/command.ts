@@ -203,8 +203,12 @@ function nestedCommand(name: string, args: string[], body: string): string {
   return option < 0 ? body : (args[option + 1] ?? "");
 }
 
-export function guard(text: string, pollAllowed = false): Verdict {
+export function guardDetail(
+  text: string,
+  pollAllowed = false,
+): { verdict: Verdict; segment: string } {
   let verdict: Verdict = "allow";
+  let segment = "";
   function scan(
     script: string,
     state: { inherited: Loop[]; depth: number; piped?: boolean; bounded?: boolean },
@@ -227,7 +231,8 @@ export function guard(text: string, pollAllowed = false): Verdict {
         bounded,
       });
     }
-    function checkPolling(name: string, args: string[], bounded: boolean): void {
+    function checkPolling(name: string, args: string[], bounded: boolean, original: string): void {
+      const previous = verdict;
       if (pollAllowed || verdict === "process") return;
       const operation = name === "gh" ? github(args) : "other";
       if (operation === "watch" && !bounded) verdict = "poll";
@@ -237,9 +242,11 @@ export function guard(text: string, pollAllowed = false): Verdict {
         if (loop.read && loop.kind !== "input" && (loop.kind !== "for" || loop.delay))
           verdict = "poll";
       }
+      if (previous === "allow" && verdict === "poll") segment = original;
     }
     function visit({ words, nested, pipe, body }: Command) {
       prepare(words, loops, inherited);
+      const original = words.join(" ");
       let expanded = false;
       for (const inner of nested)
         expanded =
@@ -259,18 +266,23 @@ export function guard(text: string, pollAllowed = false): Verdict {
         })
       ) {
         verdict = "process";
+        segment = original;
         return false;
       }
       const nestedSource = recurse(name, args, body, bounded || outerBound);
       const source = found || expanded || nestedSource;
       discovery ||= nestedSource;
       pipeline = pipe && (pipeline || source);
-      checkPolling(name, args, bounded || outerBound);
+      checkPolling(name, args, bounded || outerBound, original);
       return true;
     }
     for (const command of commands(script)) if (!visit(command)) return false;
     return discovery;
   }
   scan(text, { inherited: [], depth: 0 });
-  return verdict;
+  return { verdict, segment };
+}
+
+export function guard(text: string, pollAllowed = false): Verdict {
+  return guardDetail(text, pollAllowed).verdict;
 }
