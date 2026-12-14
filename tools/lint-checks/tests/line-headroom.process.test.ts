@@ -76,4 +76,14 @@ await test("advises once per changed source at or above 90% of its configured li
 
   write("renamed.ts", "// renamed and edited\n".repeat(20));
   assert.match(run(), /^renamed\.ts: .*20\/10 lines/mu);
+
+  write(
+    ".oxlintrc.json",
+    JSON.stringify({
+      rules: { "eslint/max-lines": ["error", { max: 400 }] },
+      overrides: [{ files: ["numeric.mts"], rules: { "eslint/max-lines": ["error", 20] } }],
+    }),
+  );
+  write("numeric.mts", "// numeric option form\n".repeat(19));
+  assert.match(run(), /^numeric\.mts: .*19\/20 lines/mu);
 });
