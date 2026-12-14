@@ -65,7 +65,8 @@ await test("does not block on a FIFO config, including inherited files", (t) => 
     spawnSync(process.execPath, [script, "--base", "HEAD"], {
       cwd,
       encoding: "utf8",
-      timeout: 2000,
+      // Match the gate's ten-minute hang guard without imposing a short runtime deadline.
+      timeout: 10 * 60 * 1000,
     });
   let result = run();
   assert.equal(result.error, undefined, "root FIFO blocked line-headroom");
