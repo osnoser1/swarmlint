@@ -47,7 +47,7 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
   Put tests beside their rules and helpers outside `src/rules/`.
   To protect a rule by default, add its repair text in `src/policy/<plugin>/<rule-name>.txt`.
 - [Adoption guide](docs/adopt.md): install a preset, measure violations, and migrate an existing project.
-- [Guardrail catalog](docs/catalog.md): browse all lint, check, template, and CI entries and their verdicts.
+- Guardrail catalog: browse all lint, check, template, and CI entries in `node_modules/@swarm-ax/swarmready/catalog.md` after installation, or browse [`rules/`](https://github.com/swarm-ax/swarmready/tree/main/rules) on GitHub.
 - [Research](research/README.md) covers recurring evidence collection, candidate measurement, and catalog gaps.
 
 ## Oxlint presets
@@ -78,7 +78,7 @@ Use Node and pnpm at the versions pinned in `package.json`, then run `pnpm insta
 - `pnpm format:check` checks formatting. Run `pnpm format` to apply it.
 - `pnpm lint` runs type-aware lint and checks the JavaScript allowlist.
 - `pnpm typecheck` checks TypeScript. `pnpm test` runs the Node tests.
-- `pnpm check` validates the rule schema, checks generated presets and catalog, and scans tracked files for private data. Run `pnpm presets:generate` after editing catalog entries. Set `SWARMREADY_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan. CI reads its `SWARMREADY_PRIVATE_TERMS` secret. It scans tracked paths as well as file contents; diagnostics redact matching path segments. Same-repository pull requests fail if the secret is missing. Fork pull requests do not receive repository secrets, so a maintainer must run `pnpm check` and `node tools/check.ts --pr-body <file>` with the private terms configured before merging.
+- `pnpm check` validates the rule schema, checks generated presets, and scans tracked files for private data. Run `pnpm presets:generate` after editing preset configuration. Set `SWARMREADY_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan. CI reads its `SWARMREADY_PRIVATE_TERMS` secret. It scans tracked paths as well as file contents; diagnostics redact matching path segments. Same-repository pull requests fail if the secret is missing. Fork pull requests do not receive repository secrets, so a maintainer must run `pnpm check` and `node tools/check.ts --pr-body <file>` with the private terms configured before merging.
 - `pnpm test:pack` packs and installs the npm tarball in a temporary consumer and tests both presets.
 - `node tools/check.ts --pr-body <file>` also scans a pull request draft.
 

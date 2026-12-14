@@ -18,6 +18,11 @@ if (import.meta.main && process.argv[2] === "--clean") {
     rm(staging, { recursive: true, force: true }),
   ]);
 } else if (import.meta.main) {
+  const { renderCatalog } = await import("./catalog-index.ts");
+  const { repositoryRoot } = await import("./git.ts");
+  const { readCatalog } = await import("./schema.ts");
+  const catalog = await readCatalog(repositoryRoot());
+  if (catalog.errors.length > 0) throw new Error(catalog.errors.join("\n"));
   await cp(new URL("src/policy/", pkg), new URL("policy/", dist), { recursive: true });
   await mkdir(new URL("presets/", staging), { recursive: true });
 
@@ -27,6 +32,7 @@ if (import.meta.main && process.argv[2] === "--clean") {
   >;
   const packedManifest = stripPackageManifest(manifest);
   await Promise.all([
+    writeFile(new URL("catalog.md", staging), renderCatalog(catalog.entries, catalog.presets)),
     writeFile(new URL("package.json", staging), JSON.stringify(packedManifest, null, 2) + "\n"),
     cp(dist, new URL("dist/", staging), { recursive: true }),
     cp(new URL("../LICENSE", import.meta.url), new URL("LICENSE", staging)),

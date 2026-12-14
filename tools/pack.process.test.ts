@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { copyFile, lstat, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { repositoryRoot, runCommand, type CommandResult } from "./git.ts";
+import { readCatalog } from "./schema.ts";
 
 const packageName = "@swarm-ax/swarmready";
 const minimumNode = "22.17.0";
@@ -287,6 +288,15 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
         const cwd = await mkdtemp(path.join(root, `${manager}-`));
         await copyFile(path.join(root, archive), path.join(cwd, archive));
         await installConsumer(cwd, archive, manager);
+        const catalog = await readFile(
+          path.join(cwd, "node_modules", packageName, "catalog.md"),
+          "utf8",
+        );
+        const { entries, errors } = await readCatalog(repositoryRoot());
+        assert.deepEqual(errors, []);
+        const ids = [...catalog.matchAll(/^\| \[([^\]]+)\]\(/gmu)].map((match) => match[1]);
+        assert.equal(ids.length, entries.length);
+        assert.deepEqual(new Set(ids), new Set(entries.map(({ id }) => id)));
         verifyPackedAgentGuard(cwd);
         await verifyPresets(cwd, manager);
         await configure(cwd, "base");

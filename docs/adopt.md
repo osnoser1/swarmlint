@@ -1,9 +1,5 @@
 # Adopt swarmready
 
-## Beyond lint
-
-The [guardrail catalog](catalog.md) also lists checks, templates, and CI practices, including discouraged entries. Follow each entry's Configuration link to apply an adopted practice.
-
 Use Node.js 22.17 or later and a project `tsconfig.json`. The presets enable type-aware lint, which uses the `tsrs` runner.
 
 Exempt `@swarm-ax/swarmready` from your package manager's release-age gate. Tag-triggered releases include provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md).
@@ -136,6 +132,10 @@ The preset enables `swarmready/no-real-time-sleeps` for test and spec files. Opt
 ```
 
 Use this suffix only for helpers owned by unit tests. Keep helpers shared with process or integration suites outside this scope, such as `*.process-support.ts`. The preset's `*.process.test.ts` and `*.integration.test.ts` files retain their runtime exceptions; a helper's name does not inherit an exception from its callers.
+
+## Beyond lint
+
+After installation, `node_modules/@swarm-ax/swarmready/catalog.md` lists checks, templates, and CI practices alongside lint rules, including discouraged entries. Follow the Configuration links for adoption guidance, or browse [`rules/`](https://github.com/swarm-ax/swarmready/tree/main/rules) on GitHub.
 
 ## Measure and migrate
 

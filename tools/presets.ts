@@ -1,7 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { syncCatalogIndex } from "./catalog-index.ts";
 import { diagnostic } from "./diagnostic.ts";
 import { repositoryRoot } from "./git.ts";
 import { readCatalog } from "./schema.ts";
@@ -9,15 +8,8 @@ import { readCatalog } from "./schema.ts";
 type Entries = Awaited<ReturnType<typeof readCatalog>>["presets"];
 type Rules = Record<string, unknown>;
 
-export async function checkGenerated(
-  root: string,
-  catalog: Awaited<ReturnType<typeof readCatalog>>,
-): Promise<string[]> {
-  if (catalog.errors.length > 0) return [];
-  return [
-    ...(await syncPresets(root, catalog.presets, false)),
-    ...(await syncCatalogIndex(root, catalog.entries, false)),
-  ];
+export function presetIncludes(scopes: string[], node: boolean): boolean {
+  return scopes.includes("node") ? node : scopes.includes("typescript") || scopes.includes("any");
 }
 
 const variants = [
@@ -36,8 +28,7 @@ function render(entries: Entries, { node, plugin }: (typeof variants)[number]): 
     id,
     preset: { scopes, fragment },
   } of entries) {
-    if (scopes.includes("node") ? !node : !scopes.includes("typescript") && !scopes.includes("any"))
-      continue;
+    if (!presetIncludes(scopes, node)) continue;
 
     for (const [key, value] of Object.entries(fragment.options ?? {})) {
       if (Object.hasOwn(options, key) && options[key] !== value) {
@@ -117,12 +108,11 @@ async function readPreset(file: string): Promise<string | undefined> {
 
 if (import.meta.main) {
   const root = repositoryRoot();
-  const { errors, presets, entries } = await readCatalog(root);
+  const { errors, presets } = await readCatalog(root);
   if (errors.length > 0) {
     for (const error of errors) console.error(error);
     process.exitCode = 1;
   } else {
     await syncPresets(root, presets, true);
-    await syncCatalogIndex(root, entries, true);
   }
 }

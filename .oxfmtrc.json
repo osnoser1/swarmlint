@@ -1,9 +1,5 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
-  "ignorePatterns": [
-    "packages/swarmready/dist/**",
-    "packages/swarmready/presets/*.json",
-    "docs/catalog.md"
-  ],
+  "ignorePatterns": ["packages/swarmready/dist/**", "packages/swarmready/presets/*.json"],
   "sortImports": {}
 }
