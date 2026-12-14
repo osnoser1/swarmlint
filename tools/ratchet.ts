@@ -4,11 +4,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseOptions, reportCliError, singleLine } from "./diagnostic.ts";
-import { runCommand } from "./git.ts";
+import { killActiveCommandGroups, runCommand, runCommandAsync } from "./git.ts";
 
 const usage = "node tools/ratchet.ts --base <ref> --rule <native-oxlint-rule>";
 const oxlint = fileURLToPath(new URL("../node_modules/oxlint/bin/oxlint", import.meta.url));
 const suppressionPlugin = fileURLToPath(new URL("./ratchet-suppressions.ts", import.meta.url));
+// Blobs over 8 MiB are not loaded or passed to Oxlint.
+const maxBlobBytes = 8 * 1024 * 1024;
+const oxlintTimeout = 10_000;
 const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 
 function git(args: string[], fix: string): string {
@@ -58,11 +61,20 @@ const scanOptions = [
   "--threads=1",
 ];
 
-function validateRule(rule: string, root: string): string {
-  const result = runCommand(
-    process.execPath,
-    [oxlint, "--rules", "--format=json", "--threads=1"],
+async function runOxlint(args: string[], root: string, phase: string) {
+  const result = await runCommandAsync(process.execPath, [oxlint, ...args], root, oxlintTimeout);
+  if (result.timedOut)
+    throw new Error(
+      `Oxlint timed out during ${phase}. Check Oxlint and the source files, then rerun the ratchet.`,
+    );
+  return result;
+}
+
+async function validateRule(rule: string, root: string): Promise<string> {
+  const result = await runOxlint(
+    ["--rules", "--format=json", "--threads=1"],
     root,
+    "native rule discovery",
   );
   if (result.status !== 0) {
     throw new Error(
@@ -75,19 +87,19 @@ function validateRule(rule: string, root: string): string {
       (scope === "eslint" || plugins.includes(scope)) &&
       (rule === value || rule === `${scope}/${value}`),
   );
-  if (match !== undefined && probeRule(rule, root)) return `${match.scope}/${match.value}`;
+  if (match !== undefined && (await probeRule(rule, root))) return `${match.scope}/${match.value}`;
   throw new Error(
     `--rule ${JSON.stringify(rule)} is not an active native rule for this scan. Run oxlint --rules and choose a file-local rule from eslint, ${plugins.join(", ")}.`,
   );
 }
 
-function probeRule(rule: string, root: string): boolean {
+async function probeRule(rule: string, root: string): Promise<boolean> {
   writeFileSync(path.join(root, ".oxlintrc.json"), JSON.stringify({ plugins }));
   writeFileSync(path.join(root, "probe.ts"), "export {};\n");
-  const result = runCommand(
-    process.execPath,
-    [oxlint, ...scanOptions, "--format=json", "-A", "all", `--deny=${rule}`, "probe.ts"],
+  const result = await runOxlint(
+    [...scanOptions, "--format=json", "-A", "all", `--deny=${rule}`, "probe.ts"],
     root,
+    "rule validation",
   );
   if (![0, 1].includes(result.status) || result.stdout.trim() === "") return false;
   const report = JSON.parse(result.stdout) as { number_of_rules: number };
@@ -107,7 +119,12 @@ interface Scan {
   unscanned: Set<string>;
 }
 
-function scan(root: string, files: Snapshot, rule: string, qualifiedRule: string): Scan {
+async function scan(
+  root: string,
+  files: Snapshot,
+  rule: string,
+  qualifiedRule: string,
+): Promise<Scan> {
   const findings: Finding[] = [];
   const unscanned = new Set<string>();
   if (files.size === 0) return { findings, unscanned };
@@ -125,10 +142,10 @@ function scan(root: string, files: Snapshot, rule: string, qualifiedRule: string
       rules: { "ratchet/suppressions": ["error", qualifiedRule] },
     }),
   );
-  const result = runCommand(
-    process.execPath,
-    [oxlint, ...scanOptions, "--format=json", "-A", "all", `--deny=${rule}`, "."],
+  const result = await runOxlint(
+    [...scanOptions, "--format=json", "-A", "all", `--deny=${rule}`, "."],
     root,
+    `${path.basename(root)} scan`,
   );
   if (
     result.stderr.trim() !== "" ||
@@ -157,10 +174,10 @@ function scan(root: string, files: Snapshot, rule: string, qualifiedRule: string
     }
   }
   if (report.number_of_files !== files.size) {
-    const listed = runCommand(
-      process.execPath,
-      [oxlint, ...scanOptions, "--debug=files", "."],
+    const listed = await runOxlint(
+      [...scanOptions, "--debug=files", "."],
       root,
+      `${path.basename(root)} file discovery`,
     );
     const scanned = new Set(listed.stdout.split("\n"));
     for (const file of files.keys()) {
@@ -218,7 +235,29 @@ function regressions(before: Finding[], after: Finding[]): string[] {
   });
 }
 
-function main(): void {
+function skipOversized(before: Snapshot, after: Snapshot): Set<string> {
+  const oversized = new Set<string>();
+  for (const snapshot of [before, after]) {
+    for (const [file, blob] of snapshot) {
+      const size = Number(
+        git(["cat-file", "-s", blob], "Fetch missing Git blobs, then rerun.").trim(),
+      );
+      if (size > maxBlobBytes) oversized.add(file);
+    }
+  }
+  for (const file of [...oversized].sort()) {
+    before.delete(file);
+    after.delete(file);
+    console.error(
+      singleLine(
+        `${file}: swarmready-check(ratchet): skipped; blob exceeds the 8 MiB size limit. Split the file below 8 MiB, then rerun the ratchet.`,
+      ),
+    );
+  }
+  return oversized;
+}
+
+async function main(): Promise<void> {
   const { values } = parseOptions(
     { options: { base: { type: "string" }, rule: { type: "string" } } },
     usage,
@@ -231,11 +270,22 @@ function main(): void {
   )
     throw new Error(`Usage: ${usage}`);
   const temp = mkdtempSync(path.join(os.tmpdir(), "swarmready-ratchet-"));
+  const interrupt = (signal: NodeJS.Signals) => {
+    killActiveCommandGroups();
+    rmSync(temp, { recursive: true, force: true });
+    process.removeAllListeners(signal);
+    process.kill(process.pid, signal);
+  };
+  const term = () => interrupt("SIGTERM");
+  const int = () => interrupt("SIGINT");
+  process.once("SIGTERM", term);
+  process.once("SIGINT", int);
   try {
-    const qualifiedRule = validateRule(values.rule, temp);
+    const qualifiedRule = await validateRule(values.rule, temp);
     const { before, after } = changedSources(comparisonBase(values.base));
-    const base = scan(path.join(temp, "base"), before, values.rule, qualifiedRule);
-    const head = scan(path.join(temp, "head"), after, values.rule, qualifiedRule);
+    const oversized = skipOversized(before, after);
+    const base = await scan(path.join(temp, "base"), before, values.rule, qualifiedRule);
+    const head = await scan(path.join(temp, "head"), after, values.rule, qualifiedRule);
     const unscanned = new Set([...base.unscanned, ...head.unscanned]);
     for (const file of [...unscanned].sort()) {
       const revisions =
@@ -250,7 +300,7 @@ function main(): void {
         ),
       );
     }
-    if (unscanned.size > 0) {
+    if (unscanned.size > 0 || oversized.size > 0) {
       process.exitCode = 2;
       return;
     }
@@ -270,14 +320,12 @@ function main(): void {
     for (const line of diagnostics) console.error(line);
     if (diagnostics.length > 0) process.exitCode = 1;
   } finally {
+    process.off("SIGTERM", term);
+    process.off("SIGINT", int);
     rmSync(temp, { recursive: true, force: true });
   }
 }
 
 if (import.meta.main) {
-  try {
-    main();
-  } catch (error) {
-    reportCliError("ratchet", error);
-  }
+  await main().catch((error: unknown) => reportCliError("ratchet", error));
 }

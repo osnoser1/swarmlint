@@ -182,3 +182,91 @@ await test("ratchets an oversized file by line count", (t) => {
   assert.equal(regression.status, 1, regression.stderr);
   assert.match(regression.stderr, /^long\.ts:341: .*Shorten the file to at most 340 lines/u);
 });
+
+await test("bounds a stalled Oxlint process group and cleans up on SIGTERM", async (t) => {
+  if (process.platform === "win32") return;
+  const { root, repo, commit, write } = fixture(t);
+  write("file.ts", "export {};\n");
+  commit("Base");
+  const { cpSync, mkdirSync, readdirSync, watch, readFileSync } = await import("node:fs");
+  const { spawn } = await import("node:child_process");
+  const tools = path.join(root, "tools");
+  cpSync(path.dirname(script), tools, { recursive: true });
+  const bin = path.join(root, "node_modules/oxlint/bin");
+  mkdirSync(bin, { recursive: true });
+  const pidFile = path.join(root, "child.pid");
+  writeFileSync(
+    path.join(bin, "oxlint"),
+    `const { spawn } = require('node:child_process'); const fs = require('node:fs'); const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio:'ignore'}); fs.writeFileSync(${JSON.stringify(pidFile)} + ".tmp", JSON.stringify([process.pid, child.pid])); fs.renameSync(${JSON.stringify(pidFile)} + ".tmp", ${JSON.stringify(pidFile)}); setInterval(() => {}, 1000);`,
+  );
+  const tmp = path.join(root, "tmp");
+  mkdirSync(tmp);
+  const run = () =>
+    spawn(
+      process.execPath,
+      [path.join(tools, "ratchet.ts"), "--base", "HEAD", "--rule", "no-debugger"],
+      { cwd: repo, env: { ...process.env, TMPDIR: tmp }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+  const waitForPid = () =>
+    new Promise<number[]>((resolve) => {
+      const watcher = watch(root, (_event, filename) => {
+        if (filename !== "child.pid") return;
+        watcher.close();
+        resolve(JSON.parse(readFileSync(pidFile, "utf8")) as number[]);
+      });
+    });
+  const ready = waitForPid();
+  const first = run();
+  let stderr = "";
+  first.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const [stubPid, pid] = await ready;
+  assert.ok(stubPid !== undefined && pid !== undefined);
+  const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (resolve) => {
+      const timeout = AbortSignal.timeout(15_000);
+      const abort = () => {
+        first.kill("SIGKILL");
+        for (const processId of [stubPid, pid]) {
+          try {
+            process.kill(processId, "SIGKILL");
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          }
+        }
+        resolve({ code: null, signal: "SIGKILL" });
+      };
+      timeout.addEventListener("abort", abort, { once: true });
+      first.on("close", (code, signal) => {
+        timeout.removeEventListener("abort", abort);
+        resolve({ code, signal });
+      });
+    },
+  );
+  assert.equal(result.code, 2, stderr);
+  assert.match(stderr, /^.*(?:timed out|timeout).*\.(?:.*)(?:rerun|retry).*\n$/iu);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  assert.deepEqual(readdirSync(tmp), []);
+  rmSync(pidFile);
+  const secondReady = waitForPid();
+  const second = run();
+  await secondReady;
+  second.kill("SIGTERM");
+  const signal = await new Promise<NodeJS.Signals | null>((resolve) =>
+    second.on("close", (_code, value) => resolve(value)),
+  );
+  assert.equal(signal, "SIGTERM");
+  assert.deepEqual(readdirSync(tmp), []);
+});
+
+await test("reports oversized Git blobs without reading them into Oxlint", (t) => {
+  const { commit, write, check } = fixture(t);
+  write("large.ts", "export {};\n");
+  const base = commit("Base");
+  write("large.ts", "x".repeat(40 * 1024 * 1024));
+  commit("Large source");
+  const result = check(base);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /^large\.ts: .*skipped.*(?:size|MiB).*\n$/iu);
+});
