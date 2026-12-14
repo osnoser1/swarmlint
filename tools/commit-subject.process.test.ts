@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { runCommand } from "./git.ts";
+
+const cli = fileURLToPath(new URL("./commit-subject.ts", import.meta.url));
+
+function git(cwd: string, ...args: string[]): void {
+  const result = runCommand("git", args, cwd);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+await test("range mode validates only introduced commits and catches merges by ancestry", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-subject-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  git(cwd, "init", "-b", "base");
+  git(cwd, "config", "user.name", "Fixture");
+  git(cwd, "config", "user.email", ["fixture", "example.org"].join("@"));
+  git(cwd, "commit", "--allow-empty", "-m", "Legacy base subject");
+  git(cwd, "switch", "-c", "feature");
+  git(cwd, "commit", "--allow-empty", "-m", "A single commit with no type");
+  const valid = runCommand(process.execPath, [cli, "--commit-range", "base..HEAD"], cwd);
+  assert.deepEqual(valid, { status: 0, stdout: "", stderr: "" });
+  function withTypes(title: string) {
+    return spawnSync(
+      process.execPath,
+      [cli, "--commit-range", "base..HEAD", `--pr-title=${title}`],
+      {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, SWARMREADY_COMMIT_TYPES: "fix, feat" },
+      },
+    );
+  }
+  const wrongCommit = withTypes("fix: ignored PR title");
+  assert.equal(wrongCommit.status, 1);
+  assert.match(wrongCommit.stderr, /select reword/u);
+  git(cwd, "commit", "--amend", "--allow-empty", "-m", "fix(core)!: preserve the change");
+  assert.equal(withTypes("A PR title with no type").status, 0);
+  git(cwd, "commit", "--allow-empty", "-m", "An intermediate commit with no type");
+  assert.equal(withTypes("fix: land this change").status, 0);
+  const wrongTitle = withTypes("docs: land this change");
+  assert.equal(wrongTitle.status, 1);
+  assert.match(wrongTitle.stderr, /Edit the pull request title/u);
+  git(cwd, "commit", "--allow-empty", "-m", "fixup! fix(core)!: preserve the change");
+  git(cwd, "commit", "--allow-empty", "-m", "squash! fix(core)!: preserve the change");
+  git(cwd, "commit", "--allow-empty", "-m", "amend! fix(core)!: preserve the change");
+  git(cwd, "switch", "base");
+  git(cwd, "commit", "--allow-empty", "-m", "Another legacy base subject");
+  git(cwd, "switch", "feature");
+  git(cwd, "merge", "base", "-m", "fix: disguise the merge");
+  const invalid = runCommand(process.execPath, [cli, "--commit-range", "base..HEAD"], cwd);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /git rebase -i --autosquash/u);
+  assert.match(invalid.stderr, /without the merge commit/u);
+  assert.equal(invalid.stderr.trim().split("\n").length, 4);
+});
+
+await test("message mode detects markers after Git cleanup and ignores scissors content", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-message-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  git(cwd, "init");
+  git(cwd, "config", "core.commentChar", ";");
+  git(cwd, "config", "commit.cleanup", "strip");
+  const message = path.join(cwd, "message");
+  await writeFile(message, '; comment\n\nRevert "fix: preserve the change"\n');
+  assert.deepEqual(runCommand(process.execPath, [cli, "--message", message], cwd), {
+    status: 0,
+    stdout: "",
+    stderr: "",
+  });
+  await writeFile(message, "; comment\n\nfixup! Preserve the change\n");
+  const temporary = runCommand(process.execPath, [cli, "--message", message], cwd);
+  assert.equal(temporary.status, 1);
+  assert.match(temporary.stderr, /git rebase -i --autosquash/u);
+  git(cwd, "config", "commit.cleanup", "scissors");
+  await writeFile(
+    message,
+    "; ------------------------ >8 ------------------------\nfixup! hidden\n",
+  );
+  const ignored = runCommand(process.execPath, [cli, "--message", message], cwd);
+  assert.deepEqual(ignored, { status: 0, stdout: "", stderr: "" });
+});
+
+await test("default policy accepts the recent origin/main subjects", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-history-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  git(cwd, "init", "-b", "base");
+  git(cwd, "config", "user.name", "Fixture");
+  git(cwd, "config", "user.email", ["fixture", "example.org"].join("@"));
+  git(cwd, "commit", "--allow-empty", "-m", "Base");
+  git(cwd, "switch", "-c", "feature");
+  // Snapshot of git log -30 --format=%s at origin/main (18825f0).
+  const history = await readFile(new URL("./commit-subject-history.txt", import.meta.url), "utf8");
+  for (const subject of history.trimEnd().split("\n")) {
+    git(cwd, "commit", "--allow-empty", "-m", subject);
+    const result = spawnSync(
+      process.execPath,
+      [cli, "--commit-range", "HEAD^..HEAD", "--pr-title=Sentence case PR"],
+      {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, SWARMREADY_COMMIT_TYPES: "" },
+      },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout + result.stderr, "");
+  }
+});

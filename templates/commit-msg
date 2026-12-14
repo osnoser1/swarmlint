@@ -1,0 +1,2 @@
+#!/bin/sh
+exec pnpm exec node tools/commit-subject.ts --message "$1"

@@ -43,8 +43,13 @@ export interface CommandResult {
   stderr: string;
 }
 
-export function runCommand(command: string, args: string[], cwd: string): CommandResult {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer });
+export function runCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  input?: string,
+): CommandResult {
+  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer, input });
   if (result.status === null) {
     throw new Error(
       `${command} could not finish (${result.error?.message ?? result.signal ?? "unknown cause"}). Check the executable and retry in ${cwd}.`,

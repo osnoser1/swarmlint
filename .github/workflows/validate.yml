@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -51,7 +52,7 @@ jobs:
           fi
       - name: Check schema and tracked-file privacy
         run: pnpm check
-      - name: Check pull request title and body privacy
+      - name: Check pull request sections and privacy
         if: github.event_name == 'pull_request'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -59,5 +60,13 @@ jobs:
         run: |
           body_file=$(mktemp)
           trap 'rm -f "$body_file"' EXIT
-          printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" > "$body_file"
-          node tools/check.ts --pr-body "$body_file"
+          printf 'Pull request title: %s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$body_file"
+          node tools/check.ts --pr-body "$body_file" --pr-sections "$body_file"
+      - name: Check pull request commit subjects
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          SWARMREADY_COMMIT_TYPES: ${{ vars.SWARMREADY_COMMIT_TYPES }}
+        run: node tools/commit-subject.ts --commit-range "${PR_BASE}..${PR_HEAD}" --pr-title="$PR_TITLE"

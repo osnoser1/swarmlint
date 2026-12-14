@@ -3,11 +3,12 @@ import path from "node:path";
 
 import { parseOptions, printReport, reportCliError, singleLine } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot } from "./git.ts";
+import { checkPrBody } from "./pr-body.ts";
 import { syncPresets } from "./presets.ts";
 import { checkPrivacyFiles, termsFromEnvironment } from "./privacy.ts";
 import { readCatalog } from "./schema.ts";
 
-const usage = "node tools/check.ts [--full] [--json] [--pr-body <file>]";
+const usage = "node tools/check.ts [--full] [--json] [--pr-body <file>] [--pr-sections <file>]";
 const categoryLimit = 10;
 
 async function main(): Promise<void> {
@@ -19,12 +20,23 @@ async function main(): Promise<void> {
         full: { type: "boolean" },
         json: { type: "boolean" },
         "pr-body": { type: "string" },
+        "pr-sections": { type: "string" },
       },
     },
     usage,
   );
   const bodyPath = values["pr-body"];
-  const body = bodyPath === undefined ? undefined : await readBody(bodyPath);
+  const sectionsPath = values["pr-sections"];
+  const body = bodyPath === undefined ? undefined : await readBody("pr-body", bodyPath);
+  if (sectionsPath !== undefined) {
+    const sections =
+      sectionsPath === bodyPath && body !== undefined
+        ? body
+        : await readBody("pr-sections", sectionsPath);
+    for (const advisory of checkPrBody(sections.pathname, sections.contents.toString("utf8"))) {
+      console.error(singleLine(advisory));
+    }
+  }
   const root = repositoryRoot();
   const { errors, presets } = await readCatalog(root);
   const presetErrors = errors.length === 0 ? await syncPresets(root, presets, false) : [];
@@ -66,13 +78,13 @@ async function main(): Promise<void> {
   process.exitCode = 1;
 }
 
-async function readBody(pathname: string) {
-  if (pathname === "") throw new Error(`Empty path for --pr-body. Usage: ${usage}`);
+async function readBody(option: "pr-body" | "pr-sections", pathname: string) {
+  if (pathname === "") throw new Error(`Empty path for --${option}. Usage: ${usage}`);
   try {
     return { pathname, contents: await readFile(pathname) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new Error(`Missing file for --pr-body: ${pathname}. Usage: ${usage}`);
+      throw new Error(`Missing file for --${option}: ${pathname}. Usage: ${usage}`);
     }
     throw error;
   }
