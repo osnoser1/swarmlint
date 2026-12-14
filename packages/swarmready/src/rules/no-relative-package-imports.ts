@@ -263,7 +263,10 @@ function packageLookup() {
       let included = false;
       for (const pattern of read(root)?.workspaces ?? []) {
         const excluded = pattern.startsWith("!");
-        if (matchesGlob(path, excluded ? pattern.slice(1) : pattern)) included = !excluded;
+        const normalized = (excluded ? pattern.slice(1) : pattern)
+          .replace(/^(?:\.\/)+/u, "")
+          .replace(/\/+$/u, "");
+        if (matchesGlob(path, normalized)) included = !excluded;
       }
       if (included) return true;
       if (dirname(root) === root || existsSync(join(root, ".git"))) break;
