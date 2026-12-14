@@ -9,6 +9,44 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { runCommandAsync } from "./git.ts";
 
+await test("gates receive EOF on stdin", async (t) => {
+  const cwd = await gateFixture(t);
+  await writeFile(
+    path.join(cwd, "package.json"),
+    JSON.stringify({
+      type: "module",
+      scripts: {
+        "format:check": "node -e 'process.stdin.resume()'",
+        lint: "node -e ''",
+        typecheck: "node -e ''",
+        check: "node -e ''",
+        test: "node -e ''",
+      },
+    }),
+  );
+  const result = await runCommandAsync(
+    "env",
+    ["SWARMREADY_GATE_TIMEOUT_MS=3000", process.execPath, "gates.ts"],
+    cwd,
+    10000,
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+await test("commands receive explicit stdin", async () => {
+  const result = await runCommandAsync(
+    process.execPath,
+    ["-e", "process.stdin.pipe(process.stdout)"],
+    process.cwd(),
+    {
+      timeout: 3000,
+      input: "fixture input\n",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "fixture input\n");
+});
+
 await test("gates summarize success and retain capped failure output", async (t) => {
   const cwd = await gateFixture(t);
   const advisory = "fixture.ts: swarmready-check(line-headroom): 9/10 lines";
