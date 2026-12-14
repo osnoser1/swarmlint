@@ -1,6 +1,39 @@
-import { defineRule } from "@oxlint/plugins";
+import { defineRule, type ESTree, type SourceCode } from "@oxlint/plugins";
 
-import { isKill, unwrap } from "./process/kill.ts";
+import { unwrap } from "./process/kill.ts";
+import { member, reference, value } from "./test-determinism/ast.ts";
+
+function kill(source: SourceCode, callee: ESTree.Node): boolean {
+  const api = reference(source, callee);
+  const name = api?.path.join(".");
+  return (
+    (api?.module === "" && (name === "process.kill" || name === "globalThis.process.kill")) ||
+    (api?.module === "process" && name === "kill")
+  );
+}
+
+function arithmeticNegation(source: SourceCode, input: ESTree.Node): ESTree.Node | undefined {
+  const node = unwrap(input);
+  if (node?.type === "UnaryExpression" && node.operator === "-") return node.argument;
+  if (node?.type !== "BinaryExpression") return;
+  if (node.operator === "-" && value(source, node.left) === 0) return node.right;
+  if (node.operator !== "*") return;
+  if (value(source, node.left) === -1) return node.right;
+  if (value(source, node.right) === -1) return node.left;
+  return undefined;
+}
+
+function negatedPid(source: SourceCode, input: ESTree.Node, depth = 0): boolean {
+  const node = unwrap(input);
+  if (node === undefined || depth >= 20) return false;
+  if (node.type === "UnaryExpression" && node.operator === "+")
+    return negatedPid(source, node.argument, depth + 1);
+  const positivePid = arithmeticNegation(source, node);
+  if (positivePid === undefined) return false;
+  const operand = value(source, positivePid);
+  if (typeof operand === "number") return operand >= 0;
+  return arithmeticNegation(source, positivePid) === undefined;
+}
 
 export default defineRule({
   meta: {
@@ -22,13 +55,14 @@ export default defineRule({
     const { sourceCode } = context;
     return {
       CallExpression(node) {
-        const [pid] = node.arguments;
-        if (pid === undefined) return;
-        const target = unwrap(pid);
+        const callee = unwrap(node.callee);
+        if (callee === undefined) return;
+        const viaCall = callee.type === "MemberExpression" && member(callee) === "call";
+        const pid = node.arguments[viaCall ? 1 : 0];
         if (
-          target?.type !== "UnaryExpression" ||
-          target.operator !== "-" ||
-          !isKill(sourceCode, node.callee)
+          pid === undefined ||
+          !negatedPid(sourceCode, pid) ||
+          !kill(sourceCode, viaCall ? callee.object : callee)
         )
           return;
         context.report({

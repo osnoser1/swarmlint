@@ -58,3 +58,14 @@ rule.valid(
   "allows unrelated property names and type positions",
   "const x = { RegExp: custom }; x.RegExp('a'); let pattern: RegExp;",
 );
+
+rule.invalid("unwraps a worker global receiver", "(self as any).RegExp;", fix);
+rule.invalid("unwraps a globalThis receiver", "(globalThis as any).RegExp('x');", fix);
+rule.invalid("unwraps a cast string pattern", "text.match('x' as string);", fix);
+rule.invalid(
+  "flags a string concatenation building a regex pattern",
+  "text.match('x' + pat);",
+  fix,
+);
+rule.valid("allows a wrapped shadowed receiver", "function f(self) { (self as any).RegExp; }");
+rule.valid("allows a computed literal-text replacement", "text.replace('x' + suffix, 'new');");

@@ -107,3 +107,78 @@ rule.invalid(
   fs + "openSync(`./lock`, 'wx'); statSync('./lock');",
   fix,
 );
+
+rule.invalid(
+  "finds identity acquisition in a following try",
+  fs + "const fd = openSync(path, 'wx'); try { statSync(path); } finally { close(fd); }",
+  fix,
+);
+rule.invalid(
+  "pairs across an intervening statement",
+  fs + "const fd = openSync(path, 'wx'); recordAcquisition(); statSync(path);",
+  fix,
+);
+rule.invalid(
+  "flags an inode read and a const path alias",
+  fs + "const q = path; const fd = openSync(path, 'wx'); statSync(q).ino;",
+  fix,
+);
+rule.invalid(
+  "finds the lookup within Promise.all",
+  "import { open, stat } from 'node:fs/promises'; async function lock() { await open(path, 'wx'); return await Promise.all([stat(path)]); }",
+  fix,
+);
+rule.invalid(
+  "resolves require with destructuring",
+  "const { openSync, statSync } = require('fs'); openSync(path, 'wx'); statSync(path);",
+  fix,
+);
+for (const flag of [
+  "'ax'",
+  "'wx+'",
+  "'ax+'",
+  "constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY",
+]) {
+  rule.invalid(
+    `checks exclusive flag ${flag}`,
+    fs + `import { constants } from 'node:fs'; openSync(path, ${flag}); statSync(path);`,
+    fix,
+  );
+}
+rule.valid(
+  "allows scopes with distinct paths of the same name",
+  fs + "{ const p = a; openSync(p, 'wx'); try { const p = b; statSync(p); } finally {} }",
+);
+rule.valid(
+  "allows pathname verification after a configured descriptor helper",
+  "import { openSync, statSync } from 'node:fs'; const fd = openSync(path, 'wx'); const identity = fromDescriptor(fd); statSync(path);",
+);
+rule.valid(
+  "allows inspection of a changed path",
+  fs + "let p = first; openSync(p, 'wx'); p = other; statSync(p);",
+);
+rule.valid(
+  "allows pathname lookup after async descriptor capture",
+  "import { open, stat } from 'node:fs/promises'; async function lock() { const handle = await open(path, 'wx'); await handle.stat(); return await stat(path); }",
+);
+rule.valid(
+  "allows stat before an asynchronous open has completed",
+  "import { open, stat } from 'node:fs/promises'; const pending = open(path, 'wx'); stat(path);",
+);
+rule.valid(
+  "allows lookalike O_EXCL flags",
+  fs + "const constants = { O_EXCL: 0 }; openSync(path, constants.O_EXCL); statSync(path);",
+);
+rule.valid(
+  "allows a source path snapshot before the variable changes",
+  fs + "let p = first; const previous = p; p = second; openSync(p, 'wx'); statSync(previous);",
+);
+rule.valid(
+  "allows an exclusive bit without a creation bit",
+  fs + "import { constants } from 'node:fs'; openSync(path, constants.O_EXCL); statSync(path);",
+);
+rule.invalid(
+  "matches computed pathname properties and aliases to the same binding",
+  fs + "const p = paths[key]; const q = p; openSync(p, 'wx'); statSync(q);",
+  fix,
+);

@@ -38,3 +38,11 @@ A sibling repo found fixed timers in 44 test files and attributed 14% of red CI 
 ## Exceptions
 
 A process, integration, end-to-end, or performance test of real timer behavior can place `// timing-exception: no-long-fixed-sleeps #1234 <reason>` on the line immediately before the wait. Each marker applies to the single call named by its rule and location.
+
+### Limits
+
+The timing-exception marker is checked for placement, rule, issue-number syntax, and a reason. The offline lint rule cannot verify that the issue exists or is open without a configured issue tracker and externally supplied state.
+
+### Bypass
+
+The marker applies only to the matching rule on the adjacent call in a configured runtime lane. It does not cover the next call.

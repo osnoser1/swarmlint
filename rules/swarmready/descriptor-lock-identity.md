@@ -18,7 +18,7 @@ An agent captures a newly acquired lock's identity by reopening its pathname. If
 }
 ```
 
-Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/descriptor-lock-identity": "error"` for Node lock adapters. See [this repository's Oxlint config](../../.oxlintrc.json). The rule pairs adjacent direct calls in the same block or declaration, including assignments and awaited calls. It checks an imported `node:fs` `openSync` followed by `statSync` or `lstatSync`, and `node:fs/promises` `open` followed by `stat` or `lstat`. The unprefixed module names and `node:fs` promises namespace also work. Both calls must use the same pathname literal, binding, or member expression. The rule recognizes only the literal flag `"wx"`. Other exclusive modes such as `"ax"` and `"wx+"`, numeric flags built from `O_EXCL`, and flag variables fall outside the check. A `stat` inside a `try` block pairs only with an acquisition in that same block.
+Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/descriptor-lock-identity": "error"` for Node lock adapters. See [this repository's Oxlint config](../../.oxlintrc.json). It pairs exclusive creation via Node fs imports or CommonJS require with a subsequent pathname identity lookup in the same straight-line statement sequence or its following try body. It recognizes synchronous creation and awaited promise-based creation, exclusive string modes `"wx"`, `"wx+"`, `"ax"`, and `"ax+"`, and bitwise combinations containing the fs `O_CREAT` and `O_EXCL` constants. It checks whole stat results, inode and device access, and lookups inside a direct `Promise.all` array.
 
 To check a repository's imported `fileIdentity` helper, configure `["error", {"identityModules": ["./lock-state.ts"]}]` with the exact module specifiers used by the lock adapters. The default list is empty.
 
@@ -36,4 +36,12 @@ The sibling incident replay reports 6 diagnostics across 18 fixtures. The origin
 
 ## Exceptions
 
-Capture descriptor identity first. Subsequent pathname verification, independent inspection, and direct access to individual metadata fields are outside the guard. Use reviewed lint configuration for policy exceptions.
+Capture descriptor identity first. Subsequent pathname verification, independent inspection, and inspection of metadata fields other than inode or device are outside the guard. Use reviewed lint configuration for policy exceptions.
+
+### Limits
+
+The check stops at unsupported control flow, writes, and calls that consume the path or descriptor. It matches simple binding aliases and equivalent pathname syntax. Numeric flag literals, `O_EXCL` without `O_CREAT`, asynchronous acquisitions without a visible await, and pathname equivalence through functions or indirect mutations are outside the check.
+
+### Bypass
+
+Separating open and stat with ordinary statements, moving stat into a following try body, or reading only the inode or device still triggers the check. Capture identity from the open descriptor before verifying the pathname.

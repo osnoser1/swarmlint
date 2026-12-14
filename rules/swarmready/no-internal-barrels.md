@@ -38,3 +38,11 @@ A sibling audit counted 279 re-exports in 92 application indexes. An Oxlint 1.97
 ## Exceptions
 
 Exclude documented package endpoints using `excludeFiles` in the same override. Keep each public surface limited to its supported contract. Apply exceptions in reviewed configuration.
+
+### Limits
+
+Export assignments to local implementations are allowed. The rule follows direct import bindings, including TypeScript external import-equals declarations. Computed or indirect CommonJS exports are outside this check.
+
+### Bypass
+
+Changing a direct re-export to `export = importedBinding` or re-exporting an external import-equals binding still reports the owning module.

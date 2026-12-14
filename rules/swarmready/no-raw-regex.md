@@ -61,3 +61,11 @@ JS
 ## Exceptions
 
 Keep ordinary native regex outside parity-sensitive paths. Turn the rule off for the exact compatibility wrapper file with a reviewed Oxlint override. Shadowed constructors, type-only references, and direct `instanceof RegExp` checks are allowed.
+
+### Limits
+
+The rule does not resolve receiver types or follow arbitrary computed pattern values. It recognizes wrappers around literals and concatenations that contain an inline string or template at pattern positions. Computed literal-text searches and separators remain allowed.
+
+### Bypass
+
+TypeScript wrappers around global constructors or literal patterns and inline string concatenation in `match`, `matchAll`, or `search` still trigger the check.

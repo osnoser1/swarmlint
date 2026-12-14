@@ -1,5 +1,7 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
+import { unwrap } from "./process/kill.ts";
+
 const patternMethods = new Set(["match", "matchAll", "search"]);
 const globalObjects = new Set(["globalThis", "global", "window", "self"]);
 
@@ -21,6 +23,18 @@ function isInstanceCheck(node: ESTree.Node): boolean {
       parent?.type === "ParenthesizedExpression") &&
     parent.expression === node &&
     isInstanceCheck(parent)
+  );
+}
+
+function patternText(input: ESTree.Node | undefined, computed: boolean): boolean {
+  const node = unwrap(input);
+  if (node?.type === "TemplateLiteral") return true;
+  if (node?.type === "Literal") return typeof node.value === "string";
+  return (
+    computed &&
+    node?.type === "BinaryExpression" &&
+    node.operator === "+" &&
+    (patternText(node.left, true) || patternText(node.right, true))
   );
 }
 
@@ -66,7 +80,10 @@ export default defineRule({
     }
 
     function isGlobalObject(node: ESTree.Node | null): boolean {
-      return node?.type === "Identifier" && globalObjects.has(node.name) && isGlobal(node);
+      const receiver = unwrap(node ?? undefined);
+      return (
+        receiver?.type === "Identifier" && globalObjects.has(receiver.name) && isGlobal(receiver)
+      );
     }
 
     function checkDestructure(pattern: ESTree.Node, value: ESTree.Node | null): void {
@@ -114,16 +131,12 @@ export default defineRule({
       },
       CallExpression(node) {
         const [pattern] = node.arguments;
-        if (
-          pattern?.type !== "TemplateLiteral" &&
-          !(pattern?.type === "Literal" && typeof pattern.value === "string")
-        ) {
-          return;
-        }
         const { callee } = node;
-        if (callee.type !== "MemberExpression") return;
-        const diagnostic = patternMessage(propertyName(callee.property, callee.computed), message);
-        if (diagnostic !== undefined) context.report({ node: pattern, message: diagnostic });
+        if (pattern === undefined || callee.type !== "MemberExpression") return;
+        const method = propertyName(callee.property, callee.computed);
+        const diagnostic = patternMessage(method, message);
+        if (diagnostic !== undefined && patternText(pattern, patternMethods.has(method ?? "")))
+          context.report({ node: pattern, message: diagnostic });
       },
     };
   },

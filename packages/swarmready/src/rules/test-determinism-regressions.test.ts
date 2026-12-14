@@ -102,3 +102,87 @@ ruleHarness("no-real-time-sleeps", { runtimeFilePattern: "[" }).invalid(
   "const example = 1;",
   "runtimeFilePattern",
 );
+
+for (const [name, source] of [
+  ["absolute value", "assert.ok(Math.abs(Date.now() - t0) < 100);"],
+  ["numeric maximum", "assert.ok(Math.max(0, Date.now() - t0) < 100);"],
+  ["rounded duration", "const el = Date.now() - t0; assert.ok(Math.round(el / 100) < 2);"],
+  ["object property", "const r = { ms: Date.now() - t0 }; assert.ok(r.ms < 100);"],
+  ["relative deadline", "assert.ok(Date.now() < t0 + 100);"],
+  ["reversed relative deadline", "const deadline = 100 + t0; assert.ok(deadline >= Date.now());"],
+  [
+    "renamed global clock",
+    "const { performance: perf } = globalThis; assert.ok(perf.now() - t0 < 100);",
+  ],
+] as const) {
+  wall.invalid(`flags elapsed time through ${name}`, source, "asserts elapsed wall time");
+}
+wall.valid(
+  "allows an absolute cutoff computed from constants",
+  "assert.ok(Date.now() < 1_700_000_000_000 + 100);",
+);
+wall.valid("allows an opaque consumer of a duration", "assert.ok(store(Date.now() - t0));");
+wall.valid(
+  "allows a shadowed Math API",
+  "function run(Math) { assert.ok(Math.abs(Date.now() - t0)); }",
+);
+wall.valid(
+  "allows a reassigned object property",
+  "const r = { ms: Date.now() - t0 }; r.ms = 0; assert.ok(r.ms < 100);",
+);
+wall.valid(
+  "allows an object property reassigned by a helper",
+  "const r = { ms: Date.now() - t0 }; reset(r); assert.ok(r.ms < 100);",
+);
+
+const spawn = ruleHarness("no-unit-child-processes");
+spawn.invalid(
+  "follows the first callback of a direct dynamic import",
+  "import('node:child_process').then((m) => m.spawn('fixture'));",
+  "starts a child process",
+);
+spawn.valid(
+  "allows a then callback on an ordinary promise",
+  "Promise.resolve(adapter).then((m) => m.spawn('fixture'));",
+);
+
+const skip = ruleHarness("no-skipped-node-tests");
+skip.invalid(
+  "rejects a bare environment skip flag",
+  "import test from 'node:test'; test('fixture', { skip: process.env.FOO }, fn);",
+  "needs a tracked reason",
+);
+skip.invalid(
+  "rejects a boolean expression that always skips",
+  "import test from 'node:test'; test('fixture', { skip: process.platform === 'win32' || true }, fn);",
+  "needs a tracked reason",
+);
+skip.valid(
+  "allows an environment capability check with a reason",
+  "import test from 'node:test';\n// capability: runner needs the fixture service\ntest('fixture', { skip: !process.env.FIXTURE_SERVICE }, fn);",
+);
+skip.valid(
+  "keeps issue state outside the offline lint check",
+  "import test from 'node:test';\n// quarantine: #999999999 external tracker\ntest.skip('fixture', fn);",
+);
+ruleHarness("no-wall-clock-assertions", {}, false, { path: "sample.perf.test.ts" }).valid(
+  "keeps timing exception issue state outside the offline lint check",
+  "// timing-exception: no-wall-clock-assertions #999999999 external tracker\nassert.ok(Date.now() - t0 < 100);",
+);
+skip.valid(
+  "retains explicit runtime environment lanes",
+  "import test from 'node:test'; test('fixture', { skip: process.env.RUN_FIXTURE !== '1' }, fn);",
+);
+skip.valid(
+  "retains composed platform and UID capability guards",
+  "import test from 'node:test'; test('fixture', { skip: process.platform === 'win32' || (requiresReadOnly && process.getuid?.() === 0) }, fn);",
+);
+skip.invalid(
+  "a capability marker does not excuse an unconditional skip option",
+  "import test from 'node:test';\n// capability: always disabled\ntest('fixture', { skip: true }, fn);",
+  "needs a tracked reason",
+);
+wall.valid(
+  "retains controlled-clock relative deadlines",
+  "import test from 'node:test'; test('deadline', (t) => { t.mock.timers.enable({ apis: ['Date'] }); const t0 = Date.now(); t.mock.timers.tick(50); assert.ok(Date.now() < t0 + 100); });",
+);
