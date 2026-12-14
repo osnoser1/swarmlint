@@ -11,10 +11,17 @@ void test("excludes fixture configs from enabled rules", (context) => {
   const dir = fixture(context);
   const { repo } = repoFixture(dir, {
     ".oxlintrc.json": '{"rules":{"no-console":"error"}}',
-    "tests/fixtures/sample/.oxlintrc.json": '{"rules":{"no-debugger":"error"}}',
+    "packages/fixtures/.oxlintrc.json": '{"rules":{"no-debugger":"error"}}',
   });
-  const entry = inventory(write(dir, "repos.txt", repo)).repositories[0];
-  assert.deepEqual(entry?.enabledRules, ["eslint/no-console"]);
+  const repos = write(dir, "repos.txt", repo);
+  const script = path.join(repositoryRoot(), "tools/research/inventory.ts");
+  const result = runCommand(process.execPath, [script, "--repos", repos], dir);
+  assert.equal(result.status, 0);
+  const entry = (JSON.parse(result.stdout) as ReturnType<typeof inventory>).repositories[0];
+  assert.ok(entry);
+  assert.deepEqual(entry.enabledRules, ["eslint/no-console"]);
+  assert.deepEqual(entry.excludedFixtureConfigs, ["packages/fixtures/.oxlintrc.json"]);
+  assert.match(result.stderr, /Excluded fixture config.*packages\/fixtures\/\.oxlintrc\.json/u);
 });
 
 void test("inventories the remote default commit while leaving dirty files alone", (context) => {
@@ -87,7 +94,8 @@ void test("reads literal JavaScript settings without evaluating the config or it
         },
       };
     `,
-    "plugin.mjs": "export default { rules: { known: factory(), shorthand, ...generated } };",
+    "plugin.mjs":
+      "export default definePlugin({ rules: { known: factory(), shorthand, ...generated } });",
   });
   const repos = write(dir, "repos.txt", repo);
   const entry = inventory(repos).repositories[0];
@@ -155,4 +163,53 @@ void test("inventory CLI writes partial output and exits unsuccessfully for a fa
   assert.equal(output.repositories[0]?.repo, good.repo);
   assert.equal(output.errors[0]?.repo, bad.repo);
   assert.match(result.stderr, /Error in .*tsconfig\.json.*\n$/u);
+});
+
+void test("reads only root options and preserves TS override scopes", (context) => {
+  const dir = fixture(context);
+  const { repo } = repoFixture(dir, {
+    "oxlint.config.ts": [
+      "const decoy = { rules: { 'no-alert': 'warn' } };",
+      "const config = {",
+      "  rules: { 'no-console': ['error', { options: { reportUnusedDisableDirectives: 'off' } }] },",
+      "  options: { reportUnusedDisableDirectives: 'error' },",
+      "  overrides: [",
+      "    { files: ['**/*.test.ts'], rules: { 'no-debugger': 'warn' } },",
+      "    { files: computedFiles(), rules: { 'no-empty': 'warn' } },",
+      "  ],",
+      "} satisfies Record<string, unknown>;",
+      "export default defineConfig(config);",
+    ].join("\n"),
+  });
+  const result = inventory(write(dir, "repos.txt", repo));
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.repositories[0]?.lintConfigs[0]?.rules, [
+    {
+      id: "eslint/no-console",
+      setting: ["error", { options: { reportUnusedDisableDirectives: "off" } }],
+      scope: [],
+    },
+    { id: "eslint/no-debugger", setting: "warn", scope: ["**/*.test.ts"] },
+    { id: "oxlint/report-unused-disable-directives", setting: "error", scope: [] },
+  ]);
+});
+
+void test("counts comments after regex literals and inside template expressions", (context) => {
+  const dir = fixture(context);
+  const { repo } = repoFixture(dir, {
+    "test.ts": [
+      "const pattern = /[`]/u;",
+      "// oxlint-disable-next-line no-console -- CLI output",
+      "console.log(pattern);",
+      "const template = `// @ts-ignore text ${",
+      "// @ts-expect-error: intentional assignability test",
+      "neverDeclared",
+      "}`;",
+      "const text = /\\/\\/ oxlint-disable-next-line/u;",
+    ].join("\n"),
+  });
+  assert.deepEqual(inventory(write(dir, "repos.txt", repo)).repositories[0]?.suppressions, [
+    { directive: "oxlint-disable-next-line", withReason: 1, withoutReason: 0 },
+    { directive: "@ts-expect-error", withReason: 1, withoutReason: 0 },
+  ]);
 });

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { normalizeRuleId } from "../../packages/swarmready/src/rule-id.ts";
 import type { CommandResult } from "../git.ts";
-import { array, listEntries, object, parseJson, parseJsonc, readText } from "./io.ts";
+import { array, object, parseJson, parseJsonc, readText } from "./io.ts";
 
 export type Runner = (command: string, args: string[], cwd: string) => CommandResult;
 
@@ -36,25 +38,23 @@ const metricPatterns = new Map([
   ["eslint/max-params", /too many parameters \((\d+)\)/u],
 ]);
 
-export function candidates(file: string, perFunction: boolean): Candidate[] {
-  return listEntries(file).map((entry) => {
-    const [name, raw] = splitEntry(entry);
-    const id = normalizeRuleId(name);
-    if (!/^(?:@?[\w.-]+\/)*[\w.-]+$/u.test(name)) {
-      throw new Error(`Invalid candidate ${name}. Use an Oxlint rule ID in ${file}.`);
-    }
-    const options = raw === undefined ? undefined : parseJson(raw, entry);
-    if (options !== undefined && object(options) !== options) {
-      throw new Error(`Invalid options for ${id}. Use a JSON object in ${file}.`);
-    }
-    if (perFunction && !metricPatterns.has(id)) {
-      throw new Error(
-        `No function metric for ${id}. Use a supported eslint/ metric or omit --per-function.`,
-      );
-    }
-    if (perFunction) return { id, options: { ...object(options), max: 1 } };
-    return options === undefined ? { id } : { id, options: object(options) };
-  });
+export function parseCandidate(entry: string, file: string, perFunction: boolean): Candidate {
+  const [name, raw] = splitEntry(entry);
+  const id = normalizeRuleId(name);
+  if (!/^(?:@?[\w.-]+\/)*[\w.-]+$/u.test(name)) {
+    throw new Error(`Invalid candidate ${name}. Use an Oxlint rule ID in ${file}.`);
+  }
+  const options = raw === undefined ? undefined : parseJson(raw, entry);
+  if (options !== undefined && object(options) !== options) {
+    throw new Error(`Invalid options for ${id}. Use a JSON object in ${file}.`);
+  }
+  if (perFunction && !metricPatterns.has(id)) {
+    throw new Error(
+      `No function metric for ${id}. Use a supported eslint/ metric or omit --per-function.`,
+    );
+  }
+  if (perFunction) return { id, options: { ...object(options), max: 1 } };
+  return options === undefined ? { id } : { id, options: object(options) };
 }
 
 export function splitEntry(entry: string): [string, string | undefined] {
@@ -62,36 +62,59 @@ export function splitEntry(entry: string): [string, string | undefined] {
   return index < 0 ? [entry, undefined] : [entry.slice(0, index), entry.slice(index).trim()];
 }
 
-interface RuleRun {
-  config: string;
-  cwd: string;
-  perFunction: boolean;
-  timings: boolean;
+export function isScriptConfig(file: string): boolean {
+  return /\.[cm]?[jt]s$/iu.test(file);
 }
 
-export function measureRules(
-  entries: Candidate[],
-  settings: RuleRun,
-  run: Runner,
-): RuleMeasurement[] {
-  const raw = parseJsonc(readText(settings.config), settings.config);
-  const base = object(raw);
-  if (base !== raw) {
-    throw new Error(`Invalid base config ${settings.config}. Use a JSON or JSONC object.`);
+export function ruleConfig(file: string): (candidate: Candidate) => string {
+  if (isScriptConfig(file)) {
+    const base = JSON.stringify(pathToFileURL(file).href);
+    const helper = JSON.stringify(import.meta.url);
+    return (candidate) =>
+      `import base from ${base};\nimport { withCandidateRule } from ${helper};\nexport default withCandidateRule(base, ${JSON.stringify(candidate)});\n`;
   }
-  const config = `.swarmready-oxlint-${randomUUID()}.json`;
-  return entries.map((candidate) => {
-    const rules = Object.fromEntries(
-      Object.entries(object(base.rules)).filter(([id]) => normalizeRuleId(id) !== candidate.id),
-    );
-    rules[candidate.id] = setting(candidate);
-    writeFileSync(`${settings.cwd}/${config}`, JSON.stringify({ ...base, rules }));
+  const raw = parseJsonc(readText(file), file);
+  if (object(raw) !== raw) {
+    throw new Error(`Invalid base config ${file}. Use a JSON or JSONC object.`);
+  }
+  return (candidate) => JSON.stringify(withCandidateRule(raw, candidate));
+}
+
+export function withCandidateRule(raw: unknown, candidate: Candidate): Record<string, unknown> {
+  const base = object(raw);
+  if (base !== raw) throw new Error("Export an Oxlint configuration object as default.");
+  const rules = Object.fromEntries(
+    Object.entries(object(base.rules)).filter(
+      ([id]) => eslintAlias(id) !== eslintAlias(candidate.id),
+    ),
+  );
+  rules[candidate.id] = setting(candidate);
+  return { ...base, rules };
+}
+
+function eslintAlias(id: string): string {
+  return normalizeRuleId(id).replace(/^eslint\//u, "");
+}
+
+export function measureRule(
+  candidate: Candidate,
+  settings: { config: string; contents: string; perFunction: boolean; timings: boolean },
+  run: Runner,
+): RuleMeasurement {
+  const cwd = path.dirname(settings.config);
+  const extension = isScriptConfig(settings.config) ? "mjs" : "json";
+  const config = `.swarmready-oxlint-${randomUUID()}.${extension}`;
+  const temporary = path.join(cwd, config);
+  writeFileSync(temporary, settings.contents);
+  try {
     const args = ["-c", config];
-    const result = run("oxlint", [...args, "-f", "json", "."], settings.cwd);
+    const result = run("oxlint", [...args, "-f", "json", "."], cwd);
     const measurement = countDiagnostics(candidate, result, settings.perFunction);
-    if (settings.timings) measurement.timings = captureTimings(args, settings.cwd, run);
+    if (settings.timings) measurement.timings = captureTimings(args, cwd, run);
     return measurement;
-  });
+  } finally {
+    rmSync(temporary);
+  }
 }
 
 function setting(candidate: Candidate): string | unknown[] {
@@ -167,8 +190,7 @@ function captureTimings(
 ): NonNullable<RuleMeasurement["timings"]> {
   const result = run("oxlint", [...args, "--debug", "timings", "-f", "default", "."], cwd);
   const report = `${result.stdout}\n${result.stderr}`.trim();
-  const section = report.match(/^Rule timings:.*[^]*/mu)?.[0];
-  if ([0, 1].includes(result.status) && section !== undefined) return { output: section };
+  if ([0, 1].includes(result.status) && report !== "") return { output: report };
   return {
     action: "Timing output unavailable. Run oxlint --debug timings --help to check support.",
   };

@@ -12,9 +12,9 @@ import { fixture, repoFixture, write } from "./test-fixture.ts";
 const config = "engine/.oxlintrc.json";
 const plugin = "./plugin.mjs";
 
-void test("explains missing and unsupported script base configs", (context) => {
+void test("explains missing and unsupported base configs", (context) => {
   const dir = fixture(context);
-  const target = repoFixture(dir, { "oxlint.config.ts": "export default {};" });
+  const target = repoFixture(dir, { "oxlint.config.yaml": "{}" });
   const candidates = write(dir, "candidates.txt", "eslint/no-console");
   const run: Runner = () => ({ status: 0, stdout: "v1", stderr: "" });
   assert.throws(
@@ -22,8 +22,8 @@ void test("explains missing and unsupported script base configs", (context) => {
     /config.*missing\.json.*--config/iu,
   );
   assert.throws(
-    () => measure({ ...target, config: "oxlint.config.ts", candidates, noInstall: true }, run),
-    /config.*JSON.*JSONC/iu,
+    () => measure({ ...target, config: "oxlint.config.yaml", candidates, noInstall: true }, run),
+    /config.*JSON.*JavaScript.*--config/iu,
   );
 });
 
@@ -101,12 +101,14 @@ void test("collects metric values and measures one compiler flag per run without
     assert.notEqual(program, "pnpm");
     calls.push([program, ...args]);
     if (args[0] === "--version") return { status: 0, stdout: `${program} version\n`, stderr: "" };
-    if (program === "tsrs")
+    if (program === "node") {
+      assert.equal(path.basename(args[0] ?? ""), "compiler-diagnostics.ts");
       return {
-        status: 2,
-        stdout: `test.ts(1,1): error TS7006: Parameter implicitly has an any type.\n${args.includes("--strict") ? "test.ts(2,1): error TS7006: Another error.\n" : ""}`,
+        status: 0,
+        stdout: JSON.stringify({ count: args.includes("--strict") ? 2 : 1 }),
         stderr: "",
       };
+    }
     const temporary = path.join(cwd, args[1] ?? "");
     const temporaryConfig = object(parseJson(readText(temporary), temporary));
     assert.deepEqual(temporaryConfig.rules, {
@@ -132,12 +134,10 @@ void test("collects metric values and measures one compiler flag per run without
   ]);
   assert.equal(result.tsconfigBaseline, 1);
   assert.deepEqual(
-    calls.filter(([program, first]) => program === "tsrs" && first !== "--version"),
-    [
-      ["tsrs", "--noEmit", "--pretty", "false"],
-      ["tsrs", "--strict", "true", "--noEmit", "--pretty", "false"],
-      ["tsrs", "--noUnusedLocals", "false", "--noEmit", "--pretty", "false"],
-    ],
+    calls
+      .filter(([program, first]) => program === "node" && first !== "--version")
+      .map(([, , ...args]) => args),
+    [[], ["--strict", "true"], ["--noUnusedLocals", "false"]],
   );
   const value = result.rules[0]?.values?.[0];
   assert.deepEqual(value, {
@@ -155,16 +155,16 @@ void test("removes the detached worktree after command failure", (context) => {
   const target = repoFixture(dir, { [config]: "{}" });
   const candidates = write(dir, "candidates.txt", "invalid/rule");
   let worktree = "";
-  assert.throws(
-    () =>
-      measure({ ...target, config, candidates, noInstall: true }, (program, args, cwd) => {
-        worktree = path.dirname(cwd);
-        if (args[0] === "--version")
-          return { status: 0, stdout: `${program} version\n`, stderr: "" };
-        return { status: 1, stdout: "", stderr: "Unknown plugin." };
-      }),
-    /Check the base config and rule/u,
+  const result = measure(
+    { ...target, config, candidates, noInstall: true },
+    (program, args, cwd) => {
+      worktree = path.dirname(cwd);
+      if (args[0] === "--version") return { status: 0, stdout: `${program} version\n`, stderr: "" };
+      return { status: 1, stdout: "", stderr: "Unknown plugin." };
+    },
   );
+  assert.deepEqual(result.rules, []);
+  assert.match(result.errors[0]?.message ?? "", /Check the base config and rule/u);
   assert.equal(existsSync(worktree), false);
   assert.equal(git(target.repo, "status", "--porcelain"), "");
 });
@@ -234,5 +234,48 @@ void test("preserves the error from an installed tool that fails its version che
         return { status: 0, stdout: "v1\n", stderr: "" };
       }),
     /oxlint version.*unsupported CPU.*oxlint --version/u,
+  );
+});
+
+void test("keeps successful candidates and flags around parse and tool failures", (context) => {
+  const dir = fixture(context);
+  const target = repoFixture(dir, { [config]: "{}" });
+  const candidates = write(
+    dir,
+    "candidates.txt",
+    "eslint/no-console\nnot?a-rule\nunknown/rule\neslint/no-alert",
+  );
+  const tsconfigFlags = write(dir, "flags.txt", "strict\n--bad\nunknownFlag\nnoUnusedLocals");
+  const result = measure(
+    { ...target, config, candidates, tsconfigFlags, noInstall: true },
+    (program, args, cwd) => {
+      if (args[0] === "--version") return { status: 0, stdout: "v1", stderr: "" };
+      if (program === "node") {
+        if (args.includes("--unknownFlag")) throw new Error("unsupported flag");
+        return { status: 0, stdout: '{"count":0}', stderr: "" };
+      }
+      const temporary = path.join(cwd, args[1] ?? "");
+      const rules = object(object(parseJson(readText(temporary), temporary)).rules);
+      if (Object.hasOwn(rules, "unknown/rule"))
+        return { status: 1, stdout: "", stderr: "Unknown plugin." };
+      return { status: 0, stdout: '{"diagnostics":[]}', stderr: "" };
+    },
+  );
+  assert.deepEqual(
+    result.rules.map(({ id }) => id),
+    ["eslint/no-console", "eslint/no-alert"],
+  );
+  assert.deepEqual(
+    result.tsconfigFlags.map(({ flag }) => flag),
+    ["strict", "noUnusedLocals"],
+  );
+  assert.deepEqual(
+    result.errors.map(({ kind, entry }) => [kind, entry]),
+    [
+      ["candidate", "not?a-rule"],
+      ["candidate", "unknown/rule"],
+      ["flag", "--bad"],
+      ["flag", "unknownFlag"],
+    ],
   );
 });

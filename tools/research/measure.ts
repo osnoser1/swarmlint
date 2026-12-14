@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { runCommand } from "../git.ts";
@@ -9,6 +10,7 @@ import {
   cell,
   inside,
   listEntries,
+  object,
   parseJson,
   printReport,
   privateOutput,
@@ -16,7 +18,14 @@ import {
   runCli,
 } from "./io.ts";
 import type { RuleMeasurement, Runner } from "./measure-rules.ts";
-import { candidates, commandDetails, measureRules, splitEntry } from "./measure-rules.ts";
+import {
+  commandDetails,
+  isScriptConfig,
+  measureRule,
+  parseCandidate,
+  ruleConfig,
+  splitEntry,
+} from "./measure-rules.ts";
 
 interface Options {
   repo: string;
@@ -36,6 +45,12 @@ interface FlagMeasurement {
   delta: number;
 }
 
+interface MeasurementError {
+  kind: "candidate" | "flag" | "baseline";
+  entry: string;
+  message: string;
+}
+
 interface Measurement {
   repo: string;
   commit: string;
@@ -44,6 +59,7 @@ interface Measurement {
   rules: RuleMeasurement[];
   tsconfigFlags: FlagMeasurement[];
   tsconfigBaseline: number | null;
+  errors: MeasurementError[];
 }
 
 export function measure(options: Options, run: Runner = runCommand): Measurement {
@@ -54,10 +70,7 @@ export function measure(options: Options, run: Runner = runCommand): Measurement
   }
   const source = realpathSync(options.repo);
   const commit = git(source, "rev-parse", "--verify", `${options.commit}^{commit}`).trim();
-  const entries =
-    options.candidates === undefined
-      ? []
-      : candidates(options.candidates, options.perFunction ?? false);
+  const entries = options.candidates === undefined ? [] : listEntries(options.candidates);
   const flags = options.tsconfigFlags === undefined ? [] : listEntries(options.tsconfigFlags);
   if (entries.length + flags.length === 0) {
     throw new Error(
@@ -80,10 +93,10 @@ export function measure(options: Options, run: Runner = runCommand): Measurement
 function measureCheckout(
   options: Options,
   location: { source: string; commit: string; checkout: string },
-  inputs: { entries: ReturnType<typeof candidates>; flags: string[] },
+  inputs: { entries: string[]; flags: string[] },
   run: Runner,
 ): Measurement {
-  const config = findConfig(location.checkout, options.config);
+  const config = findConfig(location.checkout, options.config, inputs.entries.length > 0);
   const cwd = path.dirname(config);
   if (options.noInstall !== true) {
     const result = run("pnpm", ["install", "--frozen-lockfile"], cwd);
@@ -114,25 +127,71 @@ function measureCheckout(
       noInstall: options.noInstall === true,
     }),
   };
-  const baseline = inputs.flags.length === 0 ? null : compilerCount([], "baseline", cwd, tool);
+  const errors: MeasurementError[] = [];
+  const rules = measureCandidates({ ...options, config }, inputs.entries, tool, errors);
+  const baseline =
+    inputs.flags.length === 0
+      ? null
+      : (attempt(errors, "baseline", "tsconfig baseline", () => compilerCount([], cwd, tool)) ??
+        null);
+  const tsconfigFlags =
+    baseline === null
+      ? []
+      : inputs.flags.flatMap(
+          (entry) =>
+            attempt(errors, "flag", entry, () => [measureFlag(entry, baseline, cwd, tool)]) ?? [],
+        );
   return {
     repo: location.source,
     commit: location.commit,
     config: options.config,
     versions,
-    rules: measureRules(
-      inputs.entries,
-      {
-        config,
-        cwd,
-        perFunction: options.perFunction ?? false,
-        timings: options.timings ?? false,
-      },
-      tool,
-    ),
+    rules,
     tsconfigBaseline: baseline,
-    tsconfigFlags: inputs.flags.map((entry) => measureFlag(entry, baseline ?? 0, cwd, tool)),
+    tsconfigFlags,
+    errors,
   };
+}
+
+function measureCandidates(
+  options: Options,
+  entries: string[],
+  run: Runner,
+  errors: MeasurementError[],
+): RuleMeasurement[] {
+  if (entries.length === 0) return [];
+  const { config } = options;
+  const render = ruleConfig(config);
+  const perFunction = options.perFunction ?? false;
+  const timings = options.timings ?? false;
+  return entries.flatMap(
+    (entry) =>
+      attempt(errors, "candidate", entry, () => {
+        const candidate = parseCandidate(entry, options.candidates ?? "", perFunction);
+        return [
+          measureRule(
+            candidate,
+            { config, contents: render(candidate), perFunction, timings },
+            run,
+          ),
+        ];
+      }) ?? [],
+  );
+}
+
+function attempt<T>(
+  errors: MeasurementError[],
+  kind: MeasurementError["kind"],
+  entry: string,
+  run: () => T,
+): T | undefined {
+  try {
+    return run();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    errors.push({ kind, entry, message: message.replaceAll(/\s+/gu, " ").trim() });
+    return undefined;
+  }
 }
 
 function toolVersion(
@@ -163,7 +222,7 @@ function toolVersion(
   }
 }
 
-function findConfig(checkout: string, relative: string): string {
+function findConfig(checkout: string, relative: string, forRules: boolean): string {
   const config = path.resolve(checkout, relative);
   if (path.isAbsolute(relative) || !inside(checkout, config)) {
     throw new Error(
@@ -184,9 +243,9 @@ function findConfig(checkout: string, relative: string): string {
       "The lint config must stay in the detached worktree. Pass a repo-relative --config path.",
     );
   }
-  if (!/\.jsonc?$/iu.test(relative)) {
+  if (forRules && !/\.jsonc?$/iu.test(relative) && !isScriptConfig(relative)) {
     throw new Error(
-      `Unsupported base config ${relative}. Use a JSON or JSONC config with --config.`,
+      `Unsupported base config ${relative}. Use a JSON, JSONC, JavaScript, or TypeScript config with --config.`,
     );
   }
   return config;
@@ -206,27 +265,24 @@ function measureFlag(entry: string, baseline: number, cwd: string, run: Runner):
   if (typeof value !== "boolean" && typeof value !== "string" && typeof value !== "number") {
     throw new Error(`Invalid value for ${flag}. Use a JSON string, number, or boolean.`);
   }
-  const count = compilerCount([`--${flag}`, String(value)], flag, cwd, run);
+  const count = compilerCount([`--${flag}`, String(value)], cwd, run);
   return { flag, value, count, delta: count - baseline };
 }
 
-function compilerCount(args: string[], label: string, cwd: string, run: Runner): number {
-  const result = run("tsrs", [...args, "--noEmit", "--pretty", "false"], cwd);
-  const output = `${result.stdout}\n${result.stderr}`;
-  const errors = [...output.matchAll(/^(?<location>.*?)(?:error TS(?<code>\d+):)/gmu)];
-  if (
-    errors.some(
-      (diagnostic) =>
-        /^\s*$/u.test(diagnostic.groups?.location ?? "") &&
-        /^50(?:23|24|25|35|45|53)$/u.test(diagnostic.groups?.code ?? ""),
-    ) ||
-    (result.status !== 0 && errors.length === 0)
-  ) {
-    throw new Error(
-      `tsrs failed for ${label}. ${commandDetails(result)} Check the option with tsrs --help.`,
-    );
+const compilerScript = fileURLToPath(new URL("./compiler-diagnostics.ts", import.meta.url));
+
+function compilerCount(args: string[], cwd: string, run: Runner): number {
+  const result = run("node", [compilerScript, ...args], cwd);
+  if (result.stdout.trimStart().startsWith("{")) {
+    const output = object(parseJson(result.stdout, "tsrs diagnostic result"));
+    if (result.status === 0 && typeof output.count === "number") return output.count;
+    if (typeof output.error === "string") {
+      throw new Error(`tsrs failed. ${output.error} Check the option with tsrs --help.`);
+    }
   }
-  return errors.length;
+  throw new Error(
+    `Cannot read tsrs diagnostics. ${commandDetails(result)} Check the installed tsrs version.`,
+  );
 }
 
 function markdown(result: Measurement): string {
@@ -247,6 +303,8 @@ function markdown(result: Measurement): string {
     "| Candidate | Diagnostics |",
     "| --- | ---: |",
     ...rows.map(([name, count]) => `| ${cell(name)} | ${count} |`),
+    "",
+    ...result.errors.map(({ kind, entry, message }) => `Error in ${kind} ${entry}: ${message}`),
     "",
   ].join("\n");
 }
@@ -285,6 +343,7 @@ function main(): void {
     timings: values.timings ?? false,
   });
   printReport(result, markdown(result), out);
+  if (result.errors.length > 0) process.exitCode = 1;
 }
 
 if (import.meta.main) runCli(main, usage);
