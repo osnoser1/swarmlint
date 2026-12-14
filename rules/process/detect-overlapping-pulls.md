@@ -26,9 +26,11 @@ In a sibling repo, PR #528 duplicated PR #524, which had opened an hour earlier.
 
 The exact query took 0.59 s against swarmready with six open pull requests. GitHub returned one GraphQL rate-limit point. Running the advisory through pnpm took 0.87 s end to end. Runs with local changes use one request with a 10-second deadline. Checkouts with no local changes use zero requests. There is no shared state or serialized step.
 
+In a local fixture with ten overlapping same-repository pulls, ancestry checks increased median end-to-end runtime from 0.076 s to 0.099 s over five runs. Only overlapping pulls need these local Git checks; no extra GitHub request is made.
+
 ## Exceptions
 
-The query scans up to 100 open pulls, most recently updated first, and up to 100 changed paths per pull. It emits an incomplete-results advisory if either connection has another page or unreadable entries. GitHub GraphQL exposes only the destination path for remote renames, so the detector cannot match their source paths. It skips pulls whose head commit matches local HEAD or whose head branch in the same repository matches the local branch. A shared path is a lead to inspect, since independent fixes may touch the same file.
+The query scans up to 100 open pulls, most recently updated first, and up to 100 changed paths per pull. It emits an incomplete-results advisory if either connection has another page or unreadable entries. GitHub GraphQL exposes only the destination path for remote renames, so the detector cannot match their source paths. It skips pulls whose head commit matches local HEAD or whose head branch in the same repository matches the local branch. It also skips pulls from the same repository whose head is an ancestor of local HEAD but not of the chosen base; this includes parent pulls in a stack. If the commit is unavailable locally, it remains eligible for reporting. A shared path is a lead to inspect, since independent fixes may touch the same file.
 
 ### Bypass
 
