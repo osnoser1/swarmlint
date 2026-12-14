@@ -1,7 +1,7 @@
 ---
 id: process/line-limit-headroom
 kind: check
-verdict: adopt
+verdict: discourage
 applies-to: [javascript, typescript]
 blocking: false
 ---
@@ -12,21 +12,21 @@ Parallel edits push shared modules up against their file-size ceiling. An early 
 
 ## Configuration
 
-Run `node tools/lint-checks/line-headroom.ts` from the repository root. This repository's `pnpm lint` discovers the script automatically. It reads the physical line limit from the checked-in Node CLI preset, counting comments and blank lines, and inspects changed JavaScript and TypeScript source files, including untracked, non-ignored additions. The trailing line terminator adds zero lines.
+Compare editable JavaScript and TypeScript files against the merge base with the default branch. Include non-ignored untracked files and skip unchanged renames. For each candidate, use the effective physical line ceiling of its blocking size check, including per-file overrides. Count comments and blank lines. A trailing line terminator adds zero lines.
 
-The default base is the merge base of `HEAD` and `origin/main`. A checkout without that merge base skips the advisory. To run against another branch, or to use a different physical line limit, run `node tools/lint-checks/line-headroom.ts --base <ref> --max <lines>` with the intended comparison ref and the same limit used by the blocking size check. Repositories using comment or blank-line exclusions need a matching counter before adopting this check.
+In this repository, [the reference implementation](../../tools/lint-checks/line-headroom.ts) is discovered by `pnpm lint` and surfaced by `pnpm --silent gates`. It reads the root Oxlint configuration and applies matching overrides to each changed path. To choose a different base or explicitly set the same physical limit as the blocking check, run `node tools/lint-checks/line-headroom.ts --base <ref> --max <lines>`. If the merge base is missing, the check reports how to fetch it or provide a local ref and exits zero.
 
 ## Message contract
 
-Emit one line per changed source at or above 90% of the limit. Include the path, observed count, configured limit, and an instruction to move a cohesive responsibility and its related helpers into a sibling module and import it from the original. Keep exit status zero and stay silent below the threshold.
+Emit one line per changed source at or above 90% of the limit. Include the path, observed count, configured limit, and an instruction to move a cohesive responsibility and its related helpers into a sibling module and import it from the original. Keep exit status zero and stay silent below the threshold when the comparison is available.
 
 ## Evidence
 
-Five files near an 800-line ceiling received 24 to 46 commits each over two weeks. One merged at 803 lines and needed a follow-up to fit, while another reached 800 exactly. [Incident #717](https://github.com/swarm-ax/agent-orchestration/issues/717).
+A closed proposal reported five files near an earlier 800-line ceiling with 24 to 46 commits each over two weeks. One merged at 803 lines and needed a follow-up, and another reached 800 exactly. The proposal documents the observed contention. The benefit of adding a 90% advisory under a 400-line ceiling remains unmeasured. [Incident #717](https://github.com/swarm-ax/agent-orchestration/issues/717).
 
 ## Cost
 
-Ten Node 26.15.0 invocations per case, including startup and Git, on a synthetic repository with 1,000 TypeScript files. The median was 79.4 ms for an empty diff (73.2–92.6 ms) and 122.5 ms when all 1,000 files changed to 351 lines each (106.3–156.5 ms). Both cases emitted zero diagnostics. Each reported file costs one short line, about 30 words plus its path. The check uses read-only Git operations and creates no shared state.
+Ten Node 26.15.0 runs per case on a synthetic repository with 1,000 tracked TypeScript files, including startup and Git. The median was 69.6 ms for an empty diff (54.4–96.0 ms) and 159.1 ms when all 1,000 files changed to 351 physical lines each (149.9–173.1 ms). Both cases were silent. Each reported file costs one short diagnostic line. The check uses read-only Git operations and creates no shared state.
 
 ## Exceptions
 
@@ -34,4 +34,4 @@ Run the advisory only against editable source with a physical line ceiling. This
 
 ### Bypass
 
-The blocking [max-lines rule](../eslint/max-lines.md) still detects oversize files. Run the advisory with the same ceiling as the blocking check. Its process test verifies that a file at exactly 90% is reported. An extraction preserves behavior at the original call sites, which the consumer's existing tests can verify.
+The advisory counts physical lines and cannot detect cosmetic compression or deletion of comments or blank lines. This trade-off is acceptable for a non-blocking signal about the remaining physical line budget. Keep the formatter and the blocking [max-lines rule](../eslint/max-lines.md) enabled. The diagnostic asks for an extraction that preserves behavior at existing call sites.

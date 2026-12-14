@@ -10,17 +10,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { runCommandAsync } from "./git.ts";
 
 await test("gates summarize success and retain capped failure output", async (t) => {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-gates-test-"));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-  assert.equal((await runCommandAsync("git", ["init", "--quiet"], cwd)).status, 0);
-  await Promise.all(
-    ["gates.ts", "git.ts", "diagnostic.ts"].map((file) =>
-      copyFile(new URL(`./${file}`, import.meta.url), path.join(cwd, file)),
-    ),
-  );
+  const cwd = await gateFixture(t);
+  const advisory = "fixture.ts: swarmready-check(line-headroom): 9/10 lines";
   const scripts = {
     "format:check": "node -e 'console.log(1)'",
-    lint: "node -e 'console.log(1)'",
+    lint: `node -e 'console.error("${advisory}"); console.error("unrelated stderr")'`,
     typecheck: "node -e 'console.log(1)'",
     test: "node -e 'console.log(1)'",
     check: "node -e 'console.log(1)'",
@@ -31,7 +25,8 @@ await test("gates summarize success and retain capped failure output", async (t)
   const green = await runCommandAsync(process.execPath, ["gates.ts"], cwd);
   assert.equal(green.status, 0, green.stderr);
   assert.match(green.stdout, /^swarmready-check\(gates\): passed \(\d+\.\d+s\)\n$/u);
-  assert.equal(green.stderr, "");
+  assert.equal(green.stderr, `${advisory}\n`);
+  scripts.lint = "node -e 'console.log(1)'";
 
   scripts.test = "node -e 'console.error(\"UNEXPECTED TEST RUN\"); process.exitCode = 1'";
   scripts["format:check"] =
@@ -92,13 +87,20 @@ await test("gates summarize success and retain capped failure output", async (t)
   t.after(() => rm(path.dirname(testFailure.log), { recursive: true, force: true }));
 });
 
-async function processFixture(t: TestContext): Promise<string> {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-gates-timeout-"));
+async function gateFixture(t: TestContext): Promise<string> {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-gates-fixture-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   assert.equal((await runCommandAsync("git", ["init", "--quiet"], cwd)).status, 0);
-  for (const file of ["gates.ts", "git.ts", "diagnostic.ts"]) {
-    await copyFile(new URL(`./${file}`, import.meta.url), path.join(cwd, file));
-  }
+  await Promise.all(
+    ["gates.ts", "git.ts", "diagnostic.ts"].map((file) =>
+      copyFile(new URL(`./${file}`, import.meta.url), path.join(cwd, file)),
+    ),
+  );
+  return cwd;
+}
+
+async function processFixture(t: TestContext): Promise<string> {
+  const cwd = await gateFixture(t);
   await writeFile(
     path.join(cwd, "fixture.js"),
     `import { spawn } from "node:child_process";
