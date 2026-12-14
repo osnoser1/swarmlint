@@ -30,3 +30,10 @@ rule.invalid(
   "import { item } from './leaf'; export default item;",
   fix,
 );
+
+rule.invalid("flags an imported export assignment", "import * as a from './x'; export = a;", fix);
+rule.invalid("flags an import-equals re-export", "import a = require('./x'); export { a };", fix);
+rule.valid(
+  "allows an export assignment to a local implementation",
+  "const a = { value: 1 }; export = a;",
+);

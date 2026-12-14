@@ -41,3 +41,11 @@ Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc77227
 ## Exceptions
 
 Keep explicit process contracts in `*.process.test.ts` and own teardown. The rule also permits child-process calls in integration, end-to-end, and performance test files.
+
+### Limits
+
+The rule recognizes the first callback parameter of a direct dynamic-import fulfillment handler. Arbitrary promise chains and parameters in callbacks passed through helpers are outside the check.
+
+### Bypass
+
+Moving child-process APIs to a direct `import("node:child_process").then(...)` callback still triggers the check. Inject a process adapter for unit tests or run the real process contract in a dedicated runtime lane.

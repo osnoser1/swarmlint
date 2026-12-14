@@ -37,4 +37,12 @@ Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc77227
 
 ## Exceptions
 
-Use an explicit platform or environment capability predicate for unsupported environments. For a custom capability predicate guarding `t.skip()`, place `// capability: <reason>` immediately above the guard. Run each capability test in at least one CI environment that supplies it.
+Use an explicit capability comparison for unsupported environments. For a custom capability predicate guarding `t.skip()`, place `// capability: <reason>` immediately above the guard. Run each capability test in at least one CI environment that supplies it.
+
+### Limits
+
+The offline rule checks quarantine marker placement, issue-number syntax, and a reason. It cannot verify that the referenced issue exists or is open without a configured issue tracker and externally supplied state. Custom capability predicate semantics are left to review.
+
+### Bypass
+
+A bare environment value in a skip option does not qualify as capability evidence. An explicit platform, architecture, UID, or environment-value comparison qualifies. Every arm of an OR must carry a capability predicate. A documented negation of an environment key may guard a skip option.

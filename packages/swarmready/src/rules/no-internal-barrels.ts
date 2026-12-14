@@ -2,6 +2,9 @@ import { basename } from "node:path";
 
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
+import { unwrap } from "./process/kill.ts";
+import { variable } from "./test-determinism/ast.ts";
+
 export default defineRule({
   meta: {
     type: "problem",
@@ -21,9 +24,16 @@ export default defineRule({
       });
     }
 
-    function importedModule(node: ESTree.Node): string | undefined {
-      if (node.type !== "Identifier") return undefined;
-      const [definition] = sourceCode.getScope(node).set.get(node.name)?.defs ?? [];
+    function importedModule(input: ESTree.Node): string | undefined {
+      const node = unwrap(input);
+      if (node?.type !== "Identifier") return undefined;
+      const [definition] = variable(sourceCode, node)?.defs ?? [];
+      const declaration = definition?.node;
+      if (
+        declaration?.type === "TSImportEqualsDeclaration" &&
+        declaration.moduleReference.type === "TSExternalModuleReference"
+      )
+        return declaration.moduleReference.expression.value;
       if (definition?.type === "ImportBinding" && definition.parent?.type === "ImportDeclaration") {
         return definition.parent.source.value;
       }
@@ -37,6 +47,10 @@ export default defineRule({
       ExportDefaultDeclaration(node) {
         const module = importedModule(node.declaration);
         if (module !== undefined) report(node.declaration, module);
+      },
+      TSExportAssignment(node) {
+        const module = importedModule(node.expression);
+        if (module !== undefined) report(node.expression, module);
       },
       ExportNamedDeclaration(node) {
         if (node.source !== null) {

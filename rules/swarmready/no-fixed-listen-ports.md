@@ -41,3 +41,11 @@ Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc77227
 ## Exceptions
 
 A fixture exercising a fixed-port contract needs an isolated network namespace or a dedicated serial lane. Use a process, integration, end-to-end, or performance test filename and put `// timing-exception: no-fixed-listen-ports #1234 <reason>` immediately above the listener. State how the lane isolates the port.
+
+### Limits
+
+The timing-exception marker is checked for placement, rule, issue-number syntax, and a reason. The offline lint rule cannot verify that the issue exists or is open without a configured issue tracker and externally supplied state.
+
+### Bypass
+
+The marker applies only to the matching rule on the adjacent call in a configured runtime lane. It does not cover the next call.

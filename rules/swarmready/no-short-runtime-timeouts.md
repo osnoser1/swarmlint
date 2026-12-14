@@ -40,3 +40,11 @@ Oxlint 1.97.0 reported 0 diagnostics in the agent-orchestration engine (`cc77227
 ## Exceptions
 
 When the shorter deadline is itself a contract, put the test in a process, integration, end-to-end, or performance lane and place `// timing-exception: no-short-runtime-timeouts #1234 <reason>` immediately above the test call.
+
+### Limits
+
+The timing-exception marker is checked for placement, rule, issue-number syntax, and a reason. The offline lint rule cannot verify that the issue exists or is open without a configured issue tracker and externally supplied state.
+
+### Bypass
+
+The marker applies only to the matching rule on the adjacent call in a configured runtime lane. It does not cover the next call.

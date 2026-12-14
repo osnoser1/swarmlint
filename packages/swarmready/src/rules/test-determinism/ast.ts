@@ -1,4 +1,4 @@
-import type { Context, ESTree } from "@oxlint/plugins";
+import type { Context, ESTree, Variable } from "@oxlint/plugins";
 
 type Node = ESTree.Node;
 type Identifier = Extract<Node, { type: "Identifier" }>;
@@ -46,16 +46,20 @@ function unwrap(node: Node): Node {
   return node;
 }
 
-function definition(source: Source, node: Identifier) {
+export function variable(source: Source, node: Identifier): Variable | undefined {
   for (
     let scope: ReturnType<Source["getScope"]> | null = source.getScope(node);
     scope !== null;
     scope = scope.upper
   ) {
     const binding = scope.set.get(node.name);
-    if (binding !== undefined) return binding.defs[0];
+    if (binding !== undefined) return binding;
   }
   return undefined;
+}
+
+function definition(source: Source, node: Identifier) {
+  return variable(source, node)?.defs[0];
 }
 
 function isGlobal(source: Source, node: Node, name: string): boolean {
@@ -138,7 +142,19 @@ function contextual(source: Source, parameter: Node, depth: number): Api | undef
   if (callback.params[0] !== parameter) return;
   const call = callback.parent;
   if (call.type !== "CallExpression") return;
-  const api = reference(source, call.callee, depth + 1);
+  const callee = unwrap(call.callee);
+  if (
+    call.arguments[0] === callback &&
+    callee.type === "MemberExpression" &&
+    !call.optional &&
+    !callee.optional &&
+    member(callee) === "then" &&
+    callee.object.type === "ImportExpression"
+  ) {
+    const module = moduleName(source, callee.object);
+    if (module !== undefined) return { module, path: [] };
+  }
+  const api = reference(source, callee, depth + 1);
   if (nodeTest(api) && api.path[0] !== "describe")
     return { module: "test-context", path: [], testCall: call };
   return undefined;

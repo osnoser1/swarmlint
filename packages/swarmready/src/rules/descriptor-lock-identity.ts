@@ -1,103 +1,187 @@
-import { defineRule, type ESTree, type Scope, type SourceCode } from "@oxlint/plugins";
+import { defineRule, type ESTree, type SourceCode } from "@oxlint/plugins";
 
-const fsModules = new Set(["fs", "node:fs"]);
-const promiseModules = new Set(["fs/promises", "node:fs/promises"]);
+import { unwrap } from "./process/kill.ts";
+import { contains, member, reference, resolve, value, variable } from "./test-determinism/ast.ts";
 
-function memberName(member: ESTree.MemberExpression): string | undefined {
-  const { property } = member;
-  if (!member.computed && property.type === "Identifier") return property.name;
-  if (property.type === "Literal" && typeof property.value === "string") return property.value;
-  return undefined;
+type Node = ESTree.Node;
+const exclusiveModes = new Set(["wx", "wx+", "ax", "ax+"]);
+const syncLookups = new Set(["statSync", "lstatSync", "promises.stat", "promises.lstat"]);
+const promiseLookups = new Set(["stat", "lstat"]);
+const identityFields = new Set(["ino", "dev"]);
+
+function flagConstants(source: SourceCode, input: Node): Set<string> {
+  const found = new Set<string>();
+  const seen = new Set<Node>();
+  const pending = [input];
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const node = resolve(source, entry);
+    if (seen.has(node)) continue;
+    seen.add(node);
+    if (node.type === "BinaryExpression" && node.operator === "|") {
+      pending.push(node.left, node.right);
+      continue;
+    }
+    const api = reference(source, node);
+    const [namespace, flag] = api?.path ?? [];
+    if (api?.module === "fs" && namespace === "constants" && flag !== undefined) found.add(flag);
+  }
+  return found;
 }
 
-function importName(specifier: ESTree.ImportSpecifier): string {
-  return specifier.imported.type === "Identifier"
-    ? specifier.imported.name
-    : specifier.imported.value;
-}
-
-function operationFromImport(
-  specifier: ESTree.Node,
-  module: string,
-  member: ESTree.MemberExpression | undefined,
-  promisesProperty: boolean,
-): { module: string; name: string } | undefined {
-  if (specifier.type === "ImportSpecifier") {
-    const name = importName(specifier);
-    if (member === undefined) return { module, name };
-    if (!fsModules.has(module) || name !== "promises" || promisesProperty) return undefined;
-    const method = memberName(member);
-    return method === undefined ? undefined : { module: "node:fs/promises", name: method };
+function exclusive(source: SourceCode, flags: Node | undefined): boolean {
+  if (flags === undefined) return false;
+  const node = resolve(source, flags);
+  if (node.type === "Literal" || node.type === "TemplateLiteral") {
+    const mode = value(source, node);
+    return typeof mode === "string" && exclusiveModes.has(mode);
   }
   if (
-    member === undefined ||
-    (specifier.type !== "ImportDefaultSpecifier" && specifier.type !== "ImportNamespaceSpecifier")
+    node.type !== "MemberExpression" &&
+    (node.type !== "BinaryExpression" || node.operator !== "|")
   )
-    return undefined;
-  if (promisesProperty && !fsModules.has(module)) return undefined;
-  const name = memberName(member);
-  if (name === undefined) return undefined;
-  return { module: promisesProperty ? "node:fs/promises" : module, name };
+    return false;
+  const constants = flagConstants(source, node);
+  return constants.has("O_CREAT") && constants.has("O_EXCL");
 }
 
-function importedOperation(
-  source: SourceCode,
-  callee: ESTree.Node,
-): { module: string; name: string } | undefined {
-  const member = callee.type === "MemberExpression" ? callee : undefined;
-  const receiver = member?.object;
-  const promises =
-    receiver?.type === "MemberExpression" && memberName(receiver) === "promises"
-      ? receiver
-      : undefined;
-  const binding = promises?.object ?? receiver ?? callee;
-  if (binding.type !== "Identifier") return undefined;
-  for (let scope: Scope | null = source.getScope(binding); scope !== null; scope = scope.upper) {
-    const variable = scope.set.get(binding.name);
-    if (variable === undefined) continue;
-    const [definition] = variable.defs;
-    if (definition?.type !== "ImportBinding" || definition.parent?.type !== "ImportDeclaration")
-      return undefined;
-    return operationFromImport(
-      definition.node,
-      definition.parent.source.value,
-      member,
-      promises !== undefined,
-    );
-  }
+function stableAlias(source: SourceCode, input: Node): Node | undefined {
+  const init = unwrap(input);
+  if (init?.type === "Literal" || init?.type === "TemplateLiteral") return init;
+  if (init?.type !== "Identifier") return;
+  const binding = variable(source, init);
+  const refs = binding?.references ?? source.getScope(init).through;
+  if (!refs.some((ref) => ref.identifier.name === init.name && ref.isWrite() && !ref.init))
+    return init;
   return undefined;
 }
 
-function directCall(node: ESTree.Node | null): ESTree.CallExpression | undefined {
-  const value = node?.type === "AssignmentExpression" && node.operator === "=" ? node.right : node;
-  const expression = value?.type === "AwaitExpression" ? value.argument : value;
-  return expression?.type === "CallExpression" ? expression : undefined;
+function constPathAlias(source: SourceCode, declaration: Node | undefined): Node | undefined {
+  if (
+    declaration?.type === "VariableDeclarator" &&
+    declaration.parent.type === "VariableDeclaration" &&
+    declaration.parent.kind === "const" &&
+    declaration.init !== null
+  )
+    return stableAlias(source, declaration.init);
+  return undefined;
 }
 
-function statementCalls(statement: ESTree.Node): Array<ESTree.CallExpression | undefined> {
-  if (statement.type === "VariableDeclaration")
-    return statement.declarations.map(({ init }) => directCall(init));
-  if (statement.type === "ExpressionStatement") return [directCall(statement.expression)];
-  if (statement.type === "ReturnStatement") return [directCall(statement.argument)];
-  return [undefined];
-}
-
-function pathKey(node: ESTree.Node): string | undefined {
-  if (node.type === "Identifier") return node.name;
-  if (node.type === "ThisExpression") return "this";
-  if (node.type === "Literal" && typeof node.value === "string") return JSON.stringify(node.value);
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    const cooked = node.quasis[0]?.value.cooked;
-    return typeof cooked === "string" ? JSON.stringify(cooked) : undefined;
+function pathKey(source: SourceCode, input: Node, depth = 0): string | undefined {
+  const node = unwrap(input);
+  if (node === undefined || depth >= 20) return;
+  if (node.type === "Identifier") {
+    const binding = variable(source, node);
+    const declaration = binding?.defs[0]?.node;
+    const alias = constPathAlias(source, declaration);
+    if (alias !== undefined) return pathKey(source, alias, depth + 1);
+    return declaration === undefined
+      ? `global:${node.name}`
+      : `binding:${declaration.range[0]}:${node.name}`;
   }
-  if (node.type !== "MemberExpression") return undefined;
-  const object = pathKey(node.object);
-  const property =
-    !node.computed && node.property.type === "Identifier"
-      ? JSON.stringify(node.property.name)
-      : pathKey(node.property);
-  if (object === undefined || property === undefined) return undefined;
-  return `${object}[${property}]`;
+  if (node.type === "ThisExpression") return "this";
+  if (node.type === "Literal" || node.type === "TemplateLiteral") {
+    const literal = value(source, node);
+    return typeof literal === "string" ? JSON.stringify(literal) : undefined;
+  }
+  if (node.type !== "MemberExpression") return;
+  const object = pathKey(source, node.object, depth + 1);
+  const name = member(node);
+  const key = name === undefined ? pathKey(source, node.property, depth + 1) : JSON.stringify(name);
+  if (object !== undefined && key !== undefined) return `${object}[${key}]`;
+  return undefined;
+}
+
+function expressionOf(statement: Node): Array<{ value: Node | null; target?: Node }> {
+  if (statement.type === "VariableDeclaration") {
+    return statement.declarations.map(({ init, id }) => ({ value: init, target: id }));
+  }
+  if (statement.type === "ReturnStatement") return [{ value: statement.argument }];
+  if (statement.type !== "ExpressionStatement") return [];
+  const node = statement.expression;
+  return node.type === "AssignmentExpression" && node.operator === "="
+    ? [{ value: node.right, target: node.left }]
+    : [{ value: node }];
+}
+
+function awaited(input: Node): Node | undefined {
+  const outer = unwrap(input);
+  return outer?.type === "AwaitExpression" ? unwrap(outer.argument) : outer;
+}
+
+function openedPath(source: SourceCode, input: Node): string | undefined {
+  const call = awaited(input);
+  if (call?.type !== "CallExpression") return;
+  const [path, flags] = call.arguments;
+  if (path === undefined || !exclusive(source, flags)) return;
+  const api = reference(source, call.callee);
+  const name = api?.path.join(".");
+  const asyncOpen =
+    (api?.module === "fs/promises" && name === "open") ||
+    (api?.module === "fs" && name === "promises.open");
+  if (
+    (api?.module === "fs" && name === "openSync") ||
+    (asyncOpen && unwrap(input)?.type === "AwaitExpression")
+  )
+    return pathKey(source, path);
+  return undefined;
+}
+
+function pathnameLookup(
+  source: SourceCode,
+  input: Node,
+  identityModules: Set<string>,
+): ESTree.CallExpression | undefined {
+  const node = awaited(input);
+  if (node?.type === "MemberExpression" && identityFields.has(member(node) ?? ""))
+    return pathnameLookup(source, node.object, identityModules);
+  if (node?.type !== "CallExpression") return;
+  const api = reference(source, node.callee);
+  const name = api?.path.join(".");
+  if (
+    (api?.module === "fs" && syncLookups.has(name ?? "")) ||
+    (api?.module === "fs/promises" && promiseLookups.has(name ?? "")) ||
+    (api !== undefined && identityModules.has(api.module) && name === "fileIdentity")
+  )
+    return node;
+  return undefined;
+}
+
+function lookupInputs(source: SourceCode, input: Node): Node[] {
+  const call = awaited(input);
+  if (call?.type !== "CallExpression") return [input];
+  const api = reference(source, call.callee);
+  const [list] = call.arguments;
+  return api?.module === "" &&
+    api.path.join(".") === "Promise.all" &&
+    list?.type === "ArrayExpression"
+    ? list.elements.filter((entry) => entry !== null)
+    : [input];
+}
+
+type Acquisition = { path: string; descriptor: string | undefined };
+
+function interruptsAcquisition(source: SourceCode, input: Node, active: Acquisition): boolean {
+  return contains(source, input, (node) => {
+    if (
+      node.type === "AssignmentExpression" ||
+      node.type === "UpdateExpression" ||
+      node.type === "ConditionalExpression" ||
+      node.type === "LogicalExpression" ||
+      (node.type === "UnaryExpression" && node.operator === "delete")
+    )
+      return true;
+    if (node.type !== "CallExpression") return false;
+    if (
+      node.callee.type === "MemberExpression" &&
+      pathKey(source, node.callee.object) === active.descriptor &&
+      active.descriptor !== undefined
+    )
+      return true;
+    return node.arguments.some((argument) => {
+      const key = pathKey(source, argument);
+      return key !== undefined && (key === active.descriptor || key === active.path);
+    });
+  });
 }
 
 export default defineRule({
@@ -119,49 +203,64 @@ export default defineRule({
     const identityModules = new Set(option?.identityModules);
     const { sourceCode } = context;
 
-    function openedPath(call: ESTree.CallExpression): string | undefined {
-      const [path, flags] = call.arguments;
-      if (path === undefined || flags?.type !== "Literal" || flags.value !== "wx") return undefined;
-      const operation = importedOperation(sourceCode, call.callee);
-      if (
-        operation !== undefined &&
-        ((fsModules.has(operation.module) && operation.name === "openSync") ||
-          (promiseModules.has(operation.module) && operation.name === "open"))
-      ) {
-        return pathKey(path);
+    function capturesPath(input: Node, active: Acquisition): boolean {
+      for (const candidate of lookupInputs(sourceCode, input)) {
+        const argument = pathnameLookup(sourceCode, candidate, identityModules)?.arguments[0];
+        if (argument !== undefined && pathKey(sourceCode, argument) === active.path) {
+          context.report({
+            node: argument,
+            message: `Pathname ${JSON.stringify(sourceCode.getText(argument))} may already belong to a replacement lock. Capture lock identity from the opened descriptor with fstatSync(fd), handle.stat(), or the repository's descriptor-based helper. Close it when ownership ends.`,
+          });
+          return true;
+        }
+        if (interruptsAcquisition(sourceCode, candidate, active)) break;
       }
-      return undefined;
+      return false;
     }
 
-    function checkIdentity(call: ESTree.CallExpression, path: string): void {
-      const [argument] = call.arguments;
-      if (argument === undefined || pathKey(argument) !== path) return;
-      const operation = importedOperation(sourceCode, call.callee);
-      if (operation === undefined) return;
-      if (
-        (fsModules.has(operation.module) &&
-          (operation.name === "statSync" || operation.name === "lstatSync")) ||
-        (promiseModules.has(operation.module) &&
-          (operation.name === "stat" || operation.name === "lstat")) ||
-        (identityModules.has(operation.module) && operation.name === "fileIdentity")
-      ) {
-        context.report({
-          node: argument,
-          message: `Pathname ${JSON.stringify(sourceCode.getText(argument))} may already belong to a replacement lock. Capture lock identity from the opened descriptor with fstatSync(fd), handle.stat(), or the repository's descriptor-based helper. Close it when ownership ends.`,
-        });
-      }
-    }
-
-    function checkBlock(block: ESTree.Program | ESTree.BlockStatement): void {
-      let path: string | undefined;
+    function checkBlock(block: ESTree.Program | ESTree.BlockStatement, inherited?: Acquisition) {
+      let active = inherited;
       for (const statement of block.body) {
-        for (const call of statementCalls(statement)) {
-          if (call !== undefined && path !== undefined) checkIdentity(call, path);
-          path = call === undefined ? undefined : openedPath(call);
+        if (statement.type === "TryStatement" && active !== undefined) {
+          checkBlock(statement.block, active);
+          active = undefined;
+          continue;
+        }
+        const expressions = expressionOf(statement);
+        if (expressions.length === 0) {
+          if (statement.type !== "EmptyStatement") active = undefined;
+          continue;
+        }
+        for (const { value: input, target } of expressions) {
+          if (input === null) continue;
+          const path = openedPath(sourceCode, input);
+          if (path !== undefined) {
+            // The normal visitor checks acquisitions begun inside this block.
+            if (inherited !== undefined) return;
+            active = {
+              path,
+              descriptor: target === undefined ? undefined : pathKey(sourceCode, target),
+            };
+            continue;
+          }
+          if (
+            active !== undefined &&
+            (capturesPath(input, active) ||
+              interruptsAcquisition(sourceCode, input, active) ||
+              (target !== undefined && statement.type === "ExpressionStatement"))
+          )
+            active = undefined;
         }
       }
     }
 
-    return { Program: checkBlock, BlockStatement: checkBlock };
+    return {
+      Program(block) {
+        checkBlock(block);
+      },
+      BlockStatement(block) {
+        checkBlock(block);
+      },
+    };
   },
 });

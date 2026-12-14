@@ -63,3 +63,25 @@ void test("distinguishes negated process IDs from single-process probes", () => 
     { seed: 13_431, numRuns: 6 },
   );
 });
+
+for (const pid of ["pid * -1", "-1 * pid", "0 - pid", "+(-pid)"]) {
+  rule.invalid(`flags arithmetic negation via ${pid}`, `process.kill(${pid});`, fix);
+}
+for (const [name, call] of [
+  ["destructured kill", "const { kill } = process; kill(-pid);"],
+  ["aliased kill", "const f = process.kill; f(-pid);"],
+  ["aliased process", "const p = process; p.kill(-pid);"],
+  ["explicit receiver", "process.kill.call(process, -pid, 'SIGTERM');"],
+] as const) {
+  rule.invalid(`flags ${name}`, call, fix);
+}
+rule.valid(
+  "allows positive arithmetic with an explicit receiver",
+  "process.kill.call(process, pid - 1);",
+);
+rule.valid("allows negation of a known negative literal", "process.kill(-(-42));");
+rule.valid(
+  "allows a shadowed process alias",
+  "function f(process) { const p = process; p.kill(-pid); }",
+);
+rule.invalid("retains explicit negative zero group signals", "process.kill(-0);", fix);
