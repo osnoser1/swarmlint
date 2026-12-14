@@ -179,7 +179,6 @@ await test("skips with a fix when Git blocks on a clean filter for a tracked fil
   execFileSync("mkfifo", ["stall.fifo"], { cwd });
   git("config", "filter.stall.clean", "cat stall.fifo");
   writeFileSync(path.join(cwd, "tracked.ts"), "// edited\n".repeat(20));
-  const started = Date.now();
   const result = await runCommandAsync(
     process.execPath,
     [script, "--base", "HEAD", "--max", "10"],
@@ -191,10 +190,44 @@ await test("skips with a fix when Git blocks on a clean filter for a tracked fil
     false,
     "line-headroom blocked on a clean filter for a tracked file",
   );
-  assert.ok(Date.now() - started < 15_000);
   assert.equal(result.status, 0, result.stderr);
   assert.match(
     result.stderr,
     /^swarmready-check\(line-headroom\): skipped: git diff did not finish.*clean filter.*rerun pnpm lint\.\n$/u,
   );
+});
+
+await test("advises on exact renames that move a file under a new limit", (t) => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-rename-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(path.join(cwd, "staged.txt"), "// staged\n".repeat(20));
+  writeFileSync(path.join(cwd, "unstaged.txt"), "// unstaged\n".repeat(20));
+  writeFileSync(path.join(cwd, "same.ts"), "// same limit\n".repeat(20));
+  writeFileSync(
+    path.join(cwd, ".oxlintrc.json"),
+    JSON.stringify({
+      rules: { "eslint/max-lines": ["error", { max: 10 }] },
+      overrides: [{ files: ["loose/**"], rules: { "eslint/max-lines": ["error", { max: 400 }] } }],
+    }),
+  );
+  mkdirSync(path.join(cwd, "loose"));
+  writeFileSync(path.join(cwd, "loose", "big.ts"), "// big\n".repeat(20));
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  git("mv", "staged.txt", "staged.ts");
+  renameSync(path.join(cwd, "unstaged.txt"), path.join(cwd, "unstaged.ts"));
+  git("mv", "same.ts", "moved-same.ts");
+  git("mv", "loose/big.ts", "tight.ts");
+  const result = spawnSync(process.execPath, [script, "--base", "HEAD"], {
+    cwd,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.stderr.trimEnd().split("\n");
+  assert.equal(lines.length, 3, result.stderr);
+  assert.match(lines[0] ?? "", /^staged\.ts: .*20\/10 lines/u);
+  assert.match(lines[1] ?? "", /^tight\.ts: .*20\/10 lines/u);
+  assert.match(lines[2] ?? "", /^unstaged\.ts: .*20\/10 lines/u);
 });

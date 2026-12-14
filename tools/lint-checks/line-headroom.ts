@@ -51,7 +51,13 @@ function configuredLimit(config: OxlintConfig, file: string): number | undefined
   return typeof option === "number" ? option : (option?.max ?? 300);
 }
 
-async function changedSources(root: string, base: string | undefined): Promise<string[]> {
+// An exact rename keeps its source path so the caller can skip it only when the limit is unchanged.
+interface Change {
+  file: string;
+  from?: string;
+}
+
+async function changedSources(root: string, base: string | undefined): Promise<Change[]> {
   const ref = base ?? "origin/main";
   const common = await boundedGit(root, ["merge-base", "--", "HEAD", ref]);
   if (common.status !== 0) {
@@ -60,7 +66,20 @@ async function changedSources(root: string, base: string | undefined): Promise<s
     );
   }
   const comparison = ["--no-relative", "--find-renames=100%", "-z", common.stdout.trim(), "--"];
-  const diff = await readDiff(root, ["--name-only", "--diff-filter=AMT", ...comparison]);
+  const fields = (await readDiff(root, ["--name-status", "--diff-filter=AMRT", ...comparison]))
+    .split("\0")
+    .filter(Boolean);
+  const changes: Change[] = [];
+  for (let index = 0; index < fields.length;) {
+    const status = fields[index] ?? "";
+    if (status.startsWith("R")) {
+      changes.push({ from: fields[index + 1] ?? "", file: fields[index + 2] ?? "" });
+      index += 3;
+    } else {
+      changes.push({ file: fields[index + 1] ?? "" });
+      index += 2;
+    }
+  }
   const listed = await boundedGit(root, ["ls-files", "-z", "--others", "--exclude-standard"]);
   if (listed.status !== 0)
     throw new Error("skipped: Git could not list untracked files. Check git status and retry.");
@@ -71,7 +90,10 @@ async function changedSources(root: string, base: string | undefined): Promise<s
       (file) => lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isFile() === true,
     );
   const added = untracked.length === 0 ? [] : await untrackedAdditions(root, comparison, untracked);
-  return [...new Set([...diff.split("\0").filter(isSource), ...added])].sort();
+  const unique = new Map<string, Change>();
+  for (const change of [...changes, ...added])
+    if (isSource(change.file) && !unique.has(change.file)) unique.set(change.file, change);
+  return [...unique.values()].sort((left, right) => (left.file < right.file ? -1 : 1));
 }
 
 async function boundedGit(root: string, args: string[]) {
@@ -99,16 +121,17 @@ async function untrackedAdditions(
   root: string,
   comparison: string[],
   files: string[],
-): Promise<string[]> {
+): Promise<Change[]> {
   // Git diff detects staged moves. Pair unstaged destinations with deleted blobs once each.
   const deleted = (await readDiff(root, ["--raw", "--no-abbrev", "--diff-filter=D", ...comparison]))
     .split("\0")
-    .flatMap((entry, index) => {
+    .flatMap((entry, index, entries) => {
       const blob =
         index % 2 === 0 ? /^:100[67]\d{2} 000000 ([a-f0-9]+) /u.exec(entry)?.[1] : undefined;
-      return blob === undefined ? [] : [blob];
+      return blob === undefined ? [] : [{ blob, path: entries[index + 1] ?? "" }];
     });
-  if (deleted.length === 0) return files;
+  const plain = files.map((file) => ({ file }));
+  if (deleted.length === 0) return plain;
   // --stdin-paths accepts C-quoted paths, including names containing newlines.
   const input = files
     .map(
@@ -121,12 +144,12 @@ async function untrackedAdditions(
     input,
   });
   const hashes = hash.stdout.trimEnd().split("\n");
-  if (hash.status !== 0 || hashes.length !== files.length) return files;
-  return files.filter((_file, index) => {
-    const old = deleted.indexOf(hashes[index] ?? "");
-    if (old === -1) return true;
-    deleted.splice(old, 1);
-    return false;
+  if (hash.status !== 0 || hashes.length !== files.length) return plain;
+  return files.map((file, index) => {
+    const old = deleted.findIndex(({ blob }) => blob === hashes[index]);
+    if (old === -1) return { file };
+    const from = deleted.splice(old, 1)[0]?.path;
+    return from === undefined ? { file } : { file, from };
   });
 }
 
@@ -155,7 +178,8 @@ async function main(): Promise<void> {
     throw new Error(`Set --max to a positive integer. Usage: ${usage}`);
   }
   let config: OxlintConfig | undefined;
-  for (const file of await changedSources(root, values.base)) {
+  const limitFor = (file: string) => max ?? configuredLimit((config ??= loadConfig(root)), file);
+  for (const { file, from } of await changedSources(root, values.base)) {
     let lines: number;
     try {
       lines = await fileLines(path.join(root, file));
@@ -167,7 +191,9 @@ async function main(): Promise<void> {
       continue;
     }
     if (lines === 0) continue;
-    const limit = max ?? configuredLimit((config ??= loadConfig(root)), file);
+    const limit = limitFor(file);
+    // An exact move under the same limit changes nothing; a move into a new limit is new exposure.
+    if (from !== undefined && isSource(from) && limitFor(from) === limit) continue;
     if (limit !== undefined && lines >= Math.ceil(limit * 0.9)) {
       console.error(
         `${singleLine(file)}: ${check}: ${lines}/${limit} lines (90% threshold reached). Split by responsibility: move a cohesive block and its helpers into a sibling module and import it here.`,
