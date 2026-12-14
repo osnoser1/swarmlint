@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { runCommand } from "./git.ts";
 
 const script = fileURLToPath(new URL("./ratchet.ts", import.meta.url));
 
-await test("ratchets committed fingerprints against the merge base", (t) => {
+function fixture(t: TestContext) {
   const root = mkdtempSync(path.join(os.tmpdir(), "ratchet-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, "repo");
@@ -35,11 +35,16 @@ await test("ratchets committed fingerprints against the merge base", (t) => {
   function write(file: string, text: string): void {
     writeFileSync(path.join(repo, file), text);
   }
-  function check(base: string, cwd = repo) {
-    return runCommand(process.execPath, [script, "--base", base, "--rule", "no-debugger"], cwd);
+  function check(base: string, cwd = repo, rule = "no-debugger") {
+    return runCommand(process.execPath, [script, "--base", base, "--rule", rule], cwd);
   }
 
   git(root, "init", "--initial-branch=main", repo);
+  return { root, repo, git, commit, write, check };
+}
+
+await test("ratchets committed fingerprints against the merge base", (t) => {
+  const { root, repo, git, commit, write, check } = fixture(t);
   write("legacy.ts", "debugger;\ndebugger;\n");
   write("untouched.ts", "debugger;\n");
   write("original.ts", "debugger;\n");
@@ -59,7 +64,8 @@ await test("ratchets committed fingerprints against the merge base", (t) => {
   assert.equal(regression.status, 1, regression.stderr);
   assert.equal(regression.stdout, "");
   const lines = regression.stderr.trimEnd().split("\n");
-  assert.equal(lines.length, 3, regression.stderr);
+  assert.equal(lines.length, 4, regression.stderr);
+  assert.match(lines.shift() ?? "", /^original\.ts: .*Removed path had 1 base finding/u);
   assert.match(lines[0] ?? "", /^legacy\.ts:3: .*2 added .*Remove the debugger statement/u);
   assert.match(lines[1] ?? "", /^new file\.ts:1: .*1 added/u);
   assert.match(lines[2] ?? "", /^renamed\.ts:1: .*1 added/u);
@@ -73,4 +79,67 @@ await test("ratchets committed fingerprints against the merge base", (t) => {
   const incomplete = check("main", shallow);
   assert.equal(incomplete.status, 2);
   assert.match(incomplete.stderr, /git fetch --unshallow/u);
+});
+
+await test("rejects unknown or inactive rules before scanning", (t) => {
+  const { repo, commit, write, check } = fixture(t);
+  write("clean.ts", "export {};\n");
+  commit("Initial source");
+  for (const rule of [
+    "no-such-rule",
+    "no-debuger",
+    "import/no-commonjs",
+    "typescript/no-unsafe-assignment",
+    "all",
+  ]) {
+    const invalid = check("HEAD", repo, rule);
+    assert.equal(invalid.status, 2, invalid.stderr);
+    assert.equal(invalid.stderr.trimEnd().split("\n").length, 1);
+    assert.ok(invalid.stderr.includes(rule), invalid.stderr);
+    assert.match(invalid.stderr, /oxlint --rules/u);
+  }
+  assert.deepEqual(check("HEAD", repo, "eslint/no-console"), { status: 0, stdout: "", stderr: "" });
+});
+
+await test("identifies each file unscannable at the base or HEAD", (t) => {
+  const { commit, write, check } = fixture(t);
+  write("base syntax.ts", "const = ;\n");
+  write("both.ts", "const = ;\n");
+  const broken = commit("Invalid sources at the comparison base");
+  write("base syntax.ts", "export {};\n");
+  write("head syntax.ts", "const = ;\n");
+  write("both.ts", "const = 1;\n");
+  commit("Invalid sources at HEAD");
+  const scan = check(broken);
+  assert.equal(scan.status, 2, scan.stderr);
+  assert.equal(scan.stderr.trimEnd().split("\n").length, 3);
+  assert.match(scan.stderr, /^base syntax\.ts: .*merge base.*Fix its syntax/mu);
+  assert.match(scan.stderr, /^both\.ts: .*merge base and HEAD.*Fix its syntax/mu);
+  assert.match(scan.stderr, /^head syntax\.ts: .*at HEAD.*Fix its syntax/mu);
+});
+
+await test("ratchets suppressions and reports deletion of paths with debt", (t) => {
+  const { repo, commit, write, check } = fixture(t);
+  write("legacy.ts", "debugger;\ndebugger;\n");
+  write("untouched.ts", "debugger;\n");
+  const fork = commit("Existing debt");
+  write("legacy.ts", "// oxlint-disable-next-line no-debugger -- fixture\ndebugger;\n");
+  write("batch.ts", "/* eslint-disable */\ndebugger;\n");
+  write("string.ts", 'export const sample = "// oxlint-disable no-debugger";\n');
+  write("other.ts", "// oxlint-disable-next-line no-console\nexport {};\n");
+  const suppressions = commit("Try to hide diagnostics with new directives");
+  const suppressed = check(fork);
+  assert.equal(suppressed.status, 1, suppressed.stderr);
+  assert.equal(suppressed.stderr.trimEnd().split("\n").length, 2);
+  assert.match(suppressed.stderr, /^batch\.ts:1: .*Remove the disable directive/mu);
+  assert.match(suppressed.stderr, /^legacy\.ts:1: .*Remove the disable directive/mu);
+  write("legacy.ts", "\n// oxlint-disable-next-line eslint/no-debugger\ndebugger;\n");
+  commit("Move an existing suppression");
+  assert.deepEqual(check(suppressions), { status: 0, stdout: "", stderr: "" });
+
+  rmSync(path.join(repo, "untouched.ts"));
+  commit("Delete a debt-bearing path");
+  const deletion = check("HEAD^");
+  assert.equal(deletion.status, 0, deletion.stderr);
+  assert.match(deletion.stderr, /^untouched\.ts: .*Removed path had 1 base finding/u);
 });

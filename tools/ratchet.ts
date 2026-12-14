@@ -8,6 +8,7 @@ import { runCommand } from "./git.ts";
 
 const usage = "node tools/ratchet.ts --base <ref> --rule <native-oxlint-rule>";
 const oxlint = fileURLToPath(new URL("../node_modules/oxlint/bin/oxlint", import.meta.url));
+const suppressionPlugin = fileURLToPath(new URL("./ratchet-suppressions.ts", import.meta.url));
 const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 
 function git(args: string[], fix: string): string {
@@ -48,6 +49,49 @@ function changedSources(base: string): { before: Snapshot; after: Snapshot } {
   return { before, after };
 }
 
+const plugins = ["unicorn", "typescript", "oxc"];
+const scanOptions = [
+  "--config=.oxlintrc.json",
+  "--disable-nested-config",
+  "--no-ignore",
+  "--no-error-on-unmatched-pattern",
+  "--threads=1",
+];
+
+function validateRule(rule: string, root: string): string {
+  const result = runCommand(process.execPath, [oxlint, "--rules", "--threads=1"], root);
+  if (result.status !== 0) {
+    throw new Error(
+      "Could not list native rules. Run pnpm install --frozen-lockfile and rerun oxlint --rules.",
+    );
+  }
+  const activeRules = result.stdout.split("\n").flatMap((line) => {
+    const match = /^(?:✅)? +([\w-]+) ([\w-]+)$/u.exec(line);
+    if (match === null) return [];
+    const [, plugin, name] = match;
+    if (plugin === undefined || (plugin !== "eslint" && !plugins.includes(plugin))) return [];
+    return rule === name || rule === `${plugin}/${name}` ? [`${plugin}/${name}`] : [];
+  });
+  const qualified = activeRules[0];
+  if (qualified !== undefined && probeRule(rule, root)) return qualified;
+  throw new Error(
+    `--rule ${JSON.stringify(rule)} is not an active native rule for this scan. Run oxlint --rules and choose a file-local rule from eslint, ${plugins.join(", ")}.`,
+  );
+}
+
+function probeRule(rule: string, root: string): boolean {
+  writeFileSync(path.join(root, ".oxlintrc.json"), JSON.stringify({ plugins }));
+  writeFileSync(path.join(root, "probe.ts"), "export {};\n");
+  const result = runCommand(
+    process.execPath,
+    [oxlint, ...scanOptions, "--format=json", "-A", "all", `--deny=${rule}`, "probe.ts"],
+    root,
+  );
+  if (![0, 1].includes(result.status) || result.stdout.trim() === "") return false;
+  const report = JSON.parse(result.stdout) as { number_of_rules: number };
+  return report.number_of_rules > 0;
+}
+
 interface Finding {
   filename: string;
   code: string;
@@ -56,29 +100,32 @@ interface Finding {
   labels: { span: { line: number } }[];
 }
 
-function scan(root: string, files: Snapshot, rule: string): Finding[] {
-  if (files.size === 0) return [];
+interface Scan {
+  findings: Finding[];
+  unscanned: Set<string>;
+}
+
+function scan(root: string, files: Snapshot, rule: string, qualifiedRule: string): Scan {
+  const findings: Finding[] = [];
+  const unscanned = new Set<string>();
+  if (files.size === 0) return { findings, unscanned };
   mkdirSync(root);
   for (const [file, blob] of files) {
     const target = path.join(root, file);
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, git(["cat-file", "blob", blob], "Fetch missing Git blobs, then rerun."));
   }
-  writeFileSync(path.join(root, ".oxlintrc.json"), "{}");
+  writeFileSync(
+    path.join(root, ".oxlintrc.json"),
+    JSON.stringify({
+      plugins,
+      jsPlugins: [suppressionPlugin],
+      rules: { "ratchet/suppressions": ["error", qualifiedRule] },
+    }),
+  );
   const result = runCommand(
     process.execPath,
-    [
-      oxlint,
-      "--config=.oxlintrc.json",
-      "--disable-nested-config",
-      "--no-ignore",
-      "--threads=1",
-      "--format=json",
-      "-A",
-      "all",
-      `--deny=${rule}`,
-      ".",
-    ],
+    [oxlint, ...scanOptions, "--format=json", "-A", "all", `--deny=${rule}`, "."],
     root,
   );
   if (
@@ -87,16 +134,38 @@ function scan(root: string, files: Snapshot, rule: string): Finding[] {
     result.stdout.trim() === ""
   ) {
     throw new Error(
-      `${result.stderr.trim() || "Oxlint failed"}. Run pnpm install --frozen-lockfile and verify --rule names a native Oxlint rule.`,
+      `${result.stderr.trim() || "Oxlint failed"}. Run pnpm install --frozen-lockfile and verify --rule with oxlint --rules.`,
     );
   }
   const report = JSON.parse(result.stdout) as { diagnostics: Finding[]; number_of_files: number };
-  if (report.number_of_files !== files.size || report.diagnostics.some(({ code }) => !code)) {
-    throw new Error(
-      "Oxlint could not scan every changed source. Check for unsupported paths or syntax errors, then rerun.",
-    );
+  for (const finding of report.diagnostics) {
+    if (!finding.code) {
+      unscanned.add(finding.filename);
+    } else if (finding.code === "ratchet(suppressions)") {
+      const line = /Directive at (\d+):/u.exec(finding.message)?.[1];
+      findings.push({
+        ...finding,
+        code: rule,
+        message: "inline lint suppression",
+        help: `Remove the disable directive and satisfy ${rule} in the source.`,
+        labels: [{ span: { line: Number(line ?? 1) } }],
+      });
+    } else {
+      findings.push(finding);
+    }
   }
-  return report.diagnostics;
+  if (report.number_of_files !== files.size) {
+    const listed = runCommand(
+      process.execPath,
+      [oxlint, ...scanOptions, "--debug=files", "."],
+      root,
+    );
+    const scanned = new Set(listed.stdout.split("\n"));
+    for (const file of files.keys()) {
+      if (!scanned.has(file)) unscanned.add(file);
+    }
+  }
+  return { findings, unscanned };
 }
 
 function regressions(before: Finding[], after: Finding[]): string[] {
@@ -144,14 +213,43 @@ function main(): void {
     values.rule === ""
   )
     throw new Error(`Usage: ${usage}`);
-  const { before, after } = changedSources(comparisonBase(values.base));
-  if (after.size === 0) return;
   const temp = mkdtempSync(path.join(os.tmpdir(), "swarmready-ratchet-"));
   try {
-    const diagnostics = regressions(
-      scan(path.join(temp, "base"), before, values.rule),
-      scan(path.join(temp, "head"), after, values.rule),
-    );
+    const qualifiedRule = validateRule(values.rule, temp);
+    const { before, after } = changedSources(comparisonBase(values.base));
+    const base = scan(path.join(temp, "base"), before, values.rule, qualifiedRule);
+    const head = scan(path.join(temp, "head"), after, values.rule, qualifiedRule);
+    const unscanned = new Set([...base.unscanned, ...head.unscanned]);
+    for (const file of [...unscanned].sort()) {
+      const revisions =
+        base.unscanned.has(file) && head.unscanned.has(file)
+          ? "the merge base and HEAD"
+          : base.unscanned.has(file)
+            ? "the merge base"
+            : "HEAD";
+      console.error(
+        singleLine(
+          `${file}: swarmready-check(ratchet): Oxlint could not scan this file at ${revisions}. Fix its syntax or use an Oxlint-supported source path there, then rerun.`,
+        ),
+      );
+    }
+    if (unscanned.size > 0) {
+      process.exitCode = 2;
+      return;
+    }
+    const deleted = new Map<string, number>();
+    for (const { filename } of base.findings) {
+      if (!after.has(filename)) deleted.set(filename, (deleted.get(filename) ?? 0) + 1);
+    }
+    for (const file of [...deleted.keys()].sort()) {
+      const count = deleted.get(file);
+      console.error(
+        singleLine(
+          `${file}: swarmready-check(ratchet): Removed path had ${count} base finding(s) for ${values.rule}. Verify the deletion preserves required behavior.`,
+        ),
+      );
+    }
+    const diagnostics = regressions(base.findings, head.findings);
     for (const line of diagnostics) console.error(line);
     if (diagnostics.length > 0) process.exitCode = 1;
   } finally {

@@ -12,17 +12,17 @@ Agents paying down legacy lint debt edit the same allowance file and create merg
 
 ## Configuration
 
-Copy [the reference check](../../tools/ratchet.ts) with its sibling `git.ts` and `diagnostic.ts` helpers into `tools/` and install the pinned Oxlint dependency. From the repository root, run:
+Copy [the reference check](../../tools/ratchet.ts), its `git.ts` and `diagnostic.ts` helpers, and its `ratchet-suppressions.ts` plugin into `tools/`. Preserve the plugin’s relative imports of `rule-id.ts` and `suppression.ts` and install the pinned Oxlint and `@oxlint/plugins` dependencies. From the repository root, run:
 
 ```sh
 node tools/ratchet.ts --base origin/main --rule no-debugger
 ```
 
-In PR CI, pass the event's target commit SHA as `--base` and check out the actual PR head with full history. The check compares committed sources at `git merge-base <base> HEAD` and `HEAD`. Use a native, file-local Oxlint rule by name. The reference scans changed regular JS and TS files in isolated temporary directories with the same single-rule configuration and one thread. A new or renamed path starts at zero. A deleted path has no current findings. After an improvement lands, future branches based on that commit inherit the lower count.
+In PR CI, pass the event's target commit SHA as `--base` and check out the actual PR head with full history. The check compares committed sources at `git merge-base <base> HEAD` and `HEAD`. Use a native, file-local rule from ESLint, Unicorn, TypeScript, or Oxc. The reference checks the name against `oxlint --rules` before scanning changed regular JS and TS files in isolated temporary directories with the same configuration and one thread. A new or renamed path starts at zero. A deleted path has no current findings. After an improvement lands, future branches based on that commit inherit the lower count.
 
 ## Message contract
 
-Exit 1 with one line per regressing file. Include the path, the location and message of the first surplus finding, the surplus count, and the source fix. Success is silent. Setup or scan failures exit 2. Use `git fetch --unshallow` in a shallow checkout. Fetch the intended target ref or correct `--base` when it cannot be resolved.
+Exit 1 with one line per regressing file. Include the path, the location and message of the first surplus finding, the surplus count, and the source fix. A passing scan is silent unless it reports a removed path with existing debt. Setup or scan failures exit 2. An invalid `--rule` names the rule and points to `oxlint --rules`. For each unscannable file, repair the syntax or use a supported source path in the reported revision. Use `git fetch --unshallow` in a shallow checkout. Fetch the intended target ref or correct `--base` when it cannot be resolved.
 
 ## Evidence
 
@@ -30,7 +30,7 @@ A sibling repo's PR #1115 applied a comparison against Git history after an audi
 
 ## Cost
 
-The opt-in check launches Oxlint up to twice and materializes only changed sources. It needs no tracked allowance files. On a local fixture with 20 changed TypeScript files, the median of seven runs was 0.19 s wall time (range 0.19–0.21 s). The passing run emitted zero bytes. A one-file regression emitted one 156-byte line.
+The opt-in check runs a rule lookup, a one-file activation probe, and up to two lint passes on changed sources. It needs no tracked allowance files. Local medians over seven runs were 0.30 s for 20 changed TypeScript files, 0.53 s for 120 changed files, and 0.47 s for 110 regressing files. The original implementation took 0.14 s, 0.37 s, and 0.31 s on the same fixtures. Passing runs emitted zero bytes. A one-file regression emitted one 156-byte line.
 
 ## Exceptions
 
@@ -38,4 +38,4 @@ Use [per-file baseline fragments](per-file-baseline-fragments.md) only if a comp
 
 ### Bypass
 
-Counting occurrences of each `(file, rule, message)` prevents fixing a different finding in the same file from masking a new one. Inline suppressions, weakened policy, and removal of required code can hide findings. Protect the CI invocation and the checker through review, enforce suppression policy independently, and keep behavior tests for required code. A count cannot distinguish an exchange of two findings with the same fingerprint.
+Counting occurrences of each `(file, rule, message)` prevents fixing a different finding in the same file from masking a new one. The check counts named or blanket Oxlint and ESLint disable directives separately from lint findings. Replacing a finding with a new directive therefore still fails. It reports one informational line per removed path with findings or directives at the merge base, including the old side of a rename. Review those lines against the behavior tests and protect the CI invocation and checker through review. A count cannot distinguish an exchange of two findings with the same fingerprint.
