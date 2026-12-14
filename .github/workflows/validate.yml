@@ -12,6 +12,7 @@ concurrency:
 
 permissions:
   contents: read
+  issues: read
 
 jobs:
   validate:
@@ -37,6 +38,8 @@ jobs:
           path: ~/.cache/swarmready-actionlint/*.tar.gz
           key: actionlint-${{ hashFiles('tools/lint-checks/actionlint.ts') }}-${{ runner.os }}-${{ runner.arch }}
       - run: pnpm lint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: pnpm typecheck
       - run: pnpm test
         env:
