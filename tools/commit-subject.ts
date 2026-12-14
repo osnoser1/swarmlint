@@ -4,23 +4,23 @@ import { parseOptions, printReport, reportCliError } from "./diagnostic.ts";
 import { runCommand } from "./git.ts";
 
 const check = "commit-subject";
-const usage = "node tools/commit-subject.ts --commit-range <base>..<head> | --message <file>";
+const usage =
+  "node tools/commit-subject.ts --commit-range <base>..<head> [--pr-title=<title>] | --message <file>";
 const conventional = /^([a-z][a-z0-9-]*)(?:\([^()\r\n]+\))?!?: \S/u;
 const revert = /^(?:Revert|Reapply) "[^\r\n]+"$/u;
 const autosquash = /^(?:fixup|squash|amend)!/u;
 const rangeFormat = /^[\w./@{}^~+:-]+\.\.[\w./@{}^~+:-]+$/u;
 
-function subjectProblem(subject: string, types: Set<string>): string | undefined {
-  if (autosquash.test(subject))
-    return "Fold the temporary commit with git rebase -i --autosquash <base>.";
-  if (revert.test(subject)) return undefined;
+const autosquashFix = "Fold the temporary commit with git rebase -i --autosquash <base>.";
+
+function typeProblem(subject: string, types: Set<string>): string | undefined {
+  if (types.size === 0 || revert.test(subject)) return undefined;
   const type = conventional.exec(subject)?.[1];
-  if (type !== undefined && (types.size === 0 || types.has(type))) return undefined;
-  const exampleType = [...types][0] ?? "fix";
-  return `Use "${exampleType}: describe the change" as the subject. For existing commits, run git rebase -i <base> and select reword.`;
+  if (type !== undefined && types.has(type)) return undefined;
+  return `Use "${[...types][0]}: describe the change" as the subject.`;
 }
 
-function rangeProblems(range: string, types: Set<string>): string[] {
+function rangeProblems(range: string, title: string | undefined, types: Set<string>): string[] {
   if (range.startsWith("-") || range.includes("...") || !rangeFormat.test(range)) {
     throw new Error(`Supply one base..head range. Usage: ${usage}`);
   }
@@ -45,17 +45,40 @@ function rangeProblems(range: string, types: Set<string>): string[] {
     const [commit = "", parents = "", subject = ""] = records.slice(index, index + 3);
     const problem = parents.includes(" ")
       ? "Rebase the branch onto the base with git rebase --force-rebase --no-rebase-merges <base> to replay its changes without the merge commit."
-      : subjectProblem(subject, types);
+      : autosquash.test(subject)
+        ? autosquashFix
+        : undefined;
     if (problem !== undefined) problems.push(`${check}: ${commit}: ${problem}`);
   }
-  return problems;
+  if (problems.length > 0) return problems;
+  return squashSubjectProblems(records, title, types);
+}
+
+function squashSubjectProblems(
+  records: string[],
+  title: string | undefined,
+  types: Set<string>,
+): string[] {
+  const commitCount = (records.length - 1) / 3;
+  if (types.size === 0 || commitCount === 0) return [];
+  const multiple = commitCount > 1;
+  if (multiple && title === undefined) {
+    throw new Error("Supply --pr-title=<title> to check the squash subject for multiple commits.");
+  }
+  const problem = typeProblem((multiple ? title : records[2]) ?? "", types);
+  if (problem === undefined) return [];
+  return [
+    multiple
+      ? `${check}: ${problem} Edit the pull request title.`
+      : `${check}: ${records[0]}: ${problem} Run git rebase -i <base> and select reword.`,
+  ];
 }
 
 function gitConfig(key: string): string {
   return runCommand("git", ["config", "--get", key], process.cwd()).stdout.trim();
 }
 
-async function messageProblems(pathname: string, types: Set<string>): Promise<string[]> {
+async function messageProblems(pathname: string): Promise<string[]> {
   const message = await readFile(pathname, "utf8");
   const cleanup = gitConfig("commit.cleanup");
   const comment = gitConfig("core.commentString") || gitConfig("core.commentChar");
@@ -72,21 +95,29 @@ async function messageProblems(pathname: string, types: Set<string>): Promise<st
   if (cleaned.status !== 0)
     throw new Error("Git could not clean the message. Check Git and retry.");
   const subject = (cleanup === "verbatim" ? message : cleaned.stdout).split(/\r?\n/u)[0] ?? "";
-  const problem = subjectProblem(subject, types);
-  return problem === undefined ? [] : [`${check}: ${pathname}: ${problem}`];
+  return autosquash.test(subject) ? [`${check}: ${pathname}: ${autosquashFix}`] : [];
 }
 
 async function main(): Promise<void> {
   const { values } = parseOptions(
     {
       args: process.argv.slice(2),
-      options: { "commit-range": { type: "string" }, message: { type: "string" } },
+      options: {
+        "commit-range": { type: "string" },
+        "pr-title": { type: "string" },
+        message: { type: "string" },
+      },
     },
     usage,
   );
   const range = values["commit-range"];
   const message = values.message;
-  if ((range === undefined) === (message === undefined)) throw new Error(`Usage: ${usage}`);
+  const title = values["pr-title"];
+  if (
+    (range === undefined) === (message === undefined) ||
+    (message !== undefined && title !== undefined)
+  )
+    throw new Error(`Usage: ${usage}`);
   const types = new Set(
     (process.env["SWARMREADY_COMMIT_TYPES"] ?? "")
       .split(",")
@@ -95,8 +126,8 @@ async function main(): Promise<void> {
   );
   const problems =
     message === undefined
-      ? rangeProblems(range ?? "", types)
-      : await messageProblems(message, types);
+      ? rangeProblems(range ?? "", title, types)
+      : await messageProblems(message);
   if (problems.length === 0) return;
   printReport({ check, severity: "error", details: problems }, false);
   process.exitCode = 1;

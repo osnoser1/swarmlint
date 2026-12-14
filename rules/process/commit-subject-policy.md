@@ -12,15 +12,15 @@ An agent leaves an autosquash marker or merges the base branch into its topic br
 
 ## Configuration
 
-Run `node tools/commit-subject.ts --commit-range <base>..<head>` on the exact PR revisions with full history. Require a Conventional Commit subject on each introduced single-parent commit. Any lowercase type is accepted by default. Set `SWARMREADY_COMMIT_TYPES` to a comma-separated list in the environments where an allowlist applies. For optional local feedback, compose [the hook](../../templates/commit-msg) with the consumer's existing commit-msg hooks or copy it to the path from `git rev-parse --git-path hooks/commit-msg` if there is no existing hook there.
+Run `node tools/commit-subject.ts --commit-range <base>..<head>` on the exact PR revisions with full history. The default blocks only merge commits and subjects that start with `fixup!`, `squash!`, or `amend!`. The optional [squash subject type policy](commit-subject-types.md) is configured independently. For optional local feedback, compose [the hook](../../templates/commit-msg) with the consumer's existing commit-msg hooks or copy it to the path from `git rev-parse --git-path hooks/commit-msg` if there is no existing hook there.
 
 ## Message contract
 
-Name the rejected commit and provide the subject format, the autosquash command, or the rebase command that preserves the branch's changes.
+Name the rejected commit and provide the autosquash or rebase command that preserves the branch's changes.
 
 ## Evidence
 
-A sibling repo's audit of 650 PRs found 13 landing-queue evictions for commit policy, including base merges. Each required a force-push to reenter the queue. That evidence supports checking before queue admission. The [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/) defines the subject syntax. An allowlist of types is a consumer convention.
+A sibling repo's audit of 650 PRs found 13 landing-queue evictions for commit policy, including base merges. Each required a force-push to reenter the queue. That evidence supports checking temporary markers and merge commits before queue admission. See [GitHub’s squash merge mechanics](https://docs.github.com/en/pull-requests/reference/pull-request-merges#squash-and-merge).
 
 ## Cost
 
@@ -28,7 +28,7 @@ Nine local Node CLI runs measured a median of 60 ms for an empty range and 68 ms
 
 ## Exceptions
 
-Git-style `Revert "..."` and `Reapply "..."` subjects pass. History already reachable from the supplied base is outside the check.
+History already reachable from the supplied base is outside the check. Swarmready CI skips this check for push and merge queue events.
 
 ### Bypass
 

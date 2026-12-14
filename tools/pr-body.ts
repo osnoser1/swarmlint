@@ -38,6 +38,6 @@ export function checkPrBody(pathname: string, source: string): string[] {
     .filter((section) => !answered.has(section))
     .map(
       (section) =>
-        `${pathname}: swarmready-check(pr-body): Missing or empty "## ${section}". Copy it from .github/pull_request_template.md and fill it in or write n/a: <reason>.`,
+        `${pathname}: swarmready-check(pr-sections): Advisory: Missing or empty "## ${section}". Copy it from .github/pull_request_template.md and fill it in or write n/a: <reason>.`,
     );
 }

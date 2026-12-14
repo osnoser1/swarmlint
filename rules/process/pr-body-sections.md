@@ -3,7 +3,7 @@ id: process/pr-body-sections
 kind: check
 verdict: discourage
 applies-to: [any]
-blocking: true
+blocking: false
 ---
 
 ## Agent failure it prevents
@@ -12,11 +12,11 @@ An agent submits a PR with missing verification, performance evidence, or known 
 
 ## Configuration
 
-Use [the five-section pull request template](../../.github/pull_request_template.md). Run `node tools/check.ts --pr-body <file>` before posting. In CI, pass the proposed body as data on PR events, including edits. Use `n/a: <reason>` when a section does not apply.
+Use [the five-section pull request template](../../.github/pull_request_template.md). Run `node tools/check.ts --pr-body <file> --pr-sections <file>` to scan the draft for private terms and get section advisories. CI checks sections on pull request events, including edits. The `--pr-body` option alone checks privacy on issue and PR drafts. Use `n/a: <reason>` when a section does not apply.
 
 ## Message contract
 
-Print one finding per missing or empty section. Name the heading, the template, and how to fill in the section.
+Print one advisory per missing or empty section and exit successfully when there are only advisories. Name the heading, the template, and how to fill in the section.
 
 ## Evidence
 
@@ -32,4 +32,4 @@ Use a brief reason when a section does not apply. Apply the check only where a P
 
 ### Bypass
 
-Deleting or renaming a required heading fails, as does hiding it or its only answer in an HTML comment. Text inside a code fence cannot introduce a section. The template contract test detects changes to its required headings. A reviewer still checks whether the supplied evidence or reason is accurate.
+Deleting, renaming, or commenting out a heading produces an advisory. Hiding its only answer in an HTML comment also produces an advisory. Text inside a code fence cannot introduce a section. The template contract test detects changes to its required headings. A reviewer still checks whether the supplied evidence or reason is accurate.
