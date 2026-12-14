@@ -10,6 +10,33 @@ import { runCommand } from "./git.ts";
 
 const cli = fileURLToPath(new URL("./commit-subject.ts", import.meta.url));
 
+await test("shallow range failure explains how to recover", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "swarmready-shallow-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, "source");
+  git(root, "init", "-b", "main", source);
+  git(source, "config", "user.name", "Fixture");
+  git(source, "config", "user.email", ["fixture", "example.org"].join("@"));
+  git(source, "commit", "--allow-empty", "-m", "Base");
+  const base = runCommand("git", ["rev-parse", "HEAD"], source).stdout.trim();
+  git(source, "commit", "--allow-empty", "-m", "Change");
+  const clone = path.join(root, "clone");
+  git(root, "clone", "--depth=1", `file://${source}`, clone);
+  const args = [cli, "--commit-range", `${base}..HEAD`];
+  const failure = runCommand(process.execPath, args, clone);
+  assert.equal(failure.status, 2);
+  assert.match(
+    failure.stderr,
+    /^swarmready-check\(commit-subject\): .*git fetch --unshallow.*\n$/u,
+  );
+  git(clone, "fetch", "--unshallow");
+  assert.deepEqual(runCommand(process.execPath, args, clone), {
+    status: 0,
+    stdout: "",
+    stderr: "",
+  });
+});
+
 function git(cwd: string, ...args: string[]): void {
   const result = runCommand("git", args, cwd);
   assert.equal(result.status, 0, result.stderr);
@@ -26,6 +53,12 @@ await test("range mode validates only introduced commits and catches merges by a
   git(cwd, "commit", "--allow-empty", "-m", "A single commit with no type");
   const valid = runCommand(process.execPath, [cli, "--commit-range", "base..HEAD"], cwd);
   assert.deepEqual(valid, { status: 0, stdout: "", stderr: "" });
+  const missing = runCommand(process.execPath, [cli, "--commit-range", "missing..HEAD"], cwd);
+  assert.equal(missing.status, 2);
+  assert.equal(
+    missing.stderr,
+    "swarmready-check(commit-subject): Git could not read the range. Fetch both endpoints and retry.\n",
+  );
   function withTypes(title: string) {
     return spawnSync(
       process.execPath,
