@@ -189,7 +189,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
 
 ## Keep the lint toolchain together
 
-In `.github/dependabot.yml`, put all three packages in the same npm update group and exclude `@swarm-ax/swarmready` from the cooldown, as you exempt it from the install release-age gate above. Swarmready updates then arrive on the next Dependabot run, while Oxlint and its plugins keep your default cooldown. The preset's Oxlint peer range is `~1.97.0`. When a swarmready release raises that range before the matching Oxlint release clears your cooldown, the grouped update can propose swarmready without the Oxlint versions it needs. Before merging, check that the proposed Oxlint versions satisfy the new peer range; if they do not, wait for the next Dependabot run to add them.
+In `.github/dependabot.yml`, put all three packages in the same npm update group and exclude `@swarm-ax/swarmready` from the cooldown, as you exempt it from the install release-age gate above. Swarmready updates then arrive on the next Dependabot run, while Oxlint and its plugins keep your default cooldown. The preset's Oxlint peer range is `~1.97.0`. When a swarmready release raises that range before the matching Oxlint release clears your cooldown, the grouped update can propose swarmready without the Oxlint versions it needs. Before merging, check that the proposed Oxlint versions satisfy the new peer range; if they do not, wait for a Dependabot run after their cooldown ends to add them.
 
 ```yaml
 version: 2
