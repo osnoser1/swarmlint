@@ -86,6 +86,7 @@ function hasEqualityGuard(
   source: SourceCode,
   expression: ESTree.Node,
   receivers: readonly [string, string],
+  comparisonJoin: Comparison["join"],
 ): boolean {
   const parent = expression.parent;
   if (parent?.type === "ConditionalExpression") {
@@ -94,7 +95,7 @@ function hasEqualityGuard(
     return (
       parent.test !== expression &&
       fallback.type === "Literal" &&
-      fallback.value === false &&
+      fallback.value === (comparisonJoin === "||") &&
       isDeviceComparison(source, parent.test, receivers, join)
     );
   }
@@ -128,7 +129,7 @@ export default defineRule({
         if (hasDeviceComparison(sourceCode, sibling, [left, right], pair.join)) return;
         part = part.parent;
       }
-      if (hasEqualityGuard(sourceCode, part, [left, right])) return;
+      if (hasEqualityGuard(sourceCode, part, [left, right], pair.join)) return;
       context.report({
         node,
         message:

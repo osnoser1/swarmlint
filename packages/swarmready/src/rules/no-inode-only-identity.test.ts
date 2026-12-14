@@ -14,6 +14,8 @@ for (const source of [
   "a.ino !== b.ino && a.dev !== b.dev;",
   "a.dev === c.dev ? a.ino === b.ino : false;",
   "a.dev === b.dev ? true : a.ino === b.ino;",
+  "a.dev === b.dev ? a.ino !== b.ino : false;",
+  "a.dev !== b.dev ? false : a.ino !== b.ino;",
   "function same() { if (a.dev === b.dev) return false; return a.ino === b.ino; }",
   "function same() { if (a.dev !== b.dev) return false; refresh(); return a.ino === b.ino; }",
   "function same() { if (a.dev !== c.dev) return true; return a.ino !== b.ino; }",
@@ -41,6 +43,8 @@ for (const source of [
   "function same() { if (a.dev !== b.dev || a.ino !== b.ino) return false; return true; }",
   "a.dev === b.dev ? a.ino === b.ino : false;",
   "a.dev !== b.dev ? false : a.ino === b.ino;",
+  "a.dev !== b.dev ? true : a.ino !== b.ino;",
+  "a.dev === b.dev ? a.ino !== b.ino : true;",
   "a.ino === 0;",
   "const inode = a.ino;",
 ]) {
