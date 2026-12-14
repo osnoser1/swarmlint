@@ -11,7 +11,15 @@ const oxlint = fileURLToPath(new URL("../node_modules/oxlint/bin/oxlint", import
 const suppressionPlugin = fileURLToPath(new URL("./ratchet-suppressions.ts", import.meta.url));
 // Blobs over 8 MiB are not loaded or passed to Oxlint.
 const maxBlobBytes = 8 * 1024 * 1024;
-const oxlintTimeout = 10_000;
+const defaultOxlintTimeout = 10_000;
+const timeoutOverride = process.env["SWARMREADY_OXLINT_TIMEOUT_MS"];
+const parsedTimeout = timeoutOverride === undefined ? Number.NaN : Number(timeoutOverride);
+const oxlintTimeout =
+  timeoutOverride !== undefined &&
+  /^[1-9]\d*$/u.test(timeoutOverride) &&
+  Number.isSafeInteger(parsedTimeout)
+    ? parsedTimeout
+    : defaultOxlintTimeout;
 const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 
 function git(args: string[], fix: string): string {

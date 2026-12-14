@@ -205,7 +205,11 @@ await test("bounds a stalled Oxlint process group and cleans up on SIGTERM", asy
     spawn(
       process.execPath,
       [path.join(tools, "ratchet.ts"), "--base", "HEAD", "--rule", "no-debugger"],
-      { cwd: repo, env: { ...process.env, TMPDIR: tmp }, stdio: ["ignore", "pipe", "pipe"] },
+      {
+        cwd: repo,
+        env: { ...process.env, TMPDIR: tmp, SWARMREADY_OXLINT_TIMEOUT_MS: "300" },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
     );
   const waitForPid = () =>
     new Promise<number[]>((resolve) => {
