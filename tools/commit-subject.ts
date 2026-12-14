@@ -1,0 +1,107 @@
+import { readFile } from "node:fs/promises";
+
+import { parseOptions, printReport, reportCliError } from "./diagnostic.ts";
+import { runCommand } from "./git.ts";
+
+const check = "commit-subject";
+const usage = "node tools/commit-subject.ts --commit-range <base>..<head> | --message <file>";
+const conventional = /^([a-z][a-z0-9-]*)(?:\([^()\r\n]+\))?!?: \S/u;
+const revert = /^(?:Revert|Reapply) "[^\r\n]+"$/u;
+const autosquash = /^(?:fixup|squash|amend)!/u;
+const rangeFormat = /^[\w./@{}^~+:-]+\.\.[\w./@{}^~+:-]+$/u;
+
+function subjectProblem(subject: string, types: Set<string>): string | undefined {
+  if (autosquash.test(subject))
+    return "Fold the temporary commit with git rebase -i --autosquash <base>.";
+  if (revert.test(subject)) return undefined;
+  const type = conventional.exec(subject)?.[1];
+  if (type !== undefined && (types.size === 0 || types.has(type))) return undefined;
+  const exampleType = [...types][0] ?? "fix";
+  return `Use "${exampleType}: describe the change" as the subject. For existing commits, run git rebase -i <base> and select reword.`;
+}
+
+function rangeProblems(range: string, types: Set<string>): string[] {
+  if (range.startsWith("-") || range.includes("...") || !rangeFormat.test(range)) {
+    throw new Error(`Supply one base..head range. Usage: ${usage}`);
+  }
+  const result = runCommand(
+    "git",
+    [
+      "log",
+      "--no-show-signature",
+      "--format=%h%x00%P%x00%s",
+      "-z",
+      "--end-of-options",
+      range,
+      "--",
+    ],
+    process.cwd(),
+  );
+  if (result.status !== 0)
+    throw new Error("Git could not read the range. Fetch both endpoints and retry.");
+  const records = result.stdout.split("\0");
+  const problems: string[] = [];
+  for (let index = 0; index + 2 < records.length; index += 3) {
+    const [commit = "", parents = "", subject = ""] = records.slice(index, index + 3);
+    const problem = parents.includes(" ")
+      ? "Rebase the branch onto the base with git rebase --force-rebase --no-rebase-merges <base> to replay its changes without the merge commit."
+      : subjectProblem(subject, types);
+    if (problem !== undefined) problems.push(`${check}: ${commit}: ${problem}`);
+  }
+  return problems;
+}
+
+function gitConfig(key: string): string {
+  return runCommand("git", ["config", "--get", key], process.cwd()).stdout.trim();
+}
+
+async function messageProblems(pathname: string, types: Set<string>): Promise<string[]> {
+  const message = await readFile(pathname, "utf8");
+  const cleanup = gitConfig("commit.cleanup");
+  const comment = gitConfig("core.commentString") || gitConfig("core.commentChar");
+  const prefix = comment === "" || comment === "auto" ? "#" : comment;
+  const scissors = `${prefix} ------------------------ >8 ------------------------`;
+  const lines = message.split(/\r?\n/u);
+  const cut = cleanup === "scissors" ? lines.indexOf(scissors) : -1;
+  const input = (cut === -1 ? lines : lines.slice(0, cut)).join("\n");
+  const args =
+    cleanup === "" || cleanup === "default" || cleanup === "strip"
+      ? ["-c", `core.commentString=${prefix}`, "stripspace", "--strip-comments"]
+      : ["stripspace"];
+  const cleaned = runCommand("git", args, process.cwd(), input);
+  if (cleaned.status !== 0)
+    throw new Error("Git could not clean the message. Check Git and retry.");
+  const subject = (cleanup === "verbatim" ? message : cleaned.stdout).split(/\r?\n/u)[0] ?? "";
+  const problem = subjectProblem(subject, types);
+  return problem === undefined ? [] : [`${check}: ${pathname}: ${problem}`];
+}
+
+async function main(): Promise<void> {
+  const { values } = parseOptions(
+    {
+      args: process.argv.slice(2),
+      options: { "commit-range": { type: "string" }, message: { type: "string" } },
+    },
+    usage,
+  );
+  const range = values["commit-range"];
+  const message = values.message;
+  if ((range === undefined) === (message === undefined)) throw new Error(`Usage: ${usage}`);
+  const types = new Set(
+    (process.env["SWARMREADY_COMMIT_TYPES"] ?? "")
+      .split(",")
+      .map((type) => type.trim())
+      .filter(Boolean),
+  );
+  const problems =
+    message === undefined
+      ? rangeProblems(range ?? "", types)
+      : await messageProblems(message, types);
+  if (problems.length === 0) return;
+  printReport({ check, severity: "error", details: problems }, false);
+  process.exitCode = 1;
+}
+
+if (import.meta.main) {
+  await main().catch((error: unknown) => reportCliError(check, error));
+}

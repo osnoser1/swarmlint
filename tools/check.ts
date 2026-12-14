@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { parseOptions, printReport, reportCliError, singleLine } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot } from "./git.ts";
+import { checkPrBody } from "./pr-body.ts";
 import { syncPresets } from "./presets.ts";
 import { checkPrivacyFiles, termsFromEnvironment } from "./privacy.ts";
 import { readCatalog } from "./schema.ts";
@@ -40,7 +41,9 @@ async function main(): Promise<void> {
     console.error("swarmready-check(privacy): private-term scan skipped (no terms file found).");
 
   const privacyErrors = checkPrivacyFiles(files, terms);
-  const categories = [errors, presetErrors, privacyErrors];
+  const bodyErrors =
+    body === undefined ? [] : checkPrBody(body.pathname, body.contents.toString("utf8"));
+  const categories = [errors, presetErrors, privacyErrors, bodyErrors];
   const count = categories.reduce((total, category) => total + category.length, 0);
   if (count === 0) {
     if (values.json === true) console.log(JSON.stringify({ check: "repository", severity: "ok" }));

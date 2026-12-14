@@ -45,7 +45,13 @@ await test("CLI caps findings and supports full and JSON output", async (t) => {
     env: { ...process.env, SWARMREADY_PRIVATE_TERMS_FILE: terms },
   } as const;
   const fixture = [192, 168, 1, 12].join(".");
-  await writeFile(body, `${fixture}\n`.repeat(13));
+  await writeFile(
+    body,
+    `## Summary\n${fixture}\n`.concat(
+      `${fixture}\n`.repeat(12),
+      "\n## Verification\nPassed\n## Performance\nn/a: fixture\n## AX impact\nFixture only\n## Not verified\nn/a: fixture\n",
+    ),
+  );
   const compact = spawnSync(process.execPath, [cli, "--pr-body", body], options);
   assert.equal(compact.status, 1);
   assert.equal(compact.stdout, "");

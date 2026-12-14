@@ -1,0 +1,35 @@
+---
+id: process/commit-subject-policy
+kind: check
+verdict: adopt
+applies-to: [any]
+blocking: true
+---
+
+## Agent failure it prevents
+
+An agent leaves an autosquash marker or merges the base branch into its topic branch. A linear-history landing workflow then requires the author to rewrite and push the branch again.
+
+## Configuration
+
+Run `node tools/commit-subject.ts --commit-range <base>..<head>` on the exact PR revisions with full history. Require a Conventional Commit subject on each introduced single-parent commit. Any lowercase type is accepted by default. Set `SWARMREADY_COMMIT_TYPES` to a comma-separated list in the environments where an allowlist applies. For optional local feedback, compose [the hook](../../templates/commit-msg) with the consumer's existing commit-msg hooks or copy it to the path from `git rev-parse --git-path hooks/commit-msg` if there is no existing hook there.
+
+## Message contract
+
+Name the rejected commit and provide the subject format, the autosquash command, or the rebase command that preserves the branch's changes.
+
+## Evidence
+
+A sibling repo's audit of 650 PRs found 13 landing-queue evictions for commit policy, including base merges. Each required a force-push to reenter the queue. That evidence supports checking before queue admission. The [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/) defines the subject syntax. An allowlist of types is a consumer convention.
+
+## Cost
+
+Nine local Node CLI runs measured a median of 60 ms for an empty range and 68 ms for a valid hook message (51–78 ms and 62–93 ms). The range path reads only PR-only commits in one Git call. The optional hook runs independently for each author. CI needs complete Git history on PR events.
+
+## Exceptions
+
+Git-style `Revert "..."` and `Reapply "..."` subjects pass. History already reachable from the supplied base is outside the check.
+
+### Bypass
+
+Renaming a merge commit cannot hide its multiple parents. CI checks actual commit objects, including commits created without hooks. Autosquash can fold temporary commits while retaining their changes. The check does not attempt to infer intent from an otherwise valid subject.
