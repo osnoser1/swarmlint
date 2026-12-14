@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseOptions, reportCliError } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot, runCommand } from "./git.ts";
 import { fragments, parseFragment, type Fragment } from "./release-fragment-parser.ts";
-import { changesBuildInput } from "./release-inputs.ts";
+import { changesBuildInput, MissingYamlError } from "./release-inputs.ts";
 
 const directory = "changes/";
 const fragmentPath = /^changes\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/u;
@@ -196,7 +196,8 @@ function rootInputChanged(root: string, base: string, file: string, read: Read):
   if (!entry.startsWith("100644 ")) return true;
   try {
     return changesBuildInput(file, git(root, ["show", `${base}:${file}`]), read(file));
-  } catch {
+  } catch (error) {
+    if (error instanceof MissingYamlError) throw error;
     return true;
   }
 }

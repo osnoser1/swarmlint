@@ -315,6 +315,15 @@ await test("allows a root-only Dependabot npm bump and root check scripts", (t) 
   assert.equal(ok("--base", "HEAD"), "");
 });
 
+await test("explains how to install yaml when inspecting a changed lockfile", (t) => {
+  const { root, write, commit, fails } = fixture(t);
+  write("pnpm-lock.yaml", dependencyLock("4.10.0"));
+  commit();
+  write("pnpm-lock.yaml", dependencyLock("4.11.0"));
+  rmSync(path.join(root, "node_modules"));
+  fails(/pnpm install --frozen-lockfile/u, "--base", "HEAD");
+});
+
 function rootPackage(fastCheck: string, check = "node tools/old-check.ts") {
   return JSON.stringify({
     type: "module",

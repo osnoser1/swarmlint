@@ -1,6 +1,14 @@
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 
+export class MissingYamlError extends Error {
+  constructor() {
+    super(
+      "pnpm-lock.yaml: install dependencies with pnpm install --frozen-lockfile before inspecting the lockfile.",
+    );
+  }
+}
+
 const tooling = new Set(["fast-check", "oxfmt", "oxlint", "yaml", "@oxlint/plugins"]);
 const toolingScripts = new Set([
   "changes:add",
@@ -106,8 +114,14 @@ function dependencyKeys(entry: Record<string, unknown>, importer: boolean): stri
 }
 
 function projectLock(content: string) {
-  const { parseAllDocuments } = createRequire(import.meta.url)("yaml") as typeof import("yaml");
-  const documents = parseAllDocuments(content);
+  const require = createRequire(import.meta.url);
+  let yaml: typeof import("yaml");
+  try {
+    yaml = require("yaml") as typeof import("yaml");
+  } catch {
+    throw new MissingYamlError();
+  }
+  const documents = yaml.parseAllDocuments(content);
   if (
     documents.length === 0 ||
     documents.some((document) => document.errors.length + document.warnings.length > 0)
@@ -120,7 +134,8 @@ export function changesBuildInput(file: string, before: string, after: string): 
   const project = file === "package.json" ? projectManifest : projectLock;
   try {
     return !isDeepStrictEqual(project(before), project(after));
-  } catch {
+  } catch (error) {
+    if (error instanceof MissingYamlError) throw error;
     return true;
   }
 }
