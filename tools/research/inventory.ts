@@ -198,6 +198,7 @@ function markdown(result: ReturnType<typeof inventory>): string {
     ...rows,
     "",
     ...result.errors.map(({ repo, message }) => `Error in ${repo}: ${message}`),
+    ...(result.errors.length > 0 ? [""] : []),
   ].join("\n");
 }
 
@@ -208,6 +209,7 @@ function main(): void {
   const out = privateOutput(values.out);
   const result = inventory(required(values.repos, "--repos"));
   printReport(result, markdown(result), out);
+  if (result.errors.length > 0) process.exitCode = 1;
 }
 
 if (import.meta.main) runCli(main, usage);

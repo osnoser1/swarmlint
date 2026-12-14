@@ -144,7 +144,11 @@ function toolVersion(
       `Cannot record the ${command} version. ${commandDetails(result)} Check ${command} --version and retry.`,
     );
   } catch (error) {
-    if (options.needed && options.noInstall) {
+    const missing =
+      error instanceof Error &&
+      ((error as NodeJS.ErrnoException).code === "ENOENT" ||
+        error.message.includes(`spawn ${command} ENOENT`));
+    if (options.needed && options.noInstall && missing) {
       throw new Error(
         `Cannot run ${command}. Put ${command} on PATH or drop --no-install and retry.`,
       );
