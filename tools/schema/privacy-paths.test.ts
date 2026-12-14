@@ -25,7 +25,7 @@ for (const [pathname, label] of [
   void test(`redacts full-path ${label}: ${pathname}`, () => {
     const errors = checkTrackedPaths([pathname], [privateTerm]);
     assert.equal(errors.length, 1);
-    assert.ok(errors[0]?.includes(label));
+    assert.ok((errors[0] ?? "").includes(label));
     assert.doesNotMatch(errors.join("\n"), new RegExp(pathname, "u"));
     assert.doesNotMatch(errors.join("\n"), new RegExp(privateTerm, "u"));
   });
