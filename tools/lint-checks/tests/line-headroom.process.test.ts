@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -120,4 +128,40 @@ await test("rename pairing skips special files and falls back when hashing times
   assert.equal(fallback.status, 0, fallback.stderr);
   assert.match(fallback.stderr, /^added\.ts: .*20\/10 lines/mu);
   assert.match(fallback.stderr, /^moved.*file\.ts: .*20\/10 lines/mu);
+});
+
+await test("keeps advising when one changed source is unreadable or untracked output is large", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-io-"));
+  t.after(() => {
+    chmodSync(path.join(cwd, "locked.ts"), 0o644);
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(path.join(cwd, "base.ts"), "// base\n");
+  git("add", "base.ts");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  writeFileSync(path.join(cwd, "locked.ts"), "// locked\n".repeat(20));
+  chmodSync(path.join(cwd, "locked.ts"), 0);
+  writeFileSync(path.join(cwd, "zz.ts"), "// long\n".repeat(20));
+  // More than 1 MiB of untracked paths exceeds execFileSync's default buffer.
+  mkdirSync(path.join(cwd, "many"));
+  const long = "x".repeat(200);
+  for (let index = 0; index < 6_000; index += 1)
+    writeFileSync(path.join(cwd, "many", `${long}-${index}.md`), "");
+  const result = await runCommandAsync(
+    process.execPath,
+    [script, "--base", "HEAD", "--max", "10"],
+    cwd,
+    10_000,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.stderr.trimEnd().split("\n");
+  assert.equal(lines.length, 2, result.stderr);
+  assert.match(
+    lines[0] ?? "",
+    /^locked\.ts: .*cannot read the file \(EACCES\)\. Restore read access/u,
+  );
+  assert.match(lines[1] ?? "", /^zz\.ts: .*20\/10 lines/u);
 });

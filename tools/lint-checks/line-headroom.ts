@@ -140,7 +140,16 @@ async function main(): Promise<void> {
   }
   let config: OxlintConfig | undefined;
   for (const file of await changedSources(root, values.base)) {
-    const lines = await fileLines(path.join(root, file));
+    let lines: number;
+    try {
+      lines = await fileLines(path.join(root, file));
+    } catch (error) {
+      const reason = (error as NodeJS.ErrnoException).code ?? "read error";
+      console.error(
+        `${singleLine(file)}: ${check}: skipped, cannot read the file (${reason}). Restore read access or remove the file, then rerun pnpm lint.`,
+      );
+      continue;
+    }
     if (lines === 0) continue;
     const limit = max ?? configuredLimit((config ??= loadConfig(root)), file);
     if (limit !== undefined && lines >= Math.ceil(limit * 0.9)) {
