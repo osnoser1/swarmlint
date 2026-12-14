@@ -142,7 +142,7 @@ export function readMarkdown(source: string): Document {
   let previous = "";
   let consumedLine = -1;
   const lines = source.split(/\r?\n/u).map((raw) => raw.replace(/^(?: {0,3}>[ \t]?)+/u, ""));
-  const tails = indexTails(lines);
+  let tails: ReturnType<typeof indexTails> | undefined;
   for (const [index, raw] of lines.entries()) {
     if (index === consumedLine) continue;
     const line = index + 1;
@@ -160,7 +160,7 @@ export function readMarkdown(source: string): Document {
       previous = "";
     } else {
       const cleaned = stripComments(value, inComment, (length) =>
-        paragraphTail(lines, tails, index + 1, length),
+        paragraphTail(lines, (tails ??= indexTails(lines)), index + 1, length),
       );
       ({ value, inComment } = cleaned);
       if (cleaned.continuation.length > 0) code.continuation = cleaned.continuation;
