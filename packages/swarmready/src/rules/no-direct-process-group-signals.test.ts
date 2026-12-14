@@ -9,6 +9,12 @@ const fix = "Use the process-group owner's signaling function";
 
 rule.invalid("flags a negated PID", "process.kill(-pid, 'SIGTERM');", fix);
 rule.invalid("flags a negative literal and computed access", "process['kill'](-42);", fix);
+rule.invalid("flags an escaped computed name", "process['k\\x69ll'](-42);", fix);
+rule.invalid(
+  "preserves a promisified kill reference",
+  "import { promisify } from 'node:util'; promisify(process.kill)(-pid);",
+  fix,
+);
 rule.invalid("flags globalThis process", "globalThis.process.kill(-pid, 0);", fix);
 rule.invalid("unwraps an as assertion on the PID", "process.kill(-pid as number);", fix);
 rule.invalid("unwraps non-null assertions and parentheses", "process.kill(((-pid)!));", fix);

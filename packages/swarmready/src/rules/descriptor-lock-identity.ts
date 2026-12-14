@@ -108,9 +108,15 @@ function awaited(input: Node): Node | undefined {
   return outer?.type === "AwaitExpression" ? unwrap(outer.argument) : outer;
 }
 
+function possibleOpen(callee: Node): boolean {
+  const node = unwrap(callee);
+  return node?.type !== "MemberExpression" || ["open", "openSync"].includes(member(node) ?? "");
+}
+
 function openedPath(source: SourceCode, input: Node): string | undefined {
   const call = awaited(input);
   if (call?.type !== "CallExpression") return;
+  if (!possibleOpen(call.callee)) return;
   const [path, flags] = call.arguments;
   if (path === undefined || !exclusive(source, flags)) return;
   const api = reference(source, call.callee);
@@ -202,6 +208,9 @@ export default defineRule({
     const option = context.options.at(0) as { identityModules?: string[] } | undefined;
     const identityModules = new Set(option?.identityModules);
     const { sourceCode } = context;
+    // Escaped identifiers or string keys can spell the operation without its raw name.
+    if (!sourceCode.text.includes("open") && !/\\(?:[opeSycux]|\r|\n)/u.test(sourceCode.text))
+      return {};
 
     function capturesPath(input: Node, active: Acquisition): boolean {
       for (const candidate of lookupInputs(sourceCode, input)) {
