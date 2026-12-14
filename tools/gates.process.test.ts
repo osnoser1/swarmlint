@@ -149,6 +149,7 @@ async function processFixture(t: TestContext): Promise<string> {
        renameSync(file + ".tmp", file);
      };
      const name = process.argv[2];
+     if (process.env.GATE_TEST_IGNORE_TERM === "1") process.on("SIGTERM", () => {});
      if (name === "parent") {
        spawn(process.execPath, ["fixture.js", "grandchild"], { stdio: "inherit" });
      }
@@ -310,5 +311,39 @@ await test("SIGTERM shuts down all active gate groups", { timeout: 25000 }, asyn
   }
   assert.ok(gate.kill("SIGTERM"));
   assert.deepEqual(await exited, [143, null]);
+  await Promise.all(pids.map(assertStopped));
+});
+
+await test("SIGHUP shuts down all active gate groups", { timeout: 25000 }, async (t) => {
+  const cwd = await processFixture(t);
+  const gate = spawn(process.execPath, ["gates.ts"], {
+    cwd,
+    env: { ...process.env, SWARMREADY_GATE_TIMEOUT_MS: "60000", GATE_TEST_IGNORE_TERM: "1" },
+    stdio: "ignore",
+  });
+  const exited = once(gate, "exit");
+  const pids: number[] = [];
+  t.after(() => {
+    gate.kill("SIGKILL");
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+  });
+  const deadline = performance.now() + 15000;
+  for (const name of ["direct", "parent", "grandchild", "escape-parent"]) {
+    let pid = await fixturePid(cwd, name);
+    while (pid === undefined && performance.now() < deadline) {
+      await delay(20);
+      pid = await fixturePid(cwd, name);
+    }
+    assert.ok(pid !== undefined, `The ${name} process did not become ready.`);
+    pids.push(pid);
+  }
+  assert.ok(gate.kill("SIGHUP"));
+  assert.deepEqual(await exited, [129, null]);
   await Promise.all(pids.map(assertStopped));
 });
