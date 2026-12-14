@@ -29,7 +29,7 @@ Name the wait. Advance a fake timer with the test runner or await a readiness pr
 
 ## Evidence
 
-[t3code's real-time wait rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-real-time-wait-in-tests.ts). [Engine test-timing rules and follow-ups](https://github.com/swarm-ax/agent-orchestration/issues/716).
+[t3code's real-time wait rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-real-time-wait-in-tests.ts). [Engine test-timing rules and follow-ups](https://github.com/swarm-ax/agent-orchestration/issues/716). [t3code #22564](https://github.com/pingdotgg/t3code/pull/22564) migrated 31 test files to wait for milestones.
 
 ## Cost
 

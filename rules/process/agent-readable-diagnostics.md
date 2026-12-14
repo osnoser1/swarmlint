@@ -33,7 +33,7 @@ For `tools/check.ts`, this replaces the former exit code 1 for usage and runtime
 
 ## Evidence
 
-[External checker study](https://arxiv.org/abs/2611.29162) measured valid repair rising from 39% to 84%. [Ablation study](https://arxiv.org/abs/2607.14167) measured a 42–44 percentage-point repair gain from admissible alternatives, with similar results for JSON and concise prose. [t3code's severity decision](https://github.com/pingdotgg/t3code/pull/53486) treats rules as errors or off.
+[External checker study](https://arxiv.org/abs/2611.29162) measured valid repair rising from 39% to 84%. [Ablation study](https://arxiv.org/abs/2607.14167) measured a 42–44 percentage-point repair gain from admissible alternatives, with similar results for JSON and concise prose. [t3code's severity decision](https://github.com/pingdotgg/t3code/pull/53486) treats rules as errors or off. A replay of the rule’s internal path regex against the helpers moved in [t3code #55682](https://github.com/pingdotgg/t3code/pull/55682) accepts 10 of 10 helper paths before the move and 0 of 10 after it, while the outer glob still selects them. A seeded violating fixture through the full runner detects this gap; a nonempty-glob check does not.
 
 ## Cost
 

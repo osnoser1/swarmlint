@@ -43,7 +43,7 @@ PR #579 fixed four classes of flakes identified by CI history
 and stress runs, pairing fixes with lint rules. Another sibling repo's PR #815
 attributed 14% of failed CI minutes to flakes and counted 44 test files with
 fixed sleeps. t3code's timing rules also target real-time waits, polling
-loops, and timeout or skip changes.
+loops, and timeout or skip changes. [t3code #53201](https://github.com/pingdotgg/t3code/pull/53201) replaced a production loop of 1,000 `setImmediate` iterations with a completion signal; [#22564](https://github.com/pingdotgg/t3code/pull/22564) migrated 31 test files to wait for milestones.
 
 ## Cost
 
