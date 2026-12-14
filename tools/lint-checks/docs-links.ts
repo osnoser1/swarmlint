@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
-
-import { parse } from "yaml";
 
 import { type Reference, readMarkdown } from "../docs/markdown.ts";
 import { gitFiles, repositoryRoot } from "../git.ts";
@@ -86,12 +85,9 @@ export function scriptFix(
   command: string,
   manifests: Map<string, Manifest>,
   files: Set<string>,
-  {
-    document = "README.md",
-    workspacePatterns = ["packages/*"],
-    root,
-  }: { document?: string; workspacePatterns?: string[]; root?: string } = {},
+  options: { document?: string; workspacePatterns?: string[]; root?: string } = {},
 ): string | undefined {
+  const { document = "README.md", root } = options;
   const tool = /^(?:\$\s+)?node\s+(?:\.\/)?(tools\/[\w./-]+\.ts)(?=\s|$)/u.exec(command)?.[1];
   if (tool !== undefined && !files.has(tool))
     return "Use an existing tool path relative to the repository root.";
@@ -101,7 +97,7 @@ export function scriptFix(
   const matches =
     filter === undefined
       ? [nearestManifest(document, manifests)]
-      : findManifests(filter, manifests, workspacePatterns);
+      : findManifests(filter, manifests, options.workspacePatterns ?? ["packages/*"]);
   if (matches.length > 1) return;
   const entry = matches[0];
   if (entry === undefined) return "Use a workspace package name or a literal ./workspace path.";
@@ -200,10 +196,15 @@ export function checkDocs(root: string): string[] {
   const files = fileIndex(root, paths);
   const manifests = new Map<string, Manifest>();
   const documents = new Map<string, ReturnType<typeof readMarkdown>>();
-  const workspaceFile = path.join(root, "pnpm-workspace.yaml");
-  const workspace = existsSync(workspaceFile)
-    ? (parse(readFileSync(workspaceFile, "utf8")) as { packages?: string[] })
-    : {};
+  let workspacePatterns: string[] | undefined;
+  const patterns = (): string[] => {
+    if (workspacePatterns !== undefined) return workspacePatterns;
+    const workspaceFile = path.join(root, "pnpm-workspace.yaml");
+    if (!existsSync(workspaceFile)) return (workspacePatterns = []);
+    const { parse } = createRequire(import.meta.url)("yaml") as typeof import("yaml");
+    const workspace = parse(readFileSync(workspaceFile, "utf8")) as { packages?: string[] };
+    return (workspacePatterns = workspace.packages ?? []);
+  };
   const document = (pathname: string): ReturnType<typeof readMarkdown> => {
     const parsed =
       documents.get(pathname) ?? readMarkdown(readFileSync(path.join(root, pathname), "utf8"));
@@ -241,7 +242,9 @@ export function checkDocs(root: string): string[] {
         command,
         scriptFix(command.value.trim(), manifests, files, {
           document: file,
-          workspacePatterns: workspace.packages ?? [],
+          get workspacePatterns() {
+            return patterns();
+          },
           root,
         }),
       );

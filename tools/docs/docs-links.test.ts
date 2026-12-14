@@ -4,6 +4,26 @@ import { test } from "node:test";
 
 import { linkFix, scriptFix } from "../lint-checks/docs-links.ts";
 
+void test("loads workspace patterns only for supported script filters", () => {
+  let reads = 0;
+  const options = {
+    get workspacePatterns() {
+      reads += 1;
+      return ["apps/*"];
+    },
+  };
+  const manifests = new Map([
+    ["package.json", { scripts: { check: "" } }],
+    ["apps/example/package.json", { name: "example", scripts: { build: "" } }],
+  ]);
+  for (const command of ["pnpm check", "pnpm --filter example install", "pnpm -F '...' build"]) {
+    assert.equal(scriptFix(command, manifests, new Set(), options), undefined);
+  }
+  assert.equal(reads, 0);
+  assert.equal(scriptFix("pnpm -F example build", manifests, new Set(), options), undefined);
+  assert.equal(reads, 1);
+});
+
 void test("documents unchecked command and HTML forms", () => {
   const rule = readFileSync(
     new URL("../../rules/process/doc-reference-integrity.md", import.meta.url),

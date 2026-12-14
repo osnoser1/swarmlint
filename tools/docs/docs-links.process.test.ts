@@ -1,11 +1,28 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
 import { runCommand } from "../git.ts";
 import { checkDocs } from "../lint-checks/docs-links.ts";
+
+void test("reads custom workspace patterns for filtered scripts", (context) => {
+  const root = mkdtempSync(path.join(tmpdir(), "swarmready-docs-workspace-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(runCommand("git", ["init", "--quiet"], root).status, 0);
+  mkdirSync(path.join(root, "apps/example"), { recursive: true });
+  writeFileSync(path.join(root, "README.md"), "`pnpm -F example build`\n");
+  writeFileSync(path.join(root, "package.json"), "{}");
+  writeFileSync(
+    path.join(root, "apps/example/package.json"),
+    '{"name":"example","scripts":{"build":""}}',
+  );
+  writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n");
+  assert.deepEqual(checkDocs(root), []);
+  writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n");
+  assert.match(checkDocs(root)[0] ?? "", /workspace package/u);
+});
 
 void test("scans a Git checkout for incoming links after a heading edit or rename", (context) => {
   const root = mkdtempSync(path.join(tmpdir(), "swarmready-docs-"));
