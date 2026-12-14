@@ -165,3 +165,36 @@ await test("keeps advising when one changed source is unreadable or untracked ou
   );
   assert.match(lines[1] ?? "", /^zz\.ts: .*20\/10 lines/u);
 });
+
+await test("skips with a fix when Git blocks on a clean filter for a tracked file", async (t) => {
+  if (process.platform === "win32") return;
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-filter-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(path.join(cwd, "tracked.ts"), "// base\n");
+  writeFileSync(path.join(cwd, ".gitattributes"), "tracked.ts filter=stall\n");
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  execFileSync("mkfifo", ["stall.fifo"], { cwd });
+  git("config", "filter.stall.clean", "cat stall.fifo");
+  writeFileSync(path.join(cwd, "tracked.ts"), "// edited\n".repeat(20));
+  const started = Date.now();
+  const result = await runCommandAsync(
+    process.execPath,
+    [script, "--base", "HEAD", "--max", "10"],
+    cwd,
+    20_000,
+  );
+  assert.equal(
+    result.timedOut,
+    false,
+    "line-headroom blocked on a clean filter for a tracked file",
+  );
+  assert.ok(Date.now() - started < 15_000);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stderr,
+    /^swarmready-check\(line-headroom\): skipped: git diff did not finish.*clean filter.*rerun pnpm lint\.\n$/u,
+  );
+});

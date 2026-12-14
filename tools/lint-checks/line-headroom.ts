@@ -4,12 +4,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseOptions, singleLine } from "../diagnostic.ts";
-import { gitFiles, runCommand, runCommandAsync } from "../git.ts";
+import { runCommand, runCommandAsync } from "../git.ts";
 
 const check = "swarmready-check(line-headroom)";
 const usage = "node tools/lint-checks/line-headroom.ts [--base <ref>] [--max <lines>]";
 const sourceExtension = /\.[cm]?[jt]sx?$/u;
 const hashTimeout = 1_000;
+// Git can run clean filters while listing changes; never let one block lint.
+const gitTimeout = 10_000;
 
 const oxlint = fileURLToPath(new URL("../../node_modules/oxlint/bin/oxlint", import.meta.url));
 
@@ -51,15 +53,19 @@ function configuredLimit(config: OxlintConfig, file: string): number | undefined
 
 async function changedSources(root: string, base: string | undefined): Promise<string[]> {
   const ref = base ?? "origin/main";
-  const common = runCommand("git", ["merge-base", "--", "HEAD", ref], root);
+  const common = await boundedGit(root, ["merge-base", "--", "HEAD", ref]);
   if (common.status !== 0) {
     throw new Error(
       `skipped: no Git merge base for ${ref}. In a Git checkout, run git fetch origin main (deepen shallow history if needed) or pass --base <available-ref>.`,
     );
   }
   const comparison = ["--no-relative", "--find-renames=100%", "-z", common.stdout.trim(), "--"];
-  const diff = readDiff(root, ["--name-only", "--diff-filter=AMT", ...comparison]);
-  const untracked = gitFiles(root, ["--others", "--exclude-standard"])
+  const diff = await readDiff(root, ["--name-only", "--diff-filter=AMT", ...comparison]);
+  const listed = await boundedGit(root, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  if (listed.status !== 0)
+    throw new Error("skipped: Git could not list untracked files. Check git status and retry.");
+  const untracked = listed.stdout
+    .split("\0")
     .filter(isSource)
     .filter(
       (file) => lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isFile() === true,
@@ -68,10 +74,20 @@ async function changedSources(root: string, base: string | undefined): Promise<s
   return [...new Set([...diff.split("\0").filter(isSource), ...added])].sort();
 }
 
-function readDiff(root: string, args: string[]): string {
-  const diff = runCommand("git", ["diff", ...args], root);
+async function boundedGit(root: string, args: string[]) {
+  const result = await runCommandAsync("git", args, root, gitTimeout);
+  if (result.timedOut) {
+    throw new Error(
+      `skipped: git ${args[0]} did not finish within ${gitTimeout / 1000} s, often a blocking clean filter in .gitattributes. Run git status to find it, fix the filter, then rerun pnpm lint.`,
+    );
+  }
+  return result;
+}
+
+async function readDiff(root: string, args: string[]): Promise<string> {
+  const diff = await boundedGit(root, ["diff", ...args]);
   if (diff.status !== 0)
-    throw new Error("Git could not list changed paths. Check git status and retry.");
+    throw new Error("skipped: Git could not list changed paths. Check git status and retry.");
   return diff.stdout;
 }
 
@@ -85,7 +101,7 @@ async function untrackedAdditions(
   files: string[],
 ): Promise<string[]> {
   // Git diff detects staged moves. Pair unstaged destinations with deleted blobs once each.
-  const deleted = readDiff(root, ["--raw", "--no-abbrev", "--diff-filter=D", ...comparison])
+  const deleted = (await readDiff(root, ["--raw", "--no-abbrev", "--diff-filter=D", ...comparison]))
     .split("\0")
     .flatMap((entry, index) => {
       const blob =
