@@ -18,6 +18,48 @@ import { runCommandAsync } from "../../git.ts";
 
 const script = fileURLToPath(new URL("../line-headroom.ts", import.meta.url));
 
+await test("missing merge base is quiet in shallow CI unless verbose", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "swarmready-shallow-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "source");
+  const cwd = path.join(root, "clone");
+  mkdirSync(source);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: source, encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(path.join(source, "base.ts"), "// base\n");
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "base");
+  execFileSync("git", ["clone", "-q", "--depth", "1", `file://${source}`, cwd]);
+  const run = (ci: string | undefined, directory: string, ...args: string[]) => {
+    const env = { ...process.env };
+    if (ci === undefined) delete env.CI;
+    else env.CI = ci;
+    return spawnSync(process.execPath, [script, ...args], {
+      cwd: directory,
+      encoding: "utf8",
+      env,
+    });
+  };
+  const quiet = run("true", cwd);
+  assert.equal(quiet.status, 0);
+  assert.equal(quiet.stdout, "");
+  assert.equal(quiet.stderr, "");
+  for (const result of [
+    run("true", cwd, "--verbose"),
+    run(undefined, cwd),
+    run("false", cwd),
+    run("0", cwd),
+    run("true", source),
+  ]) {
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, "");
+    assert.match(
+      result.stderr,
+      /^swarmready-check\(line-headroom\): skipped.*git fetch origin main.*--base[^\n]*\n$/u,
+    );
+  }
+});
+
 await test("advises once per changed source at or above 90% of its configured limit", (t) => {
   const cwd = mkdtempSync(path.join(os.tmpdir(), "swarmready-headroom-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
