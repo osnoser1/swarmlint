@@ -7,7 +7,7 @@ import { guardDetail } from "./command.ts";
 const messages = {
   process:
     "Shared host: stop only a process you started with kill <recorded-pid> or kill -- -<owned-pgid>.",
-  poll: "Shared GitHub quota: run gh pr checks <pr> once or use your harness's PR status notifications.",
+  poll: "Shared GitHub quota: run gh pr checks <pr> once, use your harness's PR status notifications, or run timeout <seconds> gh run watch <id> --exit-status.",
 };
 
 function field(record: unknown, key: string): unknown {
