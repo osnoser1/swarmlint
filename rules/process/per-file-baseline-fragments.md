@@ -12,7 +12,7 @@ Two agents fix violations in different files but conflict on adjacent entries in
 
 ## Configuration
 
-Begin without a baseline. Fix current violations and require ported code to pass on arrival. For unavoidable legacy debt, keep one fragment per source file using a mirrored path and only allow an existing allowance to shrink. Use the lower value on a merge conflict. Within a function fragment use unique declaration identities, with source positions to distinguish anonymous declarations.
+Begin without a baseline. Fix current violations and require ported code to pass on arrival. For unavoidable legacy debt, prefer the [Git-base ratchet](git-base-ratchet.md) when Git history is available. Otherwise, keep one fragment per source file using a mirrored path and only allow an existing allowance to shrink. Use the lower value on a merge conflict. Within a function fragment use unique declaration identities, with source positions to distinguish anonymous declarations.
 
 ## Message contract
 
