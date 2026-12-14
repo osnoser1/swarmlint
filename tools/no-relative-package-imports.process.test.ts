@@ -7,13 +7,27 @@ import { fileURLToPath } from "node:url";
 
 import { runCommandAsync } from "./git.ts";
 
-for (const [name, file, makeEntry] of [
+for (const [name, file, makeEntry, message] of [
   ["FIFO package.json", "packages/member/package.json", fifo],
   ["FIFO pnpm-workspace.yaml", "pnpm-workspace.yaml", fifo],
   ["unreadable package.json", "packages/member/package.json", unreadable],
   ["directory package.json", "packages/member/package.json", mkdirSync],
   ["directory pnpm-workspace.yaml", "pnpm-workspace.yaml", mkdirSync],
-  ["symlink package.json", "packages/member/package.json", symlink],
+  [
+    "symlink package.json",
+    "packages/member/package.json",
+    linkPackage,
+    /Use a public entry point of linked/u,
+  ],
+  ["symlink root package.json", "package.json", linkPackage, /Use a public entry point of member/u],
+  [
+    "symlink pnpm-workspace.yaml",
+    "pnpm-workspace.yaml",
+    linkWorkspace,
+    /Use the target package's public entry point/u,
+  ],
+  ["dangling symlink package.json", "packages/member/package.json", danglingLink],
+  ["symlink loop package.json", "packages/member/package.json", loopLink],
 ] as const) {
   void test(
     name,
@@ -36,10 +50,13 @@ for (const [name, file, makeEntry] of [
           }),
         );
         writeFileSync(join(folder, ".git"), "gitdir: elsewhere");
-        writeFileSync(join(folder, "package.json"), '{"private":true}');
+        if (file !== "package.json")
+          writeFileSync(join(folder, "package.json"), '{"private":true}');
         mkdirSync(join(folder, "packages/member"), { recursive: true });
         if (file === "pnpm-workspace.yaml")
           writeFileSync(join(folder, "packages/member/package.json"), "{}");
+        if (file === "package.json")
+          writeFileSync(join(folder, "packages/member/package.json"), '{"name":"member"}');
         await makeEntry(join(folder, file));
         writeFileSync(join(folder, "fixture.ts"), 'import "./packages/member/src/a.ts";');
         const result = await runCommandAsync(
@@ -50,7 +67,8 @@ for (const [name, file, makeEntry] of [
         );
         assert.equal(result.timedOut, false, "Oxlint blocked while reading a manifest");
         assert.doesNotMatch(result.stdout + result.stderr, /Error running JS plugin/u);
-        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(result.status, message === undefined ? 0 : 1, result.stdout + result.stderr);
+        if (message !== undefined) assert.match(result.stdout, message);
       } finally {
         rmSync(folder, { recursive: true, force: true });
       }
@@ -67,8 +85,20 @@ function unreadable(path: string): void {
   writeFileSync(path, '{"name":"unreadable"}', { mode: 0o000 });
 }
 
-function symlink(path: string): void {
-  const target = join(dirname(path), "manifest.json");
-  writeFileSync(target, '{"name":"linked"}');
-  symlinkSync(target, path);
+function linkPackage(path: string): void {
+  writeFileSync(join(dirname(path), "manifest.json"), '{"name":"linked"}');
+  symlinkSync("manifest.json", path);
+}
+
+function linkWorkspace(path: string): void {
+  writeFileSync(join(dirname(path), "workspace.yaml"), "packages:\n  - packages/*\n");
+  symlinkSync("workspace.yaml", path);
+}
+
+function danglingLink(path: string): void {
+  symlinkSync("missing.json", path);
+}
+
+function loopLink(path: string): void {
+  symlinkSync("package.json", path);
 }

@@ -4,7 +4,6 @@ import {
   existsSync,
   fstatSync,
   globSync,
-  lstatSync,
   openSync,
   readFileSync,
 } from "node:fs";
@@ -43,9 +42,8 @@ function pnpmPackages(source: string): string[] {
 
 function readManifestFile(file: string): string | undefined {
   try {
-    if (lstatSync(file, { throwIfNoEntry: false })?.isFile() !== true) return undefined;
-    // The entry can change between lstat and open. Check the opened file before reading.
-    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    // Open without waiting for a FIFO writer, then check the resolved entry before reading.
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : undefined;
     } finally {

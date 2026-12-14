@@ -30,7 +30,7 @@ Enabling the rule over all 82 files in this repository found 3 cross-package imp
 
 ## Exceptions
 
-The rule treats unreadable manifests and non-regular entries (including directories, FIFOs, sockets, and manifest symlinks) as absent. Oxlint gives plugin diagnostics the configured rule severity, so skipped manifests are silent when this rule runs as an error.
+The rule treats unreadable manifests and non-regular entries (including directories, FIFOs, and sockets) as absent. It follows manifest symlinks to regular files and treats dangling links and loops as absent. Oxlint gives plugin diagnostics the configured rule severity, so skipped manifests are silent when this rule runs as an error.
 
 A nameless manifest used only to set the module type (such as `{"type":"commonjs"}`) inherits its enclosing package unless it is a package boundary. The pnpm reader supports a top-level `packages:` block list of plain or simply quoted patterns. Flow lists, anchors, and escaped or multiline scalars are outside its scope. Use a reviewed override for tooling that intentionally inspects pre-build package source.
 
