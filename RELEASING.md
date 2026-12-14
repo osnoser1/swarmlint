@@ -20,20 +20,25 @@ Use an authorized npm account and complete the interactive 2FA/OTP prompt. After
 
 ## Record changes
 
-When a PR touches `packages/swarmready/`, add `.changes/<unique-slug>.md`.
-Use a slug specific to the change. Give the user-facing summary after the frontmatter:
+When a PR touches `packages/swarmready/`, create and stage its own release note:
 
-```markdown
----
-bump: patch
----
-
-Describe the change for package users.
+```sh
+pnpm changes:add patch Fixed "Describe the fix for package users."
 ```
 
+The command prints the path of the new `changes/` file. Stage that path with
+`git add`. The filename uses the branch slug and a generated UUID, so concurrent
+branches can record changes independently. Keep pending fragments from other
+PRs intact.
+
 Use `patch` for fixes, `minor` for compatible features, `major` for breaking
-changes, or `skip` with a reason for changes that need no release note.
-After staging the fragment, check with `node tools/release-fragments.ts --base "$(git merge-base origin/main HEAD)"`.
+changes, or `skip` for changes that need no release note. For `skip`, give a
+reason of at least three words. For release notes, choose `Added`, `Changed`,
+`Deprecated`, `Removed`, `Fixed`, or `Security` as the section. In 0.x, a
+breaking change increments the minor version.
+
+After staging the fragment, check with
+`node tools/release-fragments.ts --base origin/main`.
 
 ## Tag releases
 
@@ -49,8 +54,8 @@ Just before the first tag release, add a GitHub Actions trusted publisher in the
 From a clean branch at current `origin/main`, run
 `node tools/release-fragments.ts --prepare`. The command prints the new version,
 uses the highest pending bump, writes the package version and changelog, and
-consumes the pending fragments. Submit the generated changes together in a
-release PR. If another change lands first, regenerate from the updated base.
+consumes the pending fragments. Stage the generated files and fragment deletions
+and submit them together in a release PR. If another change lands first, regenerate from the updated base.
 After merging, substitute the printed version and its merged commit below:
 
 ```sh
