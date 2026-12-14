@@ -209,7 +209,11 @@ function allowance({ filename, code, message }: Finding): { key: string; weight:
   return { key: JSON.stringify([filename, code]), weight: Number(lines) };
 }
 
-function regressions(before: Finding[], after: Finding[]): string[] {
+function isSyntaxDiagnostic(code: string): boolean {
+  return /^(?:TS\(\d+\)|(?:oxc|oxlint)\((?:parse|syntax)[^)]*\))$/iu.test(code);
+}
+
+function regressions(before: Finding[], after: Finding[], baseFiles: Snapshot): string[] {
   const allowances = new Map<string, number>();
   for (const finding of before) {
     const { key, weight } = allowance(finding);
@@ -227,19 +231,26 @@ function regressions(before: Finding[], after: Finding[]): string[] {
       finding.code === "eslint(max-lines)" && remaining > 0
         ? `Shorten the file to at most ${remaining} lines, its count at the merge base.`
         : finding.help;
-    const previous = byFile.get(finding.filename);
-    byFile.set(finding.filename, {
+    const group = JSON.stringify([finding.filename, isSyntaxDiagnostic(finding.code)]);
+    const previous = byFile.get(group);
+    byFile.set(group, {
       finding: previous?.finding ?? (help === undefined ? finding : { ...finding, help }),
       count: (previous?.count ?? 0) + 1,
     });
   }
-  return [...byFile.keys()].sort().flatMap((file) => {
-    const regression = byFile.get(file);
+  return [...byFile.keys()].sort().flatMap((group) => {
+    const regression = byFile.get(group);
     if (regression === undefined) return [];
     const { finding, count } = regression;
-    const fix = finding.help ?? `Refactor the changed code to satisfy ${finding.code}.`;
+    const file = finding.filename;
+    const fix = isSyntaxDiagnostic(finding.code)
+      ? "Fix the syntax, then rerun the ratchet."
+      : (finding.help ?? `Refactor the changed code to satisfy ${finding.code}.`);
+    const rename = baseFiles.has(file)
+      ? ""
+      : "; if the file was only renamed, fix the finding or move it in a separate change.";
     return singleLine(
-      `${file}:${finding.labels[0]?.span.line ?? 1}: swarmready-check(ratchet): ${count} added ${finding.code} finding(s); first: ${finding.message.replace(/\.$/u, "")}. ${fix}`,
+      `${file}:${finding.labels[0]?.span.line ?? 1}: swarmready-check(ratchet): ${count} added ${finding.code} finding(s); first: ${finding.message.replace(/\.$/u, "")}. ${rename === "" ? fix : fix.replace(/\.$/u, "")}${rename}`,
     );
   });
 }
@@ -343,7 +354,7 @@ async function main(): Promise<void> {
         ),
       );
     }
-    const diagnostics = regressions(base.findings, head.findings);
+    const diagnostics = regressions(base.findings, head.findings, before);
     for (const line of diagnostics) console.error(line);
     if (diagnostics.length > 0) process.exitCode = 1;
   } finally {
