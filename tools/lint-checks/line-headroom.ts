@@ -7,7 +7,7 @@ import { parseOptions, singleLine } from "../diagnostic.ts";
 import { runCommand, runCommandAsync } from "../git.ts";
 
 const check = "swarmready-check(line-headroom)";
-const usage = "node tools/lint-checks/line-headroom.ts [--base <ref>] [--max <lines>]";
+const usage = "node tools/lint-checks/line-headroom.ts [--base <ref>] [--max <lines>] [--verbose]";
 const sourceExtension = /\.[cm]?[jt]sx?$/u;
 const hashTimeout = 1_000;
 // Git can run clean filters while listing changes; never let one block lint.
@@ -58,10 +58,15 @@ interface Change {
   blob?: string;
 }
 
-async function changedSources(root: string, base: string | undefined): Promise<Change[]> {
+async function changedSources(
+  root: string,
+  base: string | undefined,
+  verbose: boolean,
+): Promise<Change[]> {
   const ref = base ?? "origin/main";
   const common = await boundedGit(root, ["merge-base", "--", "HEAD", ref]);
   if (common.status !== 0) {
+    if (process.env.CI !== undefined && process.env.CI !== "" && !verbose) return [];
     throw new Error(
       `skipped: no Git merge base for ${ref}. In a Git checkout, run git fetch origin main (deepen shallow history if needed) or pass --base <available-ref>.`,
     );
@@ -211,7 +216,9 @@ async function fileLines(file: string): Promise<number> {
 
 async function main(): Promise<void> {
   const { values } = parseOptions(
-    { options: { base: { type: "string" }, max: { type: "string" } } },
+    {
+      options: { base: { type: "string" }, max: { type: "string" }, verbose: { type: "boolean" } },
+    },
     usage,
   );
   const root = process.cwd();
@@ -221,7 +228,7 @@ async function main(): Promise<void> {
   }
   let config: OxlintConfig | undefined;
   const limitFor = (file: string) => max ?? configuredLimit((config ??= loadConfig(root)), file);
-  for (const { file, from } of await changedSources(root, values.base)) {
+  for (const { file, from } of await changedSources(root, values.base, values.verbose === true)) {
     let lines: number;
     try {
       lines = await fileLines(path.join(root, file));
