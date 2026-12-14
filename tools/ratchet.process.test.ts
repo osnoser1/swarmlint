@@ -183,6 +183,44 @@ await test("ratchets an oversized file by line count", (t) => {
   assert.match(regression.stderr, /^long\.ts:341: .*Shorten the file to at most 340 lines/u);
 });
 
+await test("falls back to the default timeout for an overflowing override", async (t) => {
+  const { root, repo, commit, write } = fixture(t);
+  write("file.ts", "export {};\n");
+  commit("Base");
+  const { cpSync, mkdirSync } = await import("node:fs");
+  const tools = path.join(root, "tools");
+  cpSync(path.dirname(script), tools, { recursive: true });
+  const bin = path.join(root, "node_modules/oxlint/bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, "oxlint"), "setInterval(() => {}, 1000);\n");
+  const timers = path.join(root, "timers.cjs");
+  const recorded = path.join(root, "timeouts.txt");
+  writeFileSync(
+    timers,
+    `const fs = require("node:fs"); const original = global.setTimeout; global.setTimeout = (fn, ms, ...args) => { fs.appendFileSync(${JSON.stringify(recorded)}, String(ms) + "\\n"); return original(fn, ms === 10000 ? 50 : ms, ...args); };`,
+  );
+  const result = spawnSync(
+    process.execPath,
+    [path.join(tools, "ratchet.ts"), "--base", "HEAD", "--rule", "no-debugger"],
+    {
+      cwd: repo,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_OPTIONS: `--require=${timers}`,
+        SWARMREADY_OXLINT_TIMEOUT_MS: "3000000000",
+      },
+      timeout: 15_000,
+    },
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 2, result.stderr);
+  assert.doesNotMatch(result.stderr, /TimeoutOverflowWarning/u);
+  assert.match(result.stderr, /Oxlint timed out/u);
+  const { readFileSync } = await import("node:fs");
+  assert.ok(readFileSync(recorded, "utf8").split("\n").includes("10000"));
+});
+
 await test("bounds a stalled Oxlint process group and cleans up on SIGTERM", async (t) => {
   if (process.platform === "win32") return;
   const { root, repo, commit, write } = fixture(t);
