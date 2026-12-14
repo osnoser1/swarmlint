@@ -23,7 +23,7 @@ If it runs in the consumer's CI, hooks, or tooling, it belongs here; runtime age
 
 ## What belongs here
 
-A guardrail belongs in swarmready when it helps agent swarms work in parallel in any repository: suppression governance, size limits, per-file fragments instead of central lists, test timing and isolation, import and workspace boundaries, messages that name the next action, and CI or landing-queue templates.
+A guardrail belongs in swarmready when it helps agent swarms work in parallel in any repository: suppression governance, splitting measured hot edit points, per-file fragments instead of central lists, test timing and isolation, import and workspace boundaries, messages that name the next action, and CI or landing-queue templates.
 
 A rule that only encodes one repository's domain or stack (its data layer, design system, or framework conventions) stays local to that repository.
 

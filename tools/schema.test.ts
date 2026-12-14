@@ -342,3 +342,18 @@ await test("includes JavaScript Node rules in the Node presets", async (t) => {
     assert.equal(plugins.includes("promise"), name !== "base");
   }
 });
+
+await test("preserves baseline plugins even with an empty catalog", async (t) => {
+  const root = await tempDir(t);
+  assert.deepEqual(await syncPresets(root, [], true), []);
+  for (const name of ["base", "node-cli", "node-cli.source"]) {
+    const output = await readFile(
+      path.join(root, "packages/swarmready/presets", `${name}.json`),
+      "utf8",
+    );
+    const { plugins } = JSON.parse(output) as { plugins: string[] };
+    for (const plugin of ["eslint", "import", "oxc", "typescript", "unicorn"]) {
+      assert.ok(plugins.includes(plugin), `${name} must preserve ${plugin}`);
+    }
+  }
+});

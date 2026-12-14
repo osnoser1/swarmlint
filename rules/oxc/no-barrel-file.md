@@ -8,7 +8,7 @@ blocking: false
 
 ## Agent failure it prevents
 
-A rigid limit of 10 dependencies can force agents to split cohesive code without removing a shared edit point. Split by cohesion or at measured hot edit points using [split-hot-edit-points](../process/split-hot-edit-points.md) and `swarmready-hotspots`.
+A rigid limit of 10 reachable modules can flag public barrels or force a split without removing a shared edit point. Split by cohesion or at measured hot edit points using [split-hot-edit-points](../process/split-hot-edit-points.md) and `swarmready-hotspots`.
 
 ## Configuration
 
@@ -25,9 +25,11 @@ The following is the previous opt-in setting. Copy its rule value under `rules` 
 }
 ```
 
+Oxlint defaults to 100 reachable modules. Measure the resolved module graph before choosing a threshold.
+
 ## Message contract
 
-When enabled, name the location, observed value and limit. Recommend a cohesive extraction that preserves behavior, or a focused review of the changed code.
+Name the barrel and its reachable module count and limit. Replace wildcard re-exports with explicit public exports or import the relevant leaf directly.
 
 ## Evidence
 

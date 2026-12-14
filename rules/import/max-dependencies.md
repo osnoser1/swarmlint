@@ -8,7 +8,7 @@ blocking: false
 
 ## Agent failure it prevents
 
-A rigid limit of 10 dependencies including types can force agents to split cohesive code without removing a shared edit point. Split by cohesion or at measured hot edit points using [split-hot-edit-points](../process/split-hot-edit-points.md) and `swarmready-hotspots`. Avoid a blocking import count on registries and UI; use directional import and cycle checks for boundaries.
+A rigid limit of 10 dependencies including types can force agents to split cohesive code without removing a shared edit point. Split by cohesion or at measured hot edit points using [split-hot-edit-points](../process/split-hot-edit-points.md) and `swarmready-hotspots`. Avoid a blocking import count on registries and UI; use `eslint/no-restricted-imports` and `import/no-cycle` for boundaries.
 
 ## Configuration
 
@@ -32,7 +32,7 @@ When enabled, name the location, observed value and limit. Recommend a cohesive 
 
 ## Evidence
 
-The t3code association was confounded by file type; within both TS and TSX strata the flagged group had a lower conflict rate per pair. Forced splits created artificial barrels. No threshold for this rule was validated. See the [size and structure study](../../research/size-structure-rules-agent-evidence.md).
+The t3code association was confounded by file type; within both TS and TSX strata the flagged group had a lower conflict rate per pair; the unflagged TSX group had only 18 pairs. Forced splits created artificial barrels. No threshold for this rule was validated. See the [size and structure study](../../research/size-structure-rules-agent-evidence.md).
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/import/max-dependencies).
 

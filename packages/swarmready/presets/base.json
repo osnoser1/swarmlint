@@ -7,6 +7,7 @@
   "plugins": [
     "eslint",
     "import",
+    "oxc",
     "typescript",
     "unicorn"
   ],
