@@ -46,8 +46,8 @@
       "error",
       {
         "max": 400,
-        "skipBlankLines": false,
-        "skipComments": false
+        "skipBlankLines": true,
+        "skipComments": true
       }
     ],
     "eslint/max-params": [

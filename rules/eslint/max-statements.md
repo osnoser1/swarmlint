@@ -33,6 +33,8 @@ Name the function, statement count and limit. Extract a coherent step into a nam
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/eslint/max-statements). [Engine size-limit rollout](https://github.com/swarm-ax/agent-orchestration/pull/730).
 
+[Agent-orchestration #741](https://github.com/swarm-ax/agent-orchestration/pull/741) refactored seven functions under modified complexity 20 and 75 statements, matching 5,000 differential inputs. Warm hook medians remained within observed variation. These thresholds are measured local settings, not universal limits.
+
 ## Cost
 
 Oxlint 1.97.0 reported 1 diagnostic at 75 statements at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
