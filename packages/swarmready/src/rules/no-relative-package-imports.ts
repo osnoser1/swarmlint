@@ -1,4 +1,12 @@
-import { existsSync, globSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  globSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, matchesGlob, relative, resolve } from "node:path";
 
 import { defineRule, type ESTree, type SourceCode } from "@oxlint/plugins";
@@ -32,11 +40,24 @@ function pnpmPackages(source: string): string[] {
   return patterns;
 }
 
-function manifest(directory: string): Manifest | undefined {
-  const file = join(directory, "package.json");
-  if (!existsSync(file)) return;
+function readManifestFile(file: string): string | undefined {
   try {
-    const source = readFileSync(file, "utf8");
+    // Open without waiting for a FIFO writer, then check the resolved entry before reading.
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : undefined;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function manifest(directory: string): Manifest | undefined {
+  const source = readManifestFile(join(directory, "package.json"));
+  if (source === undefined) return;
+  try {
     const data: unknown = JSON.parse(source);
     if (typeof data !== "object" || data === null) return;
     const name =
@@ -51,22 +72,15 @@ function manifest(directory: string): Manifest | undefined {
     const workspaces = Array.isArray(patterns)
       ? patterns.filter((pattern): pattern is string => typeof pattern === "string")
       : [];
-    const pnpmFile = join(directory, "pnpm-workspace.yaml");
-    const hasPnpmWorkspace = existsSync(pnpmFile);
-    if (hasPnpmWorkspace) workspaces.push(...pnpmPackages(readFileSync(pnpmFile, "utf8")));
+    const pnpmSource = readManifestFile(join(directory, "pnpm-workspace.yaml"));
+    if (pnpmSource !== undefined) workspaces.push(...pnpmPackages(pnpmSource));
     return {
       name,
       workspaces,
-      workspaceRoot: "workspaces" in data || hasPnpmWorkspace,
+      workspaceRoot: "workspaces" in data || pnpmSource !== undefined,
     };
   } catch (error) {
     if (error instanceof SyntaxError) return;
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "ENOTDIR")
-    )
-      return;
     throw error;
   }
 }

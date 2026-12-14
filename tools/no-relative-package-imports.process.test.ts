@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { runCommandAsync } from "./git.ts";
+
+for (const [name, file, makeEntry, message] of [
+  ["FIFO package.json", "packages/member/package.json", fifo],
+  ["FIFO pnpm-workspace.yaml", "pnpm-workspace.yaml", fifo],
+  ["unreadable package.json", "packages/member/package.json", unreadable],
+  ["directory package.json", "packages/member/package.json", mkdirSync],
+  ["directory pnpm-workspace.yaml", "pnpm-workspace.yaml", mkdirSync],
+  [
+    "symlink package.json",
+    "packages/member/package.json",
+    linkPackage,
+    /Use a public entry point of linked/u,
+  ],
+  ["symlink root package.json", "package.json", linkPackage, /Use a public entry point of member/u],
+  [
+    "symlink pnpm-workspace.yaml",
+    "pnpm-workspace.yaml",
+    linkWorkspace,
+    /Use the target package's public entry point/u,
+  ],
+  ["dangling symlink package.json", "packages/member/package.json", danglingLink],
+  ["symlink loop package.json", "packages/member/package.json", loopLink],
+] as const) {
+  void test(
+    name,
+    {
+      skip: process.platform === "win32" || (makeEntry === unreadable && process.getuid?.() === 0),
+    },
+    async () => {
+      const folder = mkdtempSync(join(tmpdir(), "swarmready-manifest-"));
+      try {
+        const plugin = fileURLToPath(
+          new URL("../packages/swarmready/src/index.ts", import.meta.url),
+        );
+        const oxlint = fileURLToPath(new URL("../node_modules/oxlint/bin/oxlint", import.meta.url));
+        writeFileSync(
+          join(folder, ".oxlintrc.json"),
+          JSON.stringify({
+            jsPlugins: [plugin],
+            categories: { correctness: "off" },
+            rules: { "swarmready/no-relative-package-imports": "error" },
+          }),
+        );
+        writeFileSync(join(folder, ".git"), "gitdir: elsewhere");
+        if (file !== "package.json")
+          writeFileSync(join(folder, "package.json"), '{"private":true}');
+        mkdirSync(join(folder, "packages/member"), { recursive: true });
+        if (file === "pnpm-workspace.yaml")
+          writeFileSync(join(folder, "packages/member/package.json"), "{}");
+        if (file === "package.json")
+          writeFileSync(join(folder, "packages/member/package.json"), '{"name":"member"}');
+        await makeEntry(join(folder, file));
+        writeFileSync(join(folder, "fixture.ts"), 'import "./packages/member/src/a.ts";');
+        const result = await runCommandAsync(
+          process.execPath,
+          [oxlint, "--format=json", "--threads=1", "fixture.ts"],
+          folder,
+          5_000,
+        );
+        assert.equal(result.timedOut, false, "Oxlint blocked while reading a manifest");
+        assert.doesNotMatch(result.stdout + result.stderr, /Error running JS plugin/u);
+        assert.equal(result.status, message === undefined ? 0 : 1, result.stdout + result.stderr);
+        if (message !== undefined) assert.match(result.stdout, message);
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+async function fifo(path: string): Promise<void> {
+  const result = await runCommandAsync("mkfifo", [path], dirname(path), 5_000);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+function unreadable(path: string): void {
+  writeFileSync(path, '{"name":"unreadable"}', { mode: 0o000 });
+}
+
+function linkPackage(path: string): void {
+  writeFileSync(join(dirname(path), "manifest.json"), '{"name":"linked"}');
+  symlinkSync("manifest.json", path);
+}
+
+function linkWorkspace(path: string): void {
+  writeFileSync(join(dirname(path), "workspace.yaml"), "packages:\n  - packages/*\n");
+  symlinkSync("workspace.yaml", path);
+}
+
+function danglingLink(path: string): void {
+  symlinkSync("missing.json", path);
+}
+
+function loopLink(path: string): void {
+  symlinkSync("package.json", path);
+}
