@@ -134,6 +134,44 @@ function durationSeconds(value: string) {
   );
 }
 
+function ownChildren(args: string[]): boolean {
+  return args.length === 2 && ["-P", "--parent"].includes(args[0] ?? "") && args[1] === "$$";
+}
+
+function ownGroup(args: string[], nested: string[]): boolean {
+  const operands = [...args];
+  if (operands[0] === "-s" || operands[0] === "-n") operands.splice(0, 2);
+  else if (/^-(?:[A-Za-z]+|[0-9]+)$/u.test(operands[0] ?? "")) operands.shift();
+  if (operands[0] === "--") operands.shift();
+  if (operands.length !== 1) return false;
+  if (operands[0] === "0" || operands[0] === "-$$") return nested.length === 0;
+  return (
+    operands[0] === "-$()" &&
+    nested.length === 1 &&
+    /^ps\s+-o\s+pgid=\s+(?:-p\s+)?\$[A-Za-z_]\w*$/u.test(nested[0]?.trim() ?? "")
+  );
+}
+
+function scopedSignal(name: string, args: string[], nested: string[], safeInput: boolean): boolean {
+  if (name === "pkill") return ownChildren(args);
+  if (name !== "kill") return false;
+  return (
+    ownGroup(args, nested) ||
+    (safeInput && args.length === 0) ||
+    (args.length === 2 &&
+      /^-(?:[A-Za-z]+|[0-9]+)$/u.test(args[0] ?? "") &&
+      args[1] === "$()" &&
+      nested.length === 1 &&
+      /^pgrep\s+(?:-P|--parent)\s+\$\$$/u.test(nested[0]?.trim() ?? ""))
+  );
+}
+
+function boundedReadLoop(script: string): boolean {
+  return /^\s*while\s+\[\s*\$([A-Za-z_]\w*)\s+-lt\s+(?:0|[1-9]\d{0,2})\s*\]\s*;\s*do\s+gh\s+pr\s+view\s+\d+\s*;\s*\1=\$\(\(\s*\1\s*\+\s*1\s*\)\)\s*;\s*done\s*;?\s*$/u.test(
+    script,
+  );
+}
+
 function isProcess(
   name: string,
   args: string[],
@@ -165,6 +203,20 @@ function isProcess(
       return variable !== undefined && context.discovered.has(variable);
     })
   );
+}
+
+function updateDiscovery(
+  words: string[],
+  name: string,
+  expanded: boolean,
+  discovered: Set<string>,
+): boolean {
+  const assigned = /^([a-zA-Z_]\w*)=/u.exec(words[0] ?? "")?.[1];
+  if (assigned !== undefined && name === "") {
+    if (expanded) discovered.add(assigned);
+    else discovered.delete(assigned);
+  }
+  return ["pgrep", "ps", "lsof", "pidof", "fuser"].includes(name);
 }
 
 function prepare(words: string[], loops: Loop[], inherited: Loop[]): void {
@@ -207,6 +259,7 @@ export function guardDetail(
   text: string,
   pollAllowed = false,
 ): { verdict: Verdict; segment: string } {
+  if (boundedReadLoop(text)) return { verdict: "allow", segment: "" };
   let verdict: Verdict = "allow";
   let segment = "";
   function scan(
@@ -220,6 +273,7 @@ export function guardDetail(
 
     let pipeline = piped;
     let discovery = false;
+    let safeChildrenPipeline = false;
     function recurse(name: string, args: string[], body: string, bounded: boolean): boolean {
       const inner = name === "watch" ? watchCommand(args) : nestedCommand(name, args, body);
       if (inner === "") return false;
@@ -252,14 +306,10 @@ export function guardDetail(
         expanded =
           scan(inner, { inherited: loops, depth: depth + 1, bounded: outerBound }) || expanded;
       const { name, args, bounded, fromStdin } = executable(words);
-      const assigned = /^([a-zA-Z_]\w*)=/u.exec(words[0] ?? "")?.[1];
-      if (assigned !== undefined && name === "") {
-        if (expanded) discovered.add(assigned);
-        else discovered.delete(assigned);
-      }
-      const found = ["pgrep", "ps", "lsof", "pidof", "fuser"].includes(name);
+      const found = updateDiscovery(words, name, expanded, discovered);
       discovery ||= found || expanded;
       if (
+        !scopedSignal(name, args, nested, fromStdin && safeChildrenPipeline) &&
         isProcess(name, args, expanded && args.some((arg) => arg.includes("$()")), {
           pipeline: pipeline && fromStdin,
           discovered,
@@ -272,6 +322,7 @@ export function guardDetail(
       const nestedSource = recurse(name, args, body, bounded || outerBound);
       const source = found || expanded || nestedSource;
       discovery ||= nestedSource;
+      safeChildrenPipeline = pipe && name === "pgrep" && ownChildren(args);
       pipeline = pipe && (pipeline || source);
       checkPolling(name, args, bounded || outerBound, original);
       return true;
