@@ -21,48 +21,7 @@
     "typeAware": true
   },
   "rules": {
-    "eslint/complexity": [
-      "error",
-      {
-        "max": 20,
-        "variant": "modified"
-      }
-    ],
     "eslint/eqeqeq": "error",
-    "eslint/max-depth": [
-      "error",
-      {
-        "max": 4
-      }
-    ],
-    "eslint/max-lines-per-function": [
-      "error",
-      {
-        "max": 80,
-        "skipBlankLines": true,
-        "skipComments": true
-      }
-    ],
-    "eslint/max-lines": [
-      "error",
-      {
-        "max": 400,
-        "skipBlankLines": true,
-        "skipComments": true
-      }
-    ],
-    "eslint/max-params": [
-      "error",
-      {
-        "max": 4
-      }
-    ],
-    "eslint/max-statements": [
-      "error",
-      {
-        "max": 75
-      }
-    ],
     "eslint/no-empty": [
       "error",
       {
@@ -78,23 +37,10 @@
     "eslint/no-shadow": "error",
     "eslint/no-warning-comments": "error",
     "eslint/require-unicode-regexp": "error",
-    "import/max-dependencies": [
-      "error",
-      {
-        "max": 10,
-        "ignoreTypeImports": false
-      }
-    ],
     "import/no-commonjs": "error",
     "import/no-cycle": "error",
     "import/no-duplicates": "error",
     "import/no-mutable-exports": "error",
-    "oxc/no-barrel-file": [
-      "error",
-      {
-        "threshold": 10
-      }
-    ],
     "swarmready/descriptor-lock-identity": "error",
     "swarmready/no-direct-process-group-signals": "error",
     "swarmready/no-policy-suppression": "error",
@@ -161,14 +107,6 @@
       "rules": {
         "swarmready/no-fixed-listen-ports": "error",
         "swarmready/no-unit-child-processes": "error"
-      }
-    },
-    {
-      "files": [
-        "**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"
-      ],
-      "rules": {
-        "swarmready/no-internal-barrels": "error"
       }
     }
   ]

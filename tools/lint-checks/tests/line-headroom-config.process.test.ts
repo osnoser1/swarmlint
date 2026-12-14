@@ -55,6 +55,16 @@ await test("normalizes leading dot segments in override files and exclusions", (
   assert.match(run().stderr, /^src\/a\.ts: .*20\/10 lines/mu);
 });
 
+await test("stays silent when inherited configuration has no line limit", (t) => {
+  const cwd = fixture(t);
+  writeFileSync(path.join(cwd, "base.json"), JSON.stringify({ rules: { "no-empty": "error" } }));
+  writeFileSync(path.join(cwd, ".oxlintrc.json"), JSON.stringify({ extends: ["./base.json"] }));
+  const result = spawnSync(process.execPath, [script, "--base", "HEAD"], { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
+});
+
 await test("does not block on a FIFO config, including inherited files", (t) => {
   if (process.platform === "win32") return;
   const cwd = fixture(t);

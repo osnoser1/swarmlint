@@ -19,7 +19,8 @@ const variants = [
 ];
 
 function render(entries: Entries, { node, plugin }: (typeof variants)[number]): string {
-  const plugins = new Set<string>();
+  // Preserve default correctness rules even when no catalog rule uses a plugin.
+  const plugins = new Set(["eslint", "import", "oxc", "typescript", "unicorn"]);
   const rules: Rules = {};
   const options: Record<string, unknown> = {};
   const overrides = new Map<string, { files: string[]; rules: Rules }>();
