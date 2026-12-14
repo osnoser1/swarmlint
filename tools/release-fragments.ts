@@ -177,26 +177,43 @@ function checkRelease(
   changed: string[],
   read: Read,
 ) {
-  const edited = changed.includes(changelog) ? changelog : manifest;
   const baseRead = (file: string) => git(root, ["show", `${refs.base}:${file}`]);
   const pending = paths(git(root, ["ls-tree", "-rz", "--name-only", refs.base, "--", directory]));
   const tracked = new Set(gitFiles(root, ["--", directory]));
   const consumed = pending.filter((file) => !tracked.has(file));
   const expected = [manifest, changelog, ...consumed].sort();
+  const extra = changed.filter((file) => !expected.includes(file));
+  if (extra.length > 0)
+    throw new Error(
+      `${extra.join(", ")}: unexpected file(s) in release PR. Release PRs may contain only generated release files. Run node tools/release-fragments.ts --prepare.`,
+    );
+  const missingGenerated = [manifest, changelog].find(
+    (file) => expected.includes(file) && !changed.includes(file),
+  );
+  if (missingGenerated !== undefined)
+    throw new Error(
+      `${missingGenerated}: does not match the generated release. Run node tools/release-fragments.ts --prepare.`,
+    );
   if (changed.join("\0") === expected.join("\0")) {
     const notes = fragments(consumed, baseRead);
     if (notes.some(({ level }) => level >= 0)) {
       const release = releaseFiles(notes, baseRead);
-      if (Object.entries(release.files).every(([file, content]) => read(file) === content)) {
+      const mismatch = Object.entries(release.files).find(
+        ([file, content]) => read(file) !== content,
+      );
+      if (mismatch === undefined) {
         if (refs.base === refs.tip && consumed.length === pending.length) return;
         throw new Error(
           "The base advanced. Regenerate the release from current main with node tools/release-fragments.ts --prepare.",
         );
       }
+      throw new Error(
+        `${mismatch[0]}: does not match the generated release. Run node tools/release-fragments.ts --prepare.`,
+      );
     }
   }
   throw new Error(
-    `${edited}: edited outside a generated release. Restore the edited files and run ${addCommand}.`,
+    `Release PR does not match the generated release. Run node tools/release-fragments.ts --prepare.`,
   );
 }
 
