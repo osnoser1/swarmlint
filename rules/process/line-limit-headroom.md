@@ -30,6 +30,8 @@ A closed proposal reported five files near an earlier 800-line ceiling with 24 t
 
 Ten Node 26.15.0 runs per case on a synthetic repository with 1,000 tracked TypeScript files, including startup and Git. Median times were 41.6 ms for an empty diff, 101.2 ms for 1,000 edits below the threshold, and 51.6 ms for 1,000 exact unstaged renames (974.1 ms with one Git process per candidate). All three cases were silent. Each reported file costs one short diagnostic line. The check uses read-only Git operations and creates no shared state.
 
+With changed sources in this repository, seven alternating Node 26.15.0 runs measured median `pnpm lint` at 877.7 ms before direct configuration resolution, 759.8 ms afterward, and 728.6 ms with this check disabled: an added 31.2 ms. Running the check directly fell from 136.1 ms to 44.0 ms. Configurations that cannot be resolved directly fall back to Oxlint's printed configuration.
+
 ## Exceptions
 
 Run the advisory only against editable source with a physical line ceiling. This repository excludes its generated package output.
