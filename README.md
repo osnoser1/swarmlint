@@ -77,10 +77,12 @@ Use Node and pnpm at the versions pinned in `package.json`, then run `pnpm insta
 - `pnpm format:check` checks formatting. Run `pnpm format` to apply it.
 - `pnpm lint` runs type-aware lint and checks the JavaScript allowlist.
 - `pnpm typecheck` checks TypeScript. `pnpm test` runs the Node tests.
-- `pnpm check` validates the rule schema, checks generated presets, and scans tracked files for private data. Run `pnpm presets:generate` after editing preset configuration. Set `SWARMREADY_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan. CI reads its `SWARMREADY_PRIVATE_TERMS` secret.
+- `pnpm check` validates the rule schema, checks generated presets, and scans tracked files for private data. Run `pnpm presets:generate` after editing preset configuration. Set `SWARMREADY_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan. CI reads its `SWARMREADY_PRIVATE_TERMS` secret. It scans tracked paths as well as file contents; diagnostics redact matching path segments. Same-repository pull requests fail if the secret is missing. Fork pull requests do not receive repository secrets, so a maintainer must run `pnpm check` and `node tools/check.ts --pr-body <file>` with the private terms configured before merging.
 - `pnpm test:pack` packs and installs the npm tarball in a temporary consumer and tests both presets.
 - `node tools/check.ts --pr-body <file>` also scans a pull request draft.
 
 ## License
 
 MIT
+
+The runtime check uses `.nvmrc` as its source of truth and verifies `devEngines`, `engines`, workspace runtime approval, and the active Node version. The `engines` range describes support without forcing a separate failure before pnpm can download the pinned runtime; direct checks reject a different active version. On one local run, direct Node startup took 0.03 s and `pnpm exec node` took 1.21 s while selecting the pinned version.

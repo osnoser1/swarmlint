@@ -80,6 +80,12 @@ async function verifySuppressionGuards(cwd: string, t: TestContext): Promise<voi
             pairNoTrailingNewline: ` ${pair}\n${fn}`,
             pairLastLine: `${fn}\n ${pair}`,
             triple: `/* ${prefix}-disable-line */ ${pair}\n${fn}`,
+            lastNext: `/* ${prefix}-disable */\n${fn}\n// ${prefix}-disable-next-line`,
+            lastNextNewline: `/* ${prefix}-disable */\n${fn}\n// ${prefix}-disable-next-line\n`,
+            lastBlock: `/* ${prefix}-disable */`,
+            singleNext: `// ${prefix}-disable-next-line`,
+            singleNextBom: `\uFEFF// ${prefix}-disable-next-line`,
+            singleBlockBom: `\uFEFF/* ${prefix}-disable */`,
           };
           const files = await Promise.all(
             Object.entries(fixtures).map(async ([name, fixture]) => {
@@ -96,7 +102,7 @@ async function verifySuppressionGuards(cwd: string, t: TestContext): Promise<voi
               const reasonCode = "swarmready(require-suppression-reason)";
               assertDiagnostic(diagnostics, file, policyCode);
               assertDiagnostic(diagnostics, file, reasonCode);
-              if (name.startsWith("pair") || name === "triple") {
+              if (name.startsWith("pair") || name.startsWith("lastNext") || name === "triple") {
                 const directives = name === "triple" ? 3 : 2;
                 const found = diagnostics.filter(({ filename }) => filename === file);
                 assert.equal(found.filter(({ code }) => code === policyCode).length, directives);
@@ -283,6 +289,22 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
         await installConsumer(cwd, archive, manager);
         verifyPackedAgentGuard(cwd);
         await verifyPresets(cwd, manager);
+        await configure(cwd, "base");
+        for (const extension of ["vue", "svelte", "astro"]) {
+          const fixture = `fixture.${extension}`;
+          await writeFile(path.join(cwd, fixture), `<script>\n/* oxlint-disable */\n</script>\n`);
+          const result = runCommand(
+            path.join(cwd, "node_modules", ".bin", "oxlint"),
+            ["--format=json", fixture],
+            cwd,
+          );
+          assert.equal(result.status, 1, result.stdout + result.stderr);
+          const output = JSON.parse(result.stdout) as { diagnostics: { message: string }[] };
+          assert.ok(
+            output.diagnostics.some(({ message }) => message.includes("in the <script> block")),
+            result.stdout,
+          );
+        }
         if (manager === "npm") await verifySuppressionGuards(cwd, consumer);
       });
     }

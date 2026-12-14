@@ -53,6 +53,7 @@ for (const nvmrc of [`v${version}`, "lts/*"]) {
 }
 
 for (const [name, configuredRuntime] of [
+  ["name", { ...runtime, name: "bun" }],
   ["version", { ...runtime, version: "26.14.0" }],
   ["onFail", { ...runtime, onFail: "error" }],
   ["array", [runtime]],
