@@ -32,9 +32,11 @@ Enabling the rule over all 82 files in this repository found 3 cross-package imp
 
 On 101 source and tool files, three one-thread Oxlint 1.97.0 runs measured a median callback time of 30.749 ms before bounded glob walking and 31.067 ms after it, a 0.318 ms increase. The two revisions have slightly different source files and callback counts.
 
+Seven alternating one-thread runs over 44 files with `oxlint --debug timings` measured median wall time of 154.09 ms before skipped-manifest warnings and 168.82 ms after, a 14.73 ms increase including process startup.
+
 ## Exceptions
 
-The rule treats unreadable manifests and non-regular entries (including directories, FIFOs, and sockets) as absent. It follows manifest symlinks to regular files and treats dangling links and loops as absent. Oxlint gives plugin diagnostics the configured rule severity, so skipped manifests are silent when this rule runs as an error.
+The rule treats unreadable manifests and non-regular entries (including directories, FIFOs, and sockets) as absent. It follows manifest symlinks to regular files and treats dangling links and loops as absent. For each skipped manifest path, the rule writes at most one actionable warning to stderr per invocation without affecting the lint exit status. Missing manifests and dangling links remain silent. Replace non-regular or looping entries with readable regular files, and restore read permissions to unreadable files.
 
 A nameless manifest used only to set the module type (such as `{"type":"commonjs"}`) inherits its enclosing package unless it is a package boundary. The pnpm reader supports a top-level `packages:` block list of plain or simply quoted patterns. Flow lists, anchors, and escaped or multiline scalars are outside its scope. Use a reviewed override for tooling that intentionally inspects pre-build package source.
 
