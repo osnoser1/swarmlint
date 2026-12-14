@@ -133,9 +133,11 @@ function scanRepo(repo: string): RepositoryInventory {
     countSuppressions(readBlob(snapshot, file), totals);
   const enabledRules = [
     ...new Set(
-      lintConfigs.flatMap((config) =>
-        config.rules.filter((rule) => enabled(rule.setting)).map((rule) => rule.id),
-      ),
+      lintConfigs
+        .filter((config) => !/(?:^|\/)(?:fixtures|__fixtures__)(?:\/|$)/iu.test(config.path))
+        .flatMap((config) =>
+          config.rules.filter((rule) => enabled(rule.setting)).map((rule) => rule.id),
+        ),
     ),
   ].sort();
   return {
