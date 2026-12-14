@@ -197,3 +197,53 @@ rule.invalid(
   fs + "const p = paths[key]; const q = p; openSync(p, 'wx'); statSync(q);",
   fix,
 );
+rule.invalid(
+  "resolves an escaped static fs specifier",
+  "import { openSync, statSync } from 'node:\\x66s'; openSync(path, 'wx'); statSync(path);",
+  fix,
+);
+rule.invalid(
+  "resolves an escaped require with a computed fs specifier",
+  "const name = 'f' + 's'; const fs = requ\\u0069re(name); fs.openSync(path, 'wx'); fs.statSync(path);",
+  fix,
+);
+rule.invalid(
+  "resolves a dynamic import with intervening trivia and a computed specifier",
+  "async function lock() { const name = 'f' + 's/promises'; const fs = await import /* source */ (name); await fs.open(path, 'wx'); await fs.stat(path); }",
+  fix,
+);
+rule.invalid(
+  "resolves an fs namespace supplied by a dynamic import callback",
+  "import('f' + 's').then(fs => { fs.openSync(path, 'wx'); fs.statSync(path); });",
+  fix,
+);
+rule.invalid(
+  "resolves a computed member key with an escaped open name",
+  "import fs from 'fs'; fs['\\x6fpenSync'](path, 'wx'); fs.statSync(path);",
+  fix,
+);
+rule.invalid(
+  "resolves a string-named import that follows the block",
+  'function lock() { acquire(path, "wx"); inspect(path); } import { "openSync" as acquire, statSync as inspect } from "fs";',
+  fix,
+);
+rule.invalid(
+  "resolves an escaped template mode through a const alias",
+  fs + "const mode = `w\\u0078`; openSync(path, mode); statSync(path);",
+  fix,
+);
+rule.invalid(
+  "resolves an escaped prefix and line continuation in a string mode",
+  fs + "openSync(path, '\\\n\\x77x'); statSync(path);",
+  fix,
+);
+rule.invalid(
+  "resolves a bitwise creation flag with an escaped identifier",
+  "import { constants, openSync, statSync } from 'fs'; const flags = constants.O_CR\\u0045AT | constants.O_EXCL; openSync(path, flags); statSync(path);",
+  fix,
+);
+rule.invalid(
+  "resolves a bitwise creation flag with an escaped string key",
+  "import { constants, openSync, statSync } from 'fs'; const flags = constants['O_CR\\x45AT'] | constants.O_EXCL; openSync(path, flags); statSync(path);",
+  fix,
+);

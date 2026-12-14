@@ -1,13 +1,75 @@
-import { defineRule, type ESTree, type SourceCode } from "@oxlint/plugins";
+import { defineRule, type ESTree, type SourceCode, type Visitor } from "@oxlint/plugins";
 
 import { unwrap } from "./process/kill.ts";
 import { contains, member, reference, resolve, value, variable } from "./test-determinism/ast.ts";
 
 type Node = ESTree.Node;
+type Block = ESTree.Program | ESTree.BlockStatement;
 const exclusiveModes = new Set(["wx", "wx+", "ax", "ax+"]);
 const syncLookups = new Set(["statSync", "lstatSync", "promises.stat", "promises.lstat"]);
 const promiseLookups = new Set(["stat", "lstat"]);
 const identityFields = new Set(["ino", "dev"]);
+const fsModules = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"]);
+const openImports = new Set(["open", "openSync", "promises", "promises.open"]);
+
+function importsOpen(node: ESTree.ImportDeclaration): boolean {
+  if (!fsModules.has(node.source.value)) return false;
+  return node.specifiers.some((entry) => {
+    if (entry.type !== "ImportSpecifier") return true;
+    const name = entry.imported.type === "Identifier" ? entry.imported.name : entry.imported.value;
+    return openImports.has(name);
+  });
+}
+
+function mayLoadFs(specifier: Node | undefined): boolean {
+  return (
+    specifier?.type !== "Literal" ||
+    (typeof specifier.value === "string" && fsModules.has(specifier.value))
+  );
+}
+
+function mayUseExclusiveFlags(text: string): boolean {
+  // Literal and template modes start with wx or ax after decoding escapes.
+  if (/['"`](?:[aw][x\\]|\\[awux1-7\r\n\u2028\u2029])/u.test(text)) return true;
+  // Numeric flags need a bitwise OR and an O_CREAT identifier or string key.
+  return (
+    text.includes("|") &&
+    (text.includes("O_CREAT") ||
+      text.includes("\\u") ||
+      /['"](?:O[A-Z_]*)?\\[ux1-7A-Z_\r\n\u2028\u2029]/u.test(text))
+  );
+}
+
+function visitFsBlocks(text: string, checkBlock: (block: Block) => void): Visitor {
+  let hasFsSource = false;
+  const blocks: Block[] = [];
+  // CommonJS loader identifiers can contain Unicode escapes.
+  const mayRequire = text.includes("require") || text.includes("\\u");
+  return {
+    ImportDeclaration(node) {
+      hasFsSource ||= importsOpen(node);
+    },
+    ImportExpression(node) {
+      hasFsSource ||= mayLoadFs(node.source);
+    },
+    ...(mayRequire && {
+      "CallExpression[callee.name='require']"(node: ESTree.CallExpression) {
+        hasFsSource ||= mayLoadFs(node.arguments[0]);
+      },
+    }),
+    Program(block) {
+      blocks.push(block);
+    },
+    BlockStatement(block) {
+      blocks.push(block);
+    },
+    "Program:exit"() {
+      // Finish finding module sources before walking blocks in their original order.
+      if (!hasFsSource) return;
+      for (const block of blocks) checkBlock(block);
+    },
+  };
+}
 
 function flagConstants(source: SourceCode, input: Node): Set<string> {
   const found = new Set<string>();
@@ -205,15 +267,17 @@ export default defineRule({
     ],
   },
   create(context) {
-    const option = context.options.at(0) as { identityModules?: string[] } | undefined;
-    const identityModules = new Set(option?.identityModules);
     const { sourceCode } = context;
     // Escaped identifiers or string keys can spell the operation without its raw name.
     if (!sourceCode.text.includes("open") && !/\\(?:[opeSycux]|\r|\n)/u.test(sourceCode.text))
       return {};
+    if (!mayUseExclusiveFlags(sourceCode.text)) return {};
+    const option = context.options.at(0) as { identityModules?: string[] } | undefined;
+    let identityModules: Set<string> | undefined;
 
     function capturesPath(input: Node, active: Acquisition): boolean {
       for (const candidate of lookupInputs(sourceCode, input)) {
+        identityModules ??= new Set(option?.identityModules);
         const argument = pathnameLookup(sourceCode, candidate, identityModules)?.arguments[0];
         if (argument !== undefined && pathKey(sourceCode, argument) === active.path) {
           context.report({
@@ -227,7 +291,7 @@ export default defineRule({
       return false;
     }
 
-    function checkBlock(block: ESTree.Program | ESTree.BlockStatement, inherited?: Acquisition) {
+    function checkBlock(block: Block, inherited?: Acquisition) {
       let active = inherited;
       for (const statement of block.body) {
         if (statement.type === "TryStatement" && active !== undefined) {
@@ -263,13 +327,6 @@ export default defineRule({
       }
     }
 
-    return {
-      Program(block) {
-        checkBlock(block);
-      },
-      BlockStatement(block) {
-        checkBlock(block);
-      },
-    };
+    return visitFsBlocks(sourceCode.text, checkBlock);
   },
 });
