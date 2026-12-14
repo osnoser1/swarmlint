@@ -25,23 +25,32 @@ await test("normalizes leading dot segments in override files and exclusions", (
   const cwd = fixture(t);
   const run = () =>
     spawnSync(process.execPath, [script, "--base", "HEAD"], { cwd, encoding: "utf8" });
-  const config = (excludeFiles?: string[]) =>
+  const config = (files: string[], excludeFiles?: string[]) =>
     JSON.stringify({
       rules: { "max-lines": "off" },
       overrides: [
         {
-          files: ["././src/*.ts"],
+          files,
           ...(excludeFiles === undefined ? {} : { excludeFiles }),
           rules: { "max-lines": ["error", 10] },
         },
       ],
     });
-  writeFileSync(path.join(cwd, ".oxlintrc.json"), config());
+  writeFileSync(path.join(cwd, ".oxlintrc.json"), config(["./src/*.ts"]));
   assert.match(run().stderr, /^src\/a\.ts: .*20\/10 lines/mu);
+  writeFileSync(path.join(cwd, ".oxlintrc.json"), config(["./src/*.ts"], ["./src/*.ts"]));
+  assert.equal(run().stderr, "");
+  writeFileSync(path.join(cwd, ".oxlintrc.json"), config(["./src/*.ts"], ["././src/*.ts"]));
+  assert.match(run().stderr, /^src\/a\.ts: .*20\/10 lines/mu);
+  writeFileSync(path.join(cwd, "a.ts"), "// line\n".repeat(20));
+  writeFileSync(path.join(cwd, ".oxlintrc.json"), config(["./*.ts"]));
+  const rootOnly = run().stderr;
+  assert.match(rootOnly, /^a\.ts: .*20\/10 lines/mu);
+  assert.doesNotMatch(rootOnly, /src\/a\.ts/u);
   writeFileSync(path.join(cwd, ".oxlintrc.json"), config(["././src/*.ts"]));
   assert.equal(run().stderr, "");
   rmSync(path.join(cwd, ".oxlintrc.json"));
-  writeFileSync(path.join(cwd, "regular.json"), config());
+  writeFileSync(path.join(cwd, "regular.json"), config(["./src/*.ts"]));
   symlinkSync("regular.json", path.join(cwd, ".oxlintrc.json"));
   assert.match(run().stderr, /^src\/a\.ts: .*20\/10 lines/mu);
 });

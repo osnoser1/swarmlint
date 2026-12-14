@@ -48,8 +48,8 @@ function directConfig(root: string): OxlintConfig {
       if (!Array.isArray(override.files) || override.files.some((glob) => typeof glob !== "string"))
         throw new Error("unsupported override");
       const normalize = (glob: string) => {
-        const trimmed = glob.replace(/^(?:\.\/)+/u, "");
-        return trimmed.includes("/") ? trimmed : `**/${trimmed}`;
+        const trimmed = glob.startsWith("./") ? glob.slice(2) : glob;
+        return glob.includes("/") ? trimmed : `**/${trimmed}`;
       };
       combined.overrides?.push({
         files: override.files.map(normalize),
