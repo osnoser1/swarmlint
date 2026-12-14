@@ -47,7 +47,7 @@ or coordination step is required.
 
 An explicit debugging run can show full command output to investigate a failure.
 
-### Bypass
+## Bypass
 
 Run the same hook on a clean index and on a staged violation. Check for empty
 success output and a nonzero failure with the original diagnostic. Removing

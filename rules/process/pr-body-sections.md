@@ -30,6 +30,6 @@ Nine alternating full CLI runs on a complete body measured a median of 131 ms be
 
 Use a brief reason when a section does not apply. Apply the check only where a PR body exists.
 
-### Bypass
+## Bypass
 
 Deleting, renaming, or commenting out a heading produces an advisory. Hiding its only answer in an HTML comment also produces an advisory. Text inside a code fence cannot introduce a section. The template contract test detects changes to its required headings. A reviewer still checks whether the supplied evidence or reason is accurate.

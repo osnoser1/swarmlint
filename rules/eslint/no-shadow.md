@@ -38,6 +38,6 @@ Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the r
 
 Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
 
-### Bypass
+## Bypass
 
 Retain tests for both values when renaming the inner binding. A reference to the outer binding can silence the lint report and change which dependency the code calls. Exercise the path where the old inner and outer values differ.

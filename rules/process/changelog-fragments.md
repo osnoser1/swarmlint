@@ -34,6 +34,6 @@ Five runs of the Swarmready fixture's successful check took 0.051–0.059 s each
 
 A PR can add its own `bump: skip` fragment with a reason of at least three words when a package change needs no release note. Reviewers assess that reason with the code change.
 
-### Bypass
+## Bypass
 
 The check counts only newly added, tracked fragments relative to the base and includes package-file deletions. It rejects edits to or removal of inherited fragments, including lowering the bump or changing it to skip. It accepts changelog and version changes only when they exactly match the release generated from all pending fragments. A release that matches only the fragments consumed before the base advanced must be regenerated. Reviewers verify summaries and skip reasons and keep package path coverage and root tooling exclusions aligned with the release build.

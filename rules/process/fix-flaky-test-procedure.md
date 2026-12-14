@@ -61,7 +61,7 @@ For a failure tied to an unavailable environment, document what could not be
 reproduced and keep the comparison inconclusive. A temporary quarantine uses
 the repository's existing issue-linked quarantine policy.
 
-### Bypass
+## Bypass
 
 Compare test names and execution counts as well as rates. Review the diff
 for deleted tests, weaker assertions, sleeps, relaxed timeouts, or newly

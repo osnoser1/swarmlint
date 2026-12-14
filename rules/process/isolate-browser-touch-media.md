@@ -33,6 +33,6 @@ The sibling ran 361 browser tests per successful comparison round and kept the e
 
 Allow target-level emulation in a dedicated context when actual browser-reported capabilities are the contract under test. Dispose of the context before reuse of the worker.
 
-### Bypass
+## Bypass
 
 Include support code in scope so moving a command behind a wrapper still reports its literal. A literal rule can miss dynamically assembled commands. Keep a behavior fixture that samples pointer and hover media before and after a touch fixture, and retain the existing gesture or computed-style assertions.

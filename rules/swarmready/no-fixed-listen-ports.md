@@ -46,6 +46,6 @@ A fixture exercising a fixed-port contract needs an isolated network namespace o
 
 The timing-exception marker is checked for placement, rule, issue-number syntax, and a reason. The offline lint rule cannot verify that the issue exists or is open without a configured issue tracker and externally supplied state.
 
-### Bypass
+## Bypass
 
 The marker applies only to the matching rule on the adjacent call in a configured runtime lane. It does not cover the next call.

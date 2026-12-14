@@ -43,6 +43,6 @@ Oxlint 1.97.0 reported 0 additional diagnostics with the rule already enabled by
 
 Await `node:test` registration promises. Use the normal exception policy for confirmed false positives. The `allowForKnownSafeCalls` option was not tested on the reference snapshot.
 
-### Bypass
+## Bypass
 
 Keep a rejection-path fixture and assert it reaches the caller or its explicit error handler. Adding `void` may satisfy the configured rule while the failure still escapes. The fixture must exercise the original operation.

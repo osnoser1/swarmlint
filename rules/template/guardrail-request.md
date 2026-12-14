@@ -30,6 +30,6 @@ Three prompts per issue and no runtime check. Authors work in separate issues.
 
 Include the same information in an existing issue when a proposal is already tracked.
 
-### Bypass
+## Bypass
 
 The template is advisory. An issue filed without it can still be triaged against the same three prompts.

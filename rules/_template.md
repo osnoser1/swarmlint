@@ -38,3 +38,7 @@ Include diagnostic output size in tokens and friction for concurrent agents, suc
 ## Exceptions
 
 When an inline suppression is allowed, and the reason it must carry.
+
+## Bypass
+
+Optional: say how to detect a bypass, such as deleting or weakening the guarded code.

@@ -42,6 +42,6 @@ A clean `pnpm test` pass took 39.14 s on Node 26.15.0 and pnpm 12.29.0 (one loca
 
 When a tool has only human output, use its exit code and retain the output for humans. If consumers need structured findings, choose a tool or API with a machine-readable contract.
 
-### Bypass
+## Bypass
 
 Run a required process fixture against the pinned tool with agent detection both on and off. Assert the same known rule ID and a non-empty result. Check that both runs reject an invalid rule so an empty fallback, a removed assertion, or a missing invocation cannot pass the fixture.

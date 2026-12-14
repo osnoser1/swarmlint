@@ -32,6 +32,6 @@ In a local fixture with ten overlapping same-repository pulls, ancestry checks i
 
 The query scans up to 100 open pulls, most recently updated first, and up to 100 changed paths per pull. It emits an incomplete-results advisory if either connection has another page or unreadable entries. GitHub GraphQL exposes only the destination path for remote renames, so the detector cannot match their source paths. It skips same-repository pulls whose head commit matches local HEAD or whose head branch matches the local branch. It also skips same-repository pulls whose head is an ancestor of local HEAD but not of the chosen base. When the current pull is identifiable, it follows its base branches through same-repository open pulls and skips those parents even if their commits have advanced. A missing or ambiguous link stops the traversal; other pulls remain eligible for reporting. A shared path is a lead to inspect, since independent fixes may touch the same file.
 
-### Bypass
+## Bypass
 
 Removing a committed or staged path from the worktree alone does not hide the earlier change. The check includes the paths from each Git layer, including deletions, and reports inaccessible API data explicitly. The process tests detect an implementation that silently skips known overlaps. Running the advisory is optional.

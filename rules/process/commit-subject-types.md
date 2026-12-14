@@ -30,6 +30,6 @@ The opt-in check matches one subject using the commit range already read for the
 
 Git-style `Revert "..."` and `Reapply "..."` subjects pass. Use a different configuration when the merge method selects the subject differently.
 
-### Bypass
+## Bypass
 
 Renaming an intermediate commit cannot satisfy the type check. For a multi-commit PR, change the title that GitHub will use. For a single-commit PR, reword the commit itself.

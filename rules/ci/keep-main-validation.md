@@ -12,7 +12,7 @@ Sharing one concurrency group across consecutive pushes to the default branch ca
 
 ## Configuration
 
-Include `github.run_id` in the concurrency group for each default-branch push. Use the pull request number to group runs for each PR and the merge group ref to group runs for each `merge_group` event. Use distinct group prefixes for each event and set `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`. If the branch uses a merge queue, enable `merge_group` for every workflow that reports a required check.
+Include `github.run_id` in the concurrency group for each default-branch push. Use the pull request number to group runs for each PR and the merge group ref to group runs for each `merge_group` event. Use distinct group prefixes for each event and set `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`. If the branch uses a merge queue, enable `merge_group` for every workflow that reports a required check. A required job skipped by an event-specific `if:` reports `skipped`, which satisfies the queue; a required check from a workflow without the `merge_group` trigger never reports, so the queue waits until `check_response_timeout_minutes`.
 
 ## Message contract
 
@@ -29,3 +29,10 @@ Two workflow configuration lines and no extra local process. Main pushes retain 
 ## Exceptions
 
 Apply this to validation workflows. Deployments may need their own queue and serialization policy.
+
+## Bypass
+
+Inspect the required checks and workflow event triggers together, then verify
+a merge group reports each required check. Removing a required check or its
+workflow to avoid validation is detectable by comparing the protected check
+configuration and workflow coverage against the intended policy.

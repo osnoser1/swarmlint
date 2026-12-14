@@ -42,6 +42,6 @@ Capture descriptor identity first. Subsequent pathname verification, independent
 
 The check stops at unsupported control flow, writes, and calls that consume the path or descriptor. It matches simple binding aliases and equivalent pathname syntax. Numeric flag literals, `O_EXCL` without `O_CREAT`, asynchronous acquisitions without a visible await, and pathname equivalence through functions or indirect mutations are outside the check.
 
-### Bypass
+## Bypass
 
 Separating open and stat with ordinary statements, moving stat into a following try body, or reading only the inode or device still triggers the check. Capture identity from the open descriptor before verifying the pathname.

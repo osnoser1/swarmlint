@@ -25,7 +25,9 @@ Load the [`@swarm-ax/swarmready` JS plugin](../../packages/swarmready/src/index.
 
 ## Message contract
 
-Point at the directive. Append `-- <reason>` to explain the blocked repair or remove the directive after fixing the code. For a blanket or self-disable, remove it or name only rules that permit suppression.
+For lint disable directives, anchor the report at end of file and include
+`Directive at L:C.` in the message: a same-line directive pair could otherwise
+suppress the report. For `@ts-expect-error`, point at the comment. Append `-- <reason>` to explain the blocked repair or remove the directive after fixing the code. For a blanket or self-disable, remove it or name only rules that permit suppression.
 
 ## Evidence
 
@@ -38,3 +40,9 @@ Point at the directive. Append `-- <reason>` to explain the blocked repair or re
 ## Exceptions
 
 Reasons explain permitted exceptions. Policy-rule suppressions remain blocked by `swarmready/no-policy-suppression`.
+
+## Bypass
+
+Lint fixtures with a missing reason and with a same-line disable pair; both
+must report. Verify that removing a directive also repairs the guarded code,
+using the underlying check and behavioral tests.

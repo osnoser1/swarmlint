@@ -24,9 +24,11 @@ Set these declarations together, using the exact `major.minor.patch` in `.nvmrc`
 - Root `pnpm-workspace.yaml`: add `node@runtime:<version>: true` to the
   block-style `allowBuilds` map, removing any stale Node runtime entries.
 
-Add `node tools/lint-checks/runtime-pin.ts` to the root lint script and run
-`pnpm lint` locally and in CI. Repositories using Swarmready's own
-`tools/lint.ts` runner get automatic discovery.
+This repository’s `tools/lint.ts` runner discovers the check automatically;
+elsewhere add `node tools/lint-checks/runtime-pin.ts` to the root lint script.
+Run `pnpm lint` locally and in CI. Without `"type": "module"` in the root
+`package.json`, Node emits `MODULE_TYPELESS_PACKAGE_JSON` on stderr; add that
+field or rename the check to `.mts` and use the new filename in the lint script.
 
 ## Message contract
 
@@ -52,3 +54,9 @@ network access or dependency installation.
 Update the declarations together when changing Node. Repositories with a
 different runtime policy should adapt the accepted engine range and workspace
 configuration to their own pin.
+
+## Bypass
+
+Remove or mismatch a runtime declaration in a temporary fixture and run the
+lint script; it must fail. This detects removing the check from the script or
+weakening the declarations it validates.

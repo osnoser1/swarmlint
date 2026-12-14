@@ -31,10 +31,6 @@ Both commands exit 0 on success, 1 on blocking findings or failed checks, and 2 
 
 For `tools/check.ts`, this replaces the former exit code 1 for usage and runtime errors. An empty `--pr-body ""` is a usage error (exit 2), rather than a silent pass. Successful non-JSON runs print nothing instead of `all checks passed`.
 
-### Bypass
-
-Removing a check or weakening its findings is not an admissible repair. Contract tests exercise violations and assert their diagnostics and exit codes; review changes to those tests alongside any check changes.
-
 ## Evidence
 
 [External checker study](https://arxiv.org/abs/2611.29162) measured valid repair rising from 39% to 84%. [Ablation study](https://arxiv.org/abs/2607.14167) measured a 42–44 percentage-point repair gain from admissible alternatives, with similar results for JSON and concise prose. [t3code's severity decision](https://github.com/pingdotgg/t3code/pull/53486) treats rules as errors or off.
@@ -47,6 +43,8 @@ Removing a check or weakening its findings is not an admissible repair. Contract
 
 Oxlint 1.97.0's diagnostic JSON has a top-level `diagnostics` array. A one-file `debugger;` probe with `-A all -D eslint/no-debugger` and `--format=json` emitted `code`, `filename`, `help`, `labels`, `message`, `severity`, and `url` for the finding. In that probe, agent format emitted 111 bytes, GitHub annotations 220, JSON 503, and SARIF 1,608. These are byte counts. Token cost varies by tokenizer. Use agent output for interactive repair, JSON for a tool consuming diagnostics, GitHub format for workflow annotations, and SARIF for code scanning.
 
-### Bypass
+## Bypass
+
+Removing a check or weakening its findings is not an admissible repair. Contract tests exercise violations and assert their diagnostics and exit codes; review changes to those tests alongside any check changes.
 
 Use a known failing fixture and require an actionable finding with nonzero exit status. Verify a clean fixture separately. A checker that skips the file, discards an unrecognized field, or treats invalid JSON as an empty result must fail its process test.

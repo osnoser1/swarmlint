@@ -43,6 +43,6 @@ Oxlint 1.97.0 reported 0 diagnostics at threshold 10 in a repeat probe at agent-
 
 A public package entrypoint can keep intentional re-exports after checking its graph. For a public entrypoint that needs an exemption, set the rule to `off` in an override scoped to that exact entrypoint. The rule detects oversized wildcard export graphs. Use a separate policy if small internal barrels also need to be prohibited.
 
-### Bypass
+## Bypass
 
 Run the scope probe with both a public entrypoint and an internal wildcard barrel. Ensure the internal fixture still reports at the configured threshold. Verify public imports against the package export contract so deleting a supported export cannot satisfy the policy.

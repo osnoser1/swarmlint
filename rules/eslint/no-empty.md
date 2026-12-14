@@ -43,6 +43,6 @@ Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the r
 
 An intentionally empty block needs a precise explanation. Exercise the error path with a contract test when the result matters.
 
-### Bypass
+## Bypass
 
 Exercise the original failure path with an executable contract test. Assert the documented error reaches the caller or the documented recovery takes place. An added statement, an altered catch condition, or removed handling can clear the lint diagnostic while changing the contract.

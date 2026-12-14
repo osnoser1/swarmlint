@@ -51,7 +51,7 @@ For a worktree with no dependency changes after setup, use the explicit setup
 command. A project with measured recurring stale dependencies can evaluate
 the selective hook without serializing operations across worktrees.
 
-### Bypass
+## Bypass
 
 Exercise a dependency change and verify the resolved package, then force an
 install failure. Verify Git succeeds, the diagnostic appears, and the next

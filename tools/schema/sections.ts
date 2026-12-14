@@ -8,13 +8,14 @@ const headings = [
   "Cost",
   "Exceptions",
 ];
+const allowedHeadings = [...headings, "Bypass"];
 
 interface Heading {
   title: string;
   index: number;
 }
 
-export function findHeadings(body: string[]): Heading[] {
+export function findHeadings(body: string[], includeBypassMistakes = false): Heading[] {
   const found: Heading[] = [];
   let fence: string | undefined;
   for (const [index, line] of body.entries()) {
@@ -27,6 +28,8 @@ export function findHeadings(body: string[]): Heading[] {
     const open = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
     if (open !== undefined) {
       fence = open;
+    } else if (includeBypassMistakes && /^### Bypass\s*$/u.test(line)) {
+      found.push({ title: "### Bypass", index });
     } else if (line.startsWith("## ")) {
       found.push({ title: line.slice(3).trim(), index });
     }
@@ -40,15 +43,26 @@ export function validateSections(
   verdict: string | undefined,
 ): string[] {
   const errors: string[] = [];
-  const found = findHeadings(body);
+  const found = findHeadings(body, true);
   for (const { title, index } of found) {
-    if (!headings.includes(title)) {
+    if (title === "### Bypass") {
+      errors.push(
+        diagnostic(
+          { pathname, line: bodyLine + index },
+          "schema",
+          "Bypass heading has the wrong level",
+          "Use ## Bypass.",
+        ),
+      );
+      continue;
+    }
+    if (!allowedHeadings.includes(title)) {
       errors.push(
         diagnostic(
           { pathname, line: bodyLine + index },
           "schema",
           `unexpected level-two heading ${title}`,
-          `Use only these sections in order: ${headings.join(", ")}.`,
+          `Use only these sections in order: ${allowedHeadings.join(", ")} (Bypass is optional).`,
         ),
       );
     }
@@ -67,19 +81,65 @@ export function validateSections(
       );
     }
   }
-  const expected = found.filter(({ title }) => headings.includes(title)).map(({ title }) => title);
-  if (expected.join("\0") !== headings.join("\0")) {
+  const bypass = found.filter(({ title }) => title === "Bypass");
+  errors.push(...validateBypass(body, found, { pathname, line: bodyLine }));
+  const expected = found
+    .filter(({ title }) => allowedHeadings.includes(title))
+    .map(({ title }) => title);
+  const ordered = bypass.length > 0 ? [...headings, "Bypass"] : headings;
+  if (expected.join("\0") !== ordered.join("\0")) {
     errors.push(
       diagnostic(
         { pathname, line: bodyLine + (found[0]?.index ?? 0) },
         "schema",
         "required sections are out of order",
-        `Order the ## headings as: ${headings.join(", ")}.`,
+        `Order the ## headings as: ${allowedHeadings.join(", ")} (Bypass is optional).`,
       ),
     );
   }
   if (verdict === "adopt" || verdict === "avoid") {
     errors.push(...validateEvidenceAndCost(body, found, { pathname, line: bodyLine }, verdict));
+  }
+  return errors;
+}
+
+function validateBypass(
+  body: string[],
+  found: Heading[],
+  { pathname, line: bodyLine }: { pathname: string; line: number },
+): string[] {
+  const errors: string[] = [];
+  const bypass = found.filter(({ title }) => title === "Bypass");
+  if (bypass.length > 1) {
+    errors.push(
+      diagnostic(
+        { pathname, line: bodyLine + (bypass[1]?.index ?? 0) },
+        "schema",
+        "section Bypass must appear at most once",
+        "Keep at most one ## Bypass heading.",
+      ),
+    );
+  }
+  if (bypass.length === 1) {
+    const section = bypass[0];
+    if (section !== undefined) {
+      const next = found.find((heading) => heading.index > section.index)?.index ?? body.length;
+      if (
+        body
+          .slice(section.index + 1, next)
+          .join("\n")
+          .trim() === ""
+      ) {
+        errors.push(
+          diagnostic(
+            { pathname, line: bodyLine + section.index },
+            "schema",
+            "Bypass section must be non-empty",
+            "Describe how to detect a bypass under ## Bypass.",
+          ),
+        );
+      }
+    }
   }
   return errors;
 }
