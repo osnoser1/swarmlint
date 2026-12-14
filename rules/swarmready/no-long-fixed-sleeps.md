@@ -29,7 +29,7 @@ Name the sleep and duration. Await a completion signal or use bounded backoff wi
 
 ## Evidence
 
-[Engine timing plugin](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs) sets the default threshold. [t3code's real-time wait rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-real-time-wait-in-tests.ts) covers the broader unit-test case.
+[Engine timing plugin](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/tooling/test-timing/rules.mjs) sets the default threshold. [t3code's real-time wait rule](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/oxlint-plugin-t3code/rules/no-real-time-wait-in-tests.ts) covers the broader unit-test case. A sibling repo’s #514 replaced real waits of 3.2 s, 6.5 s and 3.5 s. [t3code #53201](https://github.com/pingdotgg/t3code/pull/53201) replaced up to 1,000 polling iterations with a completion signal; [#22564](https://github.com/pingdotgg/t3code/pull/22564) migrated 31 test files to wait for milestones.
 
 ## Cost
 
