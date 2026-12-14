@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  issues: read
 
 jobs:
   verify:
@@ -28,6 +29,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
       - run: pnpm lint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: pnpm typecheck
       - run: pnpm test
       - name: Check catalog, presets, and privacy
