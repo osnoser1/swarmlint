@@ -39,6 +39,7 @@ await test("range mode validates only introduced commits and catches merges by a
   }
   const wrongCommit = withTypes("fix: ignored PR title");
   assert.equal(wrongCommit.status, 1);
+  assert.match(wrongCommit.stderr, /^swarmready-check\(commit-subject\): [a-f0-9]+: /u);
   assert.match(wrongCommit.stderr, /select reword/u);
   git(cwd, "commit", "--amend", "--allow-empty", "-m", "fix(core)!: preserve the change");
   assert.equal(withTypes("A PR title with no type").status, 0);
@@ -46,6 +47,7 @@ await test("range mode validates only introduced commits and catches merges by a
   assert.equal(withTypes("fix: land this change").status, 0);
   const wrongTitle = withTypes("docs: land this change");
   assert.equal(wrongTitle.status, 1);
+  assert.match(wrongTitle.stderr, /^swarmready-check\(commit-subject\): /u);
   assert.match(wrongTitle.stderr, /Edit the pull request title/u);
   git(cwd, "commit", "--allow-empty", "-m", "fixup! fix(core)!: preserve the change");
   git(cwd, "commit", "--allow-empty", "-m", "squash! fix(core)!: preserve the change");
@@ -59,6 +61,9 @@ await test("range mode validates only introduced commits and catches merges by a
   assert.match(invalid.stderr, /git rebase -i --autosquash/u);
   assert.match(invalid.stderr, /without the merge commit/u);
   assert.equal(invalid.stderr.trim().split("\n").length, 4);
+  for (const line of invalid.stderr.trim().split("\n")) {
+    assert.match(line, /^swarmready-check\(commit-subject\): [a-f0-9]+: /u);
+  }
 });
 
 await test("message mode detects markers after Git cleanup and ignores scissors content", async (t) => {
