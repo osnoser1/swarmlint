@@ -1,6 +1,8 @@
 import type { Node, Program } from "oxc-parser";
 import { parseSync } from "oxc-parser";
 
+export const unresolvedSpread = Symbol("unresolved spread");
+
 type Constants = Map<string, Node>;
 const literalWrappers = new Set(["defineConfig", "definePlugin"]);
 
@@ -75,8 +77,15 @@ function literal(node: Node | null | undefined, bindings: Constants): unknown {
     return literal(binding, remaining);
   }
   if (node.type === "ObjectExpression") return literalObject(node.properties, bindings);
-  if (node.type === "ArrayExpression")
-    return node.elements.map((element) => literal(element, bindings));
+  if (node.type === "ArrayExpression") {
+    return node.elements.flatMap((element) => {
+      if (element?.type !== "SpreadElement") return [literal(element, bindings)];
+      const spread = literal(element.argument, bindings);
+      if (Array.isArray(spread)) return spread as unknown[];
+      if (typeof spread === "string") return Array.from(spread);
+      return [unresolvedSpread];
+    });
+  }
   if (
     node.type === "Literal" &&
     typeof node.value !== "bigint" &&

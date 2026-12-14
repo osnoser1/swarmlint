@@ -136,7 +136,7 @@ void test("collects metric values and measures one compiler flag per run without
   assert.deepEqual(
     calls
       .filter(([program, first]) => program === "node" && first !== "--version")
-      .map(([, , ...args]) => args),
+      .map(([, , , ...args]) => args),
     [[], ["--strict", "true"], ["--noUnusedLocals", "false"]],
   );
   const value = result.rules[0]?.values?.[0];

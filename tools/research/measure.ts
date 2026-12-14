@@ -132,14 +132,17 @@ function measureCheckout(
   const baseline =
     inputs.flags.length === 0
       ? null
-      : (attempt(errors, "baseline", "tsconfig baseline", () => compilerCount([], cwd, tool)) ??
-        null);
+      : (attempt(errors, "baseline", "tsconfig baseline", () =>
+          compilerCount([], cwd, location.checkout, tool),
+        ) ?? null);
   const tsconfigFlags =
     baseline === null
       ? []
       : inputs.flags.flatMap(
           (entry) =>
-            attempt(errors, "flag", entry, () => [measureFlag(entry, baseline, cwd, tool)]) ?? [],
+            attempt(errors, "flag", entry, () => [
+              measureFlag(entry, baseline, { cwd, root: location.checkout }, tool),
+            ]) ?? [],
         );
   return {
     repo: location.source,
@@ -251,7 +254,12 @@ function findConfig(checkout: string, relative: string, forRules: boolean): stri
   return config;
 }
 
-function measureFlag(entry: string, baseline: number, cwd: string, run: Runner): FlagMeasurement {
+function measureFlag(
+  entry: string,
+  baseline: number,
+  location: { cwd: string; root: string },
+  run: Runner,
+): FlagMeasurement {
   const [flag, raw] = splitEntry(entry);
   const value = raw === undefined ? true : parseJson(raw, entry);
   if (
@@ -265,14 +273,14 @@ function measureFlag(entry: string, baseline: number, cwd: string, run: Runner):
   if (typeof value !== "boolean" && typeof value !== "string" && typeof value !== "number") {
     throw new Error(`Invalid value for ${flag}. Use a JSON string, number, or boolean.`);
   }
-  const count = compilerCount([`--${flag}`, String(value)], cwd, run);
+  const count = compilerCount([`--${flag}`, String(value)], location.cwd, location.root, run);
   return { flag, value, count, delta: count - baseline };
 }
 
 const compilerScript = fileURLToPath(new URL("./compiler-diagnostics.ts", import.meta.url));
 
-function compilerCount(args: string[], cwd: string, run: Runner): number {
-  const result = run("node", [compilerScript, ...args], cwd);
+function compilerCount(args: string[], cwd: string, root: string, run: Runner): number {
+  const result = run("node", [compilerScript, root, ...args], cwd);
   if (result.stdout.trimStart().startsWith("{")) {
     const output = object(parseJson(result.stdout, "tsrs diagnostic result"));
     if (result.status === 0 && typeof output.count === "number") return output.count;
