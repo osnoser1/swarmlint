@@ -24,12 +24,20 @@ Add this instruction to the repository's agent guidance:
 > basis for termination.
 
 Scope any runner state to the session or worktree that started the service.
+A pidfile can record the PID, with an owner check before signaling. A runner
+can also create and track a process group with `setsid` or a detached `spawn`,
+then stop that owned group with `kill -- -<owned-pgid>`.
+
+Install the [agent command guard](../../docs/agent-command-guard.md) for
+Bash calls; see [process/agent-command-guards](agent-command-guards.md) for
+its coverage and limitations.
 
 ## Message contract
 
-Identify the ambiguous process selection and ask the agent to use the stop
-command of the runner that started it. If ownership is unknown, ask the agent
-to identify the owner before signaling.
+For a blocked process signal, `swarmready-agent-guard` emits one stderr
+line identifying the blocked command segment and the shared host risk. It
+directs the agent to stop only a process it started with `kill <recorded-pid>`
+or `kill -- -<owned-pgid>`.
 
 ## Evidence
 
