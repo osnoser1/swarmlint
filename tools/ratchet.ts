@@ -59,21 +59,23 @@ const scanOptions = [
 ];
 
 function validateRule(rule: string, root: string): string {
-  const result = runCommand(process.execPath, [oxlint, "--rules", "--threads=1"], root);
+  const result = runCommand(
+    process.execPath,
+    [oxlint, "--rules", "--format=json", "--threads=1"],
+    root,
+  );
   if (result.status !== 0) {
     throw new Error(
       "Could not list native rules. Run pnpm install --frozen-lockfile and rerun oxlint --rules.",
     );
   }
-  const activeRules = result.stdout.split("\n").flatMap((line) => {
-    const match = /^(?:✅)? +([\w-]+) ([\w-]+)$/u.exec(line);
-    if (match === null) return [];
-    const [, plugin, name] = match;
-    if (plugin === undefined || (plugin !== "eslint" && !plugins.includes(plugin))) return [];
-    return rule === name || rule === `${plugin}/${name}` ? [`${plugin}/${name}`] : [];
-  });
-  const qualified = activeRules[0];
-  if (qualified !== undefined && probeRule(rule, root)) return qualified;
+  const rules = JSON.parse(result.stdout) as { scope: string; value: string }[];
+  const match = rules.find(
+    ({ scope, value }) =>
+      (scope === "eslint" || plugins.includes(scope)) &&
+      (rule === value || rule === `${scope}/${value}`),
+  );
+  if (match !== undefined && probeRule(rule, root)) return `${match.scope}/${match.value}`;
   throw new Error(
     `--rule ${JSON.stringify(rule)} is not an active native rule for this scan. Run oxlint --rules and choose a file-local rule from eslint, ${plugins.join(", ")}.`,
   );

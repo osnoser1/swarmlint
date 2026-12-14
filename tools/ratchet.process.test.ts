@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -104,6 +105,24 @@ await test("rejects unknown or inactive rules before scanning", (t) => {
     assert.match(invalid.stderr, /oxlint --rules/u);
   }
   assert.deepEqual(check("HEAD", repo, "eslint/no-console"), { status: 0, stdout: "", stderr: "" });
+});
+
+await test("accepts a native rule without Oxlint agent environment variables", (t) => {
+  const { root, repo, commit, write } = fixture(t);
+  write("clean.ts", "export {};\n");
+  const base = commit("Initial source");
+  write("clean.ts", "export const value = 1;\n");
+  commit("Change clean source");
+
+  const result = spawnSync(process.execPath, [script, "--base", base, "--rule", "no-debugger"], {
+    cwd: repo,
+    encoding: "utf8",
+    env: { PATH: process.env["PATH"], HOME: root },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
 });
 
 await test("identifies each file unscannable at the base or HEAD", (t) => {
