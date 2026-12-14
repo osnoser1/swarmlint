@@ -86,14 +86,26 @@ function parseFragment(file: string, content: string): Fragment {
       (line) =>
         !line.startsWith("- ") ||
         line.includes("<!--") ||
-        /^- (?:TODO\b|TBD\b|\.\.\.$)/iu.test(line) ||
+        placeholderBullet(line) ||
         wordCount(line) < 3,
     )
   )
     throw new Error(
-      `${file}: write changelog bullets with at least three words each. ${fragmentHelp}`,
+      `${file}: write changelog bullets with at least three meaningful words, without placeholders or HTML tags. ${fragmentHelp}`,
     );
   return { file, level: levels.indexOf(bump), section, bullets };
+}
+
+function placeholderBullet(line: string): boolean {
+  const text = line.slice(2).replaceAll(/\s+/gu, " ").trim();
+  const outsideCode = text.replaceAll(/(`+).*?\1/gu, "");
+  const tokens = text.split(" ");
+  return (
+    /\b(?:TODO|TBD|FIXME|XXX)\b/iu.test(text) ||
+    text.startsWith("...") ||
+    (tokens.every((token) => token.length === 1) && new Set(tokens).size === 1) ||
+    /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*?)?\s*\/?>/iu.test(outsideCode)
+  );
 }
 
 function wordCount(text: string): number {

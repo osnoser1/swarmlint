@@ -173,6 +173,46 @@ await test("rejects placeholder and malformed release notes in staged fragments"
   assert.equal(ok("--base", "HEAD"), "");
 });
 
+await test("rejects placeholders through changes:add and staged fragment checks", (t) => {
+  const { root, git, write, ok, fails } = fixture(t);
+  write(
+    "package.json",
+    '{"type":"module","scripts":{"changes:add":"node tools/release-fragments.ts --add"}}\n',
+  );
+  const file = ok("--add", "patch", "Fixed", "Repair release output.");
+  for (const summary of [
+    " TODO fix this later",
+    "(TODO) fix this later",
+    "... and more text",
+    "x x x",
+    "<div>foo</div>",
+    "Fix FIXME later now",
+    "XXX repair this later",
+    "tbd repair this later",
+  ]) {
+    const added = runCommand(
+      "pnpm",
+      ["--config.verify-deps-before-run=false", "changes:add", "patch", "Fixed", summary],
+      root,
+    );
+    assert.notEqual(added.status, 0, summary);
+    assert.match(added.stdout + added.stderr, /changelog bullets.*pnpm changes:add/u);
+    write(file, `---\nbump: patch\nsection: Fixed\n---\n\n- ${summary}\n`);
+    git("add", "--", file);
+    fails(/changelog bullets.*pnpm changes:add/u, "--base", "HEAD");
+  }
+  const summary = "Allow `--base <ref>` for autodetect support.";
+  const added = runCommand(
+    "pnpm",
+    ["--config.verify-deps-before-run=false", "changes:add", "patch", "Fixed", summary],
+    root,
+  );
+  assert.equal(added.status, 0, added.stderr);
+  write(file, `---\nbump: patch\nsection: Fixed\n---\n\n- ${summary}\n`);
+  git("add", "--", file);
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
 await test("diagnoses a stale generated release against the proposed merge parent", (t) => {
   const { git, commit, ok, fails } = fixture(t);
   ok("--add", "patch", "Fixed", "Repair release output.");
