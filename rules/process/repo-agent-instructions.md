@@ -37,16 +37,22 @@ path and the discovery convention it should use.
 ## Evidence
 
 Swarmready #11 records the cost of oversized instruction files. A sibling
-repo's PR #1714 describes convention-based parallel boundaries. Another
-sibling repo's PR #814 measured six out of ten merge-queue conflict ejections
-from a single shared baseline.
+repo's PR #1714 describes convention-based parallel boundaries. [OpenAI's
+harness engineering account](https://openai.com/index/harness-engineering/)
+recommends an approximately 100-line index to focused documents. In an
+[empirical study](https://arxiv.org/abs/2602.11988), repository-level context
+files increased inference cost by over 20% on average without generally
+improving task success; this is not a measurement of this routing pattern.
 
 ## Cost
 
-A sibling repo's routing file measured 53 lines and 6,031 bytes. That root
-file is loaded for every task, plus the instructions for the chosen route.
-At four bytes per token, the root file is approximately 1,500 tokens before
-any routed reading. The pattern adds no validation process.
+On 2026-12-14, a sibling repo's root routing file measured 53 lines and
+6,031 bytes. That root file is loaded for every task, plus the instructions
+for the chosen route. At an illustrative four bytes per token, the root file
+is approximately 1,500 tokens before any routed reading. Keep linked documents
+focused and short enough for their task; split lengthy procedures by stable
+heading or task so agents can read only the relevant section. Their loaded
+content adds to the token cost. The pattern adds no validation process.
 
 ## Exceptions
 
