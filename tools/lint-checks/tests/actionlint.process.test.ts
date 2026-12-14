@@ -135,3 +135,29 @@ await test("actionlint offline guidance names the default cache and one rerun co
   assert.equal(defaultOffline.stderr.match(/node tools\/lint-checks\/actionlint\.ts/gu)?.length, 1);
   assert.doesNotMatch(defaultOffline.stderr, /with tar/u);
 });
+
+await test("configures the timeout for every offline download attempt", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "actionlint-timeout-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, ".github/workflows"), { recursive: true });
+  await writeFile(path.join(root, ".github/workflows/test.yml"), "on: push\n");
+  const mock = path.join(root, "mock.mjs");
+  await writeFile(
+    mock,
+    'const original = AbortSignal.timeout; AbortSignal.timeout = (ms) => { if (ms !== 9000) throw new Error(`wrong timeout ${ms}`); return original(ms); }; globalThis.fetch = async () => { throw new Error("offline"); };',
+  );
+  const runner = fileURLToPath(new URL("../actionlint.ts", import.meta.url));
+  const result = spawnSync(process.execPath, ["--import", mock, runner], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      SWARMREADY_ACTIONLINT_CACHE: path.join(root, "cache"),
+      SWARMREADY_ACTIONLINT_TIMEOUT_MS: "9000",
+    },
+    timeout: 10000,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /offline/u);
+  assert.match(result.stderr, /SWARMREADY_ACTIONLINT_TIMEOUT_MS/u);
+});

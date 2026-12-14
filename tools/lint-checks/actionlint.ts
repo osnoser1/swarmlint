@@ -32,10 +32,17 @@ function verified(bytes: Buffer, checksum: string): boolean {
 }
 
 async function download(archive: string, checksum: string, cache: string): Promise<Buffer> {
+  const configuredTimeout = process.env.SWARMREADY_ACTIONLINT_TIMEOUT_MS;
+  const timeout = configuredTimeout === undefined ? 2500 : Number(configuredTimeout);
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 4294967295) {
+    throw new DownloadError(
+      `Set SWARMREADY_ACTIONLINT_TIMEOUT_MS to an integer from 1 to 4294967295 milliseconds and run ${rerun}.`,
+    );
+  }
   const url = `https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}`;
   for (let attempt = 1; ; attempt++) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(2500) });
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error(`HTTP ${response.status} downloading ${archive}`);
@@ -47,7 +54,7 @@ async function download(archive: string, checksum: string, cache: string): Promi
       const backoff = retryDelays[attempt - 1];
       if (backoff === undefined) {
         throw new DownloadError(
-          `Download failed (${String(error)}). Save ${url} in ${JSON.stringify(path.resolve(cache))} and run ${rerun}.`,
+          `Download failed (${String(error)}). Save ${url} in ${JSON.stringify(path.resolve(cache))} or set SWARMREADY_ACTIONLINT_TIMEOUT_MS to a longer per-attempt timeout, then run ${rerun}.`,
         );
       }
       await delay(backoff);
