@@ -51,7 +51,13 @@ function fixture(t: TestContext) {
     return result.stderr.trim();
   }
   mkdirSync(path.join(root, "tools"));
-  for (const file of ["release-fragments.ts", "release-inputs.ts", "git.ts", "diagnostic.ts"])
+  for (const file of [
+    "release-fragments.ts",
+    "release-fragment-parser.ts",
+    "release-inputs.ts",
+    "git.ts",
+    "diagnostic.ts",
+  ])
     cpSync(new URL(file, import.meta.url), path.join(root, "tools", file));
   symlinkSync(
     fileURLToPath(new URL("../node_modules", import.meta.url)),
