@@ -56,6 +56,12 @@ async function main(): Promise<void> {
 
   const results = await Promise.all(cheapGates.map(run));
   if (results.every(({ status }) => status === 0)) results.push(await run("test"));
+  const lint = results.find(({ check, status }) => check === "lint" && status === 0);
+  const advisories =
+    lint?.stderr
+      .split(/\r?\n/u)
+      .filter((line) => /(?:^|: )swarmready-check\(line-headroom\): /u.test(line)) ?? [];
+  for (const advisory of advisories) console.error(advisory);
   const exitCode = await reportResults(results, temp, timeout, json);
   if (!json && exitCode === 0) {
     console.log(

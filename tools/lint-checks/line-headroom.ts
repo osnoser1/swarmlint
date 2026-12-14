@@ -1,0 +1,242 @@
+import { lstatSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { parseOptions, singleLine } from "../diagnostic.ts";
+import { runCommand, runCommandAsync } from "../git.ts";
+
+const check = "swarmready-check(line-headroom)";
+const usage = "node tools/lint-checks/line-headroom.ts [--base <ref>] [--max <lines>]";
+const sourceExtension = /\.[cm]?[jt]sx?$/u;
+const hashTimeout = 1_000;
+// Git can run clean filters while listing changes; never let one block lint.
+const gitTimeout = 10_000;
+
+const oxlint = fileURLToPath(new URL("../../node_modules/oxlint/bin/oxlint", import.meta.url));
+
+type MaxLines = string | [string, ({ max?: number } | number)?];
+interface OxlintConfig {
+  rules?: { "max-lines"?: MaxLines };
+  overrides?: (Pick<OxlintConfig, "rules"> & { files: string[]; excludeFiles?: string[] })[];
+}
+
+function loadConfig(root: string): OxlintConfig {
+  const result = runCommand(process.execPath, [oxlint, "--print-config"], root);
+  if (result.status !== 0) {
+    throw new Error(
+      "Skipped: could not read Oxlint configuration. Run pnpm lint to diagnose it or pass --max.",
+    );
+  }
+  return JSON.parse(result.stdout) as OxlintConfig;
+}
+
+function configuredLimit(config: OxlintConfig, file: string): number | undefined {
+  // Oxlint 1.97 prints normalized globs and keeps overrides in application order.
+  let rule = config.rules?.["max-lines"];
+  for (const override of config.overrides ?? []) {
+    const candidate = override.rules?.["max-lines"];
+    if (
+      candidate !== undefined &&
+      override.files.some((glob) => path.posix.matchesGlob(file, glob)) &&
+      override.excludeFiles?.some((glob) => path.posix.matchesGlob(file, glob)) !== true
+    ) {
+      rule = candidate;
+    }
+  }
+  const severity = typeof rule === "string" ? rule : rule?.[0];
+  if (severity === undefined || severity === "allow") return undefined;
+  if (typeof rule === "string") return 300;
+  const option = rule?.[1];
+  return typeof option === "number" ? option : (option?.max ?? 300);
+}
+
+// An exact rename keeps its source path so the caller can skip it only when the limit is unchanged.
+interface Change {
+  file: string;
+  from?: string;
+  blob?: string;
+}
+
+async function changedSources(root: string, base: string | undefined): Promise<Change[]> {
+  const ref = base ?? "origin/main";
+  const common = await boundedGit(root, ["merge-base", "--", "HEAD", ref]);
+  if (common.status !== 0) {
+    throw new Error(
+      `skipped: no Git merge base for ${ref}. In a Git checkout, run git fetch origin main (deepen shallow history if needed) or pass --base <available-ref>.`,
+    );
+  }
+  const comparison = ["--no-relative", "--find-renames=100%", "-z", common.stdout.trim(), "--"];
+  const fields = (
+    await readDiff(root, ["--raw", "--no-abbrev", "--diff-filter=AMRT", ...comparison])
+  )
+    .split("\0")
+    .filter(Boolean);
+  const changes: Change[] = [];
+  for (let index = 0; index < fields.length;) {
+    // Raw entries: ":<old mode> <new mode> <old blob> <new blob> <status>", then one or two paths.
+    const [, , blob = "", , status = ""] = (fields[index] ?? "").split(" ");
+    if (status.startsWith("R")) {
+      changes.push({ from: fields[index + 1] ?? "", file: fields[index + 2] ?? "", blob });
+      index += 3;
+    } else {
+      changes.push({ file: fields[index + 1] ?? "" });
+      index += 2;
+    }
+  }
+  const listed = await boundedGit(root, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  if (listed.status !== 0)
+    throw new Error("skipped: Git could not list untracked files. Check git status and retry.");
+  const untracked = listed.stdout
+    .split("\0")
+    .filter(isSource)
+    .filter(
+      (file) => lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isFile() === true,
+    );
+  const added = untracked.length === 0 ? [] : await untrackedAdditions(root, comparison, untracked);
+  const unique = new Map<string, Change>();
+  const verified = await verifyRenames(root, [...changes, ...added]);
+  for (const change of verified)
+    if (isSource(change.file) && !unique.has(change.file)) unique.set(change.file, change);
+  return [...unique.values()].sort((left, right) => (left.file < right.file ? -1 : 1));
+}
+
+async function boundedGit(root: string, args: string[]) {
+  const result = await runCommandAsync("git", args, root, gitTimeout);
+  if (result.timedOut) {
+    throw new Error(
+      `skipped: git ${args[0]} did not finish within ${gitTimeout / 1000} s, often a blocking clean filter in .gitattributes. Run git status to find it, fix the filter, then rerun pnpm lint.`,
+    );
+  }
+  return result;
+}
+
+async function readDiff(root: string, args: string[]): Promise<string> {
+  const diff = await boundedGit(root, ["diff", ...args]);
+  if (diff.status !== 0)
+    throw new Error("skipped: Git could not list changed paths. Check git status and retry.");
+  return diff.stdout;
+}
+
+function isSource(file: string): boolean {
+  return sourceExtension.test(file) && !file.startsWith("packages/swarmready/dist/");
+}
+
+async function untrackedAdditions(
+  root: string,
+  comparison: string[],
+  files: string[],
+): Promise<Change[]> {
+  // Git diff detects staged moves. Pair unstaged destinations with deleted blobs once each.
+  const deleted = (await readDiff(root, ["--raw", "--no-abbrev", "--diff-filter=D", ...comparison]))
+    .split("\0")
+    .flatMap((entry, index, entries) => {
+      const blob =
+        index % 2 === 0 ? /^:100[67]\d{2} 000000 ([a-f0-9]+) /u.exec(entry)?.[1] : undefined;
+      return blob === undefined ? [] : [{ blob, path: entries[index + 1] ?? "" }];
+    });
+  const plain = files.map((file) => ({ file }));
+  if (deleted.length === 0) return plain;
+  const hashes = await hashFiles(root, files, []);
+  if (hashes === undefined) return plain;
+  return files.map((file, index) => {
+    const old = deleted.findIndex(({ blob }) => blob === hashes[index]);
+    if (old === -1) return { file };
+    const pair = deleted.splice(old, 1)[0];
+    return pair === undefined ? { file } : { file, from: pair.path, blob: pair.blob };
+  });
+}
+
+// Git pairs renames after clean filters; skip a rename only if the raw bytes still match.
+async function verifyRenames(root: string, changes: Change[]): Promise<Change[]> {
+  const renamed = changes.filter((change) => change.from !== undefined);
+  if (renamed.length === 0) return changes;
+  const hashes = await hashFiles(
+    root,
+    renamed.map(({ file }) => file),
+    ["--no-filters"],
+  );
+  const exact = new Set(
+    renamed.filter((change, index) => hashes?.[index] === change.blob).map(({ file }) => file),
+  );
+  return changes.map((change) =>
+    change.from === undefined || exact.has(change.file) ? change : { file: change.file },
+  );
+}
+
+async function hashFiles(
+  root: string,
+  files: string[],
+  options: string[],
+): Promise<string[] | undefined> {
+  // --stdin-paths accepts C-quoted paths, including names containing newlines.
+  const input = files
+    .map(
+      (file) =>
+        `"${file.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"\n`,
+    )
+    .join("");
+  const hash = await runCommandAsync("git", ["hash-object", ...options, "--stdin-paths"], root, {
+    timeout: hashTimeout,
+    input,
+  });
+  const hashes = hash.stdout.trimEnd().split("\n");
+  return hash.status === 0 && hashes.length === files.length ? hashes : undefined;
+}
+
+async function fileLines(file: string): Promise<number> {
+  try {
+    if (!(await lstat(file)).isFile()) return 0;
+    const content = await readFile(file, "utf8");
+    return content === ""
+      ? 0
+      : content.split(/\r\n|[\n\r\u2028\u2029]/u).length -
+          Number(/[\n\r\u2028\u2029]$/u.test(content));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
+}
+
+async function main(): Promise<void> {
+  const { values } = parseOptions(
+    { options: { base: { type: "string" }, max: { type: "string" } } },
+    usage,
+  );
+  const root = process.cwd();
+  const max = values.max === undefined ? undefined : Number(values.max);
+  if (max !== undefined && (!Number.isSafeInteger(max) || max < 1)) {
+    throw new Error(`Set --max to a positive integer. Usage: ${usage}`);
+  }
+  let config: OxlintConfig | undefined;
+  const limitFor = (file: string) => max ?? configuredLimit((config ??= loadConfig(root)), file);
+  for (const { file, from } of await changedSources(root, values.base)) {
+    let lines: number;
+    try {
+      lines = await fileLines(path.join(root, file));
+    } catch (error) {
+      const reason = (error as NodeJS.ErrnoException).code ?? "read error";
+      console.error(
+        `${singleLine(file)}: ${check}: skipped, cannot read the file (${reason}). Restore read access or remove the file, then rerun pnpm lint.`,
+      );
+      continue;
+    }
+    if (lines === 0) continue;
+    const limit = limitFor(file);
+    // An exact move under the same limit changes nothing; a move into a new limit is new exposure.
+    if (from !== undefined && isSource(from) && limitFor(from) === limit) continue;
+    if (limit !== undefined && lines >= Math.ceil(limit * 0.9)) {
+      console.error(
+        `${singleLine(file)}: ${check}: ${lines}/${limit} lines (90% threshold reached). Split by responsibility: move a cohesive block and its helpers into a sibling module and import it here.`,
+      );
+    }
+  }
+}
+
+if (import.meta.main) {
+  await main().catch((error: unknown) =>
+    console.error(
+      `${check}: ${singleLine(error instanceof Error ? error.message : String(error))}`,
+    ),
+  );
+}
