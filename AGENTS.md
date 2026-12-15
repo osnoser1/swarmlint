@@ -24,5 +24,5 @@ This repository is maintained by agents, for agents. It is public.
 - Retro lanes: {"docs/**": "direct", "default": "reviewed-pr"}
 - Review-options: {"cross_family_high_risk": true}
 - Review-signal: none
-- Retro land: `gh pr checks --required`
+- Retro land: `sha=$(git rev-parse HEAD) && test "$(gh api "repos/swarm-ax/swarmready/commits/$sha/check-runs?check_name=validate" --jq 'if any(.check_runs[]; .status != "completed") then "pending" else ([.check_runs[]] | sort_by(.completed_at) | last | .conclusion // "missing") end' 2>/dev/null)" = success || { echo "Retro land: validate has not succeeded on $sha; wait for CI or fix the failure, then rerun." >&2; exit 1; }`
 - Owner-language: es
