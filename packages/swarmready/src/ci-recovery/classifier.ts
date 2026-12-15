@@ -16,6 +16,16 @@ export interface FailureSignature {
 export interface FailureSample {
   readonly complete: boolean;
   readonly logs: readonly (string | null)[];
+  readonly jobSteps?: readonly (readonly (JobStep | null)[])[];
+}
+
+export interface JobStep {
+  readonly name: string;
+  readonly number: number;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly started_at: string | null;
+  readonly completed_at: string | null;
 }
 
 export interface FailureResult {
@@ -61,42 +71,109 @@ const signatures: readonly FailureSignature[] = [
   },
 ];
 
-const timestamp = /^\uFEFF?(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z )?/u;
+const timestamp = /^\uFEFF?(?:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z )?/u;
 const errorPrefix = "##[error]";
+const runGroup = "##[group]Run ";
+const postCleanup = "Post job cleanup.";
+const jobCleanup = "Cleaning up orphan processes";
 const nonzeroExit = /^Process completed with exit code -?[1-9]\d*\.?\s*$/u;
+const functionalFailure = /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b)/u;
 const stableTestId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/u;
 
-function failingSteps(log: string): string[][] {
-  const failed: string[][] = [];
-  let output: string[] | undefined;
+interface LogStep {
+  readonly header: string;
+  readonly time: number;
+  readonly output: string[];
+  hasError: boolean;
+}
+
+function logSteps(log: string, hasTimeline: boolean): LogStep[] | null {
+  const steps: LogStep[] = [];
+  let step: LogStep | undefined;
   let headerOpen = false;
-  let sawNonzeroExit = false;
-  let endedWithError = false;
+  let ended = false;
   for (const raw of log.split(/\r?\n/u)) {
-    const line = raw.replace(timestamp, "");
-    const startsStep = line.startsWith("##[group]Run ");
-    if (startsStep || line === "Post job cleanup." || line === "Cleaning up orphan processes") {
-      if (headerOpen) return [];
-      if ((sawNonzeroExit || endedWithError) && output !== undefined) failed.push(output);
-      output = startsStep ? [] : undefined;
-      headerOpen = startsStep;
-      sawNonzeroExit = false;
-      endedWithError = false;
+    const prefix = timestamp.exec(raw);
+    const line = raw.slice(prefix?.[0].length ?? 0);
+    const startsRun = line.startsWith(runGroup);
+    if (startsRun || line === postCleanup || line === jobCleanup) {
+      if (headerOpen || ended) return null;
+      if (line === jobCleanup) {
+        ended = true;
+        step = undefined;
+      } else {
+        step = {
+          header: line,
+          time: Date.parse(`${prefix?.[1]}Z`),
+          output: [],
+          hasError: false,
+        };
+        steps.push(step);
+        headerOpen = startsRun;
+      }
     } else if (headerOpen) {
       headerOpen = line !== "##[endgroup]";
     } else if (line.trim() !== "" && !line.startsWith("##[group]") && line !== "##[endgroup]") {
       const isError = line.startsWith(errorPrefix);
       const message = isError ? line.slice(errorPrefix.length) : line;
-      const isExit = nonzeroExit.test(message);
-      if ((isError || isExit) && output === undefined) return [];
-      sawNonzeroExit ||= isExit;
-      endedWithError = isError;
-      output?.push(message);
+      const isFailure = isError || nonzeroExit.test(message);
+      if (step === undefined && isFailure) return null;
+      if (step !== undefined) {
+        step.hasError ||= isFailure;
+        step.output.push(message);
+      }
     }
   }
-  if (headerOpen) return [];
-  if ((sawNonzeroExit || endedWithError) && output !== undefined) failed.push(output);
-  return failed;
+  return headerOpen || (hasTimeline && !ended) ? null : steps;
+}
+
+function failedLogSteps(log: string, timeline: readonly (JobStep | null)[] | undefined): LogStep[] {
+  const steps = logSteps(log, timeline !== undefined);
+  if (steps === null) return [];
+  if (timeline === undefined) {
+    if (steps.some(({ header, hasError }) => header.startsWith(runGroup) && !hasError)) return [];
+    return steps.filter(({ hasError }) => hasError);
+  }
+
+  // The jobs API supplies conclusions and execution order, including steps with custom names.
+  let previousNumber = 0;
+  let index = 0;
+  const failing: LogStep[] = [];
+  for (const [position, step] of timeline.entries()) {
+    if (
+      step === null ||
+      typeof step.name !== "string" ||
+      !Number.isSafeInteger(step.number) ||
+      step.number <= previousNumber ||
+      step.status !== "completed"
+    )
+      return [];
+    previousNumber = step.number;
+    if (step.conclusion === "skipped") continue;
+    const failed = step.conclusion === "failure" || step.conclusion === "timed_out";
+    if (!failed && step.conclusion !== "success") return [];
+    if (
+      (position === 0 && step.name === "Set up job") ||
+      (position === timeline.length - 1 && step.name === "Complete job")
+    ) {
+      if (failed) return [];
+      continue;
+    }
+
+    const logged = steps[index++];
+    const start = Date.parse(step.started_at ?? "");
+    const end = Date.parse(step.completed_at ?? "");
+    const isPost = step.name.startsWith("Post ");
+    if (
+      logged === undefined ||
+      !(start <= logged.time && logged.time <= end) ||
+      (isPost ? logged.header !== postCleanup : !logged.header.startsWith(runGroup)) ||
+      (step.name.startsWith("Run ") && logged.header !== `##[group]${step.name}`)
+    )
+      return [];
+    if (failed) failing.push(logged);
+  }
+  return index === steps.length ? failing : [];
 }
 
 function resultFor(
@@ -150,7 +227,12 @@ export function parseSignatures(input: unknown): FailureSignature[] {
 function classifyStep(lines: readonly string[], table: readonly FailureSignature[]) {
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
+  let sawTransient = false;
   for (const line of lines) {
+    const hadTransient = sawTransient;
+    if (hadTransient && functionalFailure.test(line)) {
+      return { classification: "functional-defect" as const, ids: [], testIds };
+    }
     for (const { id, classification, pattern } of table) {
       const match = pattern.exec(line);
       if (match === null) continue;
@@ -159,6 +241,10 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
         if (testId === undefined || !stableTestId.test(testId)) continue;
         testIds.add(testId);
       }
+      if (classification === "functional-defect" && hadTransient) {
+        return { classification, ids: [id], testIds };
+      }
+      sawTransient ||= classification !== "functional-defect";
       const ids = matched.get(classification) ?? new Set<string>();
       ids.add(id);
       matched.set(classification, ids);
@@ -176,6 +262,7 @@ export function classifyFailure(
   if (
     !sample.complete ||
     sample.logs.length === 0 ||
+    (sample.jobSteps !== undefined && sample.jobSteps.length !== sample.logs.length) ||
     sample.logs.some((log) => log === null || log.trim() === "")
   ) {
     return resultFor("functional-defect", false, [], []);
@@ -189,11 +276,15 @@ export function classifyFailure(
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
   let undelimited = false;
-  for (const log of sample.logs) {
-    const steps = failingSteps(log ?? "");
+  for (const [index, log] of sample.logs.entries()) {
+    const timeline = sample.jobSteps?.[index];
+    if (sample.jobSteps !== undefined && !Array.isArray(timeline)) {
+      return resultFor("functional-defect", false, [], []);
+    }
+    const steps = failedLogSteps(log ?? "", timeline);
     undelimited ||= steps.length === 0;
-    for (const lines of steps) {
-      const step = classifyStep(lines, table);
+    for (const { output } of steps) {
+      const step = classifyStep(output, table);
       const ids = matched.get(step.classification) ?? new Set<string>();
       for (const id of step.ids) ids.add(id);
       matched.set(step.classification, ids);

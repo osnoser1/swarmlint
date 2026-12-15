@@ -84,8 +84,6 @@ await test("missing, blank, and explicitly partial samples fail closed", () => {
 await test("test IDs are validated, deduplicated and sorted", () => {
   const logs = [
     fixture("intermittent-test"),
-    "##[group]Run passing-test\n##[endgroup]\n##[error]SWARMREADY_INTERMITTENT_TEST ignored.test.js\nPassed after retry\n" +
-      failedStep("SWARMREADY_INTERMITTENT_TEST a/test.js::opens"),
     failedStep(
       "SWARMREADY_INTERMITTENT_TEST a/test.js::opens\nSWARMREADY_INTERMITTENT_TEST @invalid-id",
     ),
@@ -129,5 +127,43 @@ await test("consumer signatures extend the defaults and require valid records", 
   );
   assert.throws(() =>
     parseSignatures([{ id: "custom", classification: "unknown", pattern: "abc" }]),
+  );
+});
+
+await test("an error followed by more output still marks the step as failed", () => {
+  const log =
+    failedStep("npm error code ECONNRESET") +
+    "##[group]Run reporter\n##[endgroup]\n##[error]3 tests failed\nUploading report\n";
+  assert.equal(
+    classifyFailure({ complete: true, logs: [log] }).classification,
+    "functional-defect",
+  );
+});
+
+await test("a nested Run group cannot hide earlier output from the failing step", () => {
+  const log = failedStep(
+    "AssertionError: wrong result\n##[group]Run diagnostics\n##[endgroup]\nnpm error code ECONNRESET",
+  );
+  assert.equal(
+    classifyFailure({ complete: true, logs: [log] }).classification,
+    "functional-defect",
+  );
+});
+
+await test("a later assertion vetoes a transient signature in the same step", () => {
+  const log = failedStep("npm error code ECONNRESET\nAssertionError: wrong result");
+  assert.equal(
+    classifyFailure({ complete: true, logs: [log] }).classification,
+    "functional-defect",
+  );
+});
+
+await test("log-only samples cannot ignore a final step with no conclusion marker", () => {
+  const log =
+    failedStep("npm error code ECONNRESET") +
+    "##[group]Run tests\n##[endgroup]\nAssertionError: wrong result\n";
+  assert.equal(
+    classifyFailure({ complete: true, logs: [log] }).classification,
+    "functional-defect",
   );
 });

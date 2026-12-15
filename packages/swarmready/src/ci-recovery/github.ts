@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import { classifyFailure, parseSignatures } from "./classifier.ts";
-import type { FailureClass, FailureSignature } from "./classifier.ts";
+import type { FailureClass, FailureSignature, JobStep } from "./classifier.ts";
 
 interface Run {
   readonly id: number;
@@ -31,6 +31,7 @@ interface PullRequest {
 
 interface Job {
   readonly id: number;
+  readonly steps?: readonly JobStep[];
   readonly status: string;
   readonly conclusion: string | null;
 }
@@ -86,23 +87,26 @@ async function collectLogs(
   request: Request,
   run: string,
   download: DownloadLog,
-): Promise<string[] | null> {
+): Promise<{ logs: string[]; jobSteps: (readonly JobStep[])[] } | null> {
   const jobs = await failedJobs(request, run);
   if (jobs === null) return null;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const logs = [];
+  const jobSteps: (readonly JobStep[])[] = [];
   let remaining = sampleBytes;
   for (const job of jobs) {
+    if (!Array.isArray(job.steps) || job.steps.length === 0) return null;
     try {
       const bytes = await download(job.id, remaining);
       if (bytes === null || bytes.length > remaining) return null;
       remaining -= bytes.length;
       logs.push(decoder.decode(bytes));
+      jobSteps.push(job.steps);
     } catch {
       return null;
     }
   }
-  return logs;
+  return { logs, jobSteps };
 }
 
 async function reportTests(
@@ -169,7 +173,7 @@ async function headSkipReason(run: Run, branch: string, request: Request): Promi
     }
     return head.sha === run.head_sha ? null : `PR #${pr} now has head ${head.sha}`;
   }
-  if (run.event === "push") {
+  if (run.event === "push" || run.event === "merge_group") {
     const { commit } = await readJson<{ commit: { sha: string } }>(
       request,
       `/branches/${encodeURIComponent(branch)}`,
@@ -177,6 +181,7 @@ async function headSkipReason(run: Run, branch: string, request: Request): Promi
     if (!commitSha.test(commit.sha)) return "the current branch head could not be verified";
     return commit.sha === run.head_sha ? null : `the branch now has head ${commit.sha}`;
   }
+  if (run.event === "schedule" || run.event === "workflow_dispatch") return null;
   return "the run was triggered by an unsupported event";
 }
 
@@ -243,8 +248,11 @@ export async function recover(
   const run = await readJson<Run>(request, path);
   if (!isFirstFailure(run, options)) return;
 
-  const logs = await collectLogs(request, path, download);
-  const result = classifyFailure({ complete: logs !== null, logs: logs ?? [] }, options.signatures);
+  const sample = await collectLogs(request, path, download);
+  const result = classifyFailure(
+    sample === null ? { complete: false, logs: [] } : { complete: true, ...sample },
+    options.signatures,
+  );
   if (
     result.classification === "functional-defect" ||
     !(options.retryClasses ?? transientClasses).includes(result.classification)
