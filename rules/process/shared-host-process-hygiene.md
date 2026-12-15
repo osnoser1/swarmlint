@@ -23,6 +23,8 @@ Add this instruction to the repository's agent guidance:
 > and tracks that group. Avoid name, command-line, and port matches as a
 > basis for termination.
 
+For non-process resources and cleanup, see [worktree ownership](worktree-owned-resources.md).
+
 Scope any runner state to the session or worktree that started the service.
 A pidfile can record the PID, with an owner check before signaling. A runner
 can also create and track a process group with `setsid` or a detached `spawn`,

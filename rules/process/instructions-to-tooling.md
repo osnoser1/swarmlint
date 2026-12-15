@@ -58,6 +58,9 @@ budget. Treat **Guard**, **Capability**, and **Supporting** forms separately:
   independent enforcement. Run an explicit cleanup pass to delete prose made
   redundant by the tool; prose does not shrink automatically on conversion.
 
+For teardown capabilities and reaping, see [worktree retirement](worktree-retire-command.md)
+and [owned resources](worktree-owned-resources.md).
+
 ## Message contract
 
 Stay silent on success, except where a compact one-line receipt is part of an
