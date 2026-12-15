@@ -24,9 +24,13 @@ async function fixture(t: TestContext): Promise<string> {
 
   async function commit(day: string, hour: string, files: string[]): Promise<void> {
     const contents: Record<string, string> = {
-      "items.yaml": `- "${day} ${hour}"\n`,
+      "items.yaml": `- id: item-${day}-${hour}\n`,
       "src/index.ts": `export * from "./module-${day}-${hour}.js";\n`,
-      "items.json": JSON.stringify([`${day} ${hour}`]),
+      "items.json": `[\n  { "path": "item-${day}-${hour}" }\n]\n`,
+      "pretty.json": JSON.stringify([{ id: `item-${day}-${hour}` }], null, 2),
+      "nested.json": `[\n  ["${day} ${hour}"]\n]\n`,
+      "brackets.yml": `value:\n  [${day}, ${hour}]\n`,
+      ".github/actions/example/action.yml": `runs:\n  steps:\n    - id: compare\n      run: |\n        [[ ${day} = ${hour} ]]\n`,
       ".github/workflows/validate.yml": `jobs:\n  test:\n    steps:\n      - run: |\n          [[ -n "${day} ${hour}" ]]\n`,
       "settings.json": JSON.stringify({ updated: `${day} ${hour}` }),
     };
@@ -47,12 +51,31 @@ async function fixture(t: TestContext): Promise<string> {
   git(["config", "core.hooksPath", ".git/no-hooks"]);
   await mkdir(join(cwd, "src"));
   await mkdir(join(cwd, ".github", "workflows"), { recursive: true });
-  const shared = ["registry.ts", "src/index.ts", "items.yaml", "items.json", "lint-baseline.json"];
+  await mkdir(join(cwd, ".github", "actions", "example"), { recursive: true });
+  await writeFile(join(cwd, ".gitattributes"), "generated.txt linguist-generated=true\n");
+  const shared = [
+    "registry.ts",
+    "src/index.ts",
+    "items.yaml",
+    "items.json",
+    "pretty.json",
+    "lint-baseline.json",
+  ];
   const ordinary = [
     ".github/workflows/validate.yml",
     "ordinary\nname.ts",
     "settings.json",
     "workspace.test.ts",
+    "nested.json",
+    "brackets.yml",
+    ".github/actions/example/action.yml",
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lockb",
+    "Cargo.lock",
+    "go.sum",
+    "generated.txt",
   ];
   await commit("01", "00", ["spaced.ts", ...ordinary]);
   await commit("04", "00", ["spaced.ts", ...shared, ...ordinary]);
@@ -66,7 +89,8 @@ async function fixture(t: TestContext): Promise<string> {
   await commit("04", "06", ["scratch.ts", ...shared, ...ordinary]);
   await rm(join(cwd, "scratch.ts"));
   await commit("04", "07", ["items.yaml", ...ordinary]);
-  await commit("04", "08", []);
+  await commit("04", "08", ["settings.json"]);
+  await commit("04", "09", ["settings.json"]);
   git(["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
   git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
   git(["switch", "-q", "feature"]);
@@ -83,19 +107,33 @@ await test("reports first-parent bursts and prioritizes shared edit points", asy
   assert.equal(advisory.status, 0, advisory.stderr);
   assert.equal(advisory.stderr, "");
   const lines = advisory.stdout.trimEnd().split("\n");
-  assert.deepEqual(
-    lines.map((line) => line.slice(0, line.indexOf(": "))),
-    [
-      '"items.yaml"',
-      '"items.json"',
-      '"lint-baseline.json"',
-      '"registry.ts"',
-      '"src/index.ts"',
-      '"workspace.test.ts"',
-      '".github/workflows/validate.yml"',
-      '"ordinary\\nname.ts"',
-      '"settings.json"',
-    ],
+  assert.equal(lines[0]?.startsWith('"settings.json": 6 commits'), true);
+  for (const name of ["nested.json", "brackets.yml", ".github/actions/example/action.yml"]) {
+    assert.match(
+      lines.find((line) => line.startsWith(JSON.stringify(name))) ?? "",
+      /If independent items/u,
+    );
+  }
+  for (const name of [
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lockb",
+    "Cargo.lock",
+    "go.sum",
+    "generated.txt",
+  ]) {
+    assert.equal(
+      lines.some((line) => line.startsWith(JSON.stringify(name))),
+      false,
+      name,
+    );
+  }
+  assert.match(advisory.stdout, /"items.json": 4 commits.*independently edited entries/u);
+  assert.match(advisory.stdout, /"pretty.json": 4 commits.*independently edited entries/u);
+  assert.ok(
+    lines.findIndex((line) => line.startsWith('"items.json"')) <
+      lines.findIndex((line) => line.startsWith('"workspace.test.ts"')),
   );
   assert.match(advisory.stdout, /"items.yaml": 5 commits/u);
   assert.match(advisory.stdout, /"lint-baseline.json": 4 commits.*one fragment per source file/u);

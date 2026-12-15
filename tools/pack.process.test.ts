@@ -123,7 +123,10 @@ async function verifyPackedHotspots(cwd: string): Promise<void> {
   const repo = await mkdtemp(path.join(cwd, "hotspots-"));
   assertSuccess(runCommand("git", ["init", "-q", "-b", "main"], repo));
   for (const items of [[1], [1, 2]]) {
-    await writeFile(path.join(repo, "items.json"), JSON.stringify(items));
+    await writeFile(
+      path.join(repo, "items.json"),
+      `[\n${items.map((id) => `  ${JSON.stringify({ id })}`).join(",\n")}\n]\n`,
+    );
     assertSuccess(runCommand("git", ["add", "."], repo));
     assertSuccess(
       runCommand(
