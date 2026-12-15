@@ -1,16 +1,20 @@
 ---
 id: typescript/prefer-promise-reject-errors
 kind: lint
-verdict: adopt
+verdict: discourage
 applies-to: [typescript]
-blocking: true
+blocking: false
 ---
 
 ## Agent failure it prevents
 
 An agent rejects with a string and leaves a neighboring caller without a stack or a conventional error object.
 
+No measured incident shows this failure, so the catalog does not block on it.
+
 ## Configuration
+
+The following is the previous opt-in setting. Copy its rule value under `rules` in `.oxlintrc.json` if a local measurement justifies it.
 
 ```json oxlint
 {
@@ -21,7 +25,7 @@ An agent rejects with a string and leaves a neighboring caller without a stack o
 }
 ```
 
-Set `"typescript/prefer-promise-reject-errors": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
+Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract
 
@@ -31,19 +35,19 @@ Name the rejected value. Reject with `new Error(message)` or an existing `Error`
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/prefer-promise-reject-errors).
 
-In a sibling repo, PR #9 enabled the rule and found 9 `reject(request.error)` calls in IndexedDB wrappers. `request.error` is typed `DOMException | null`, so a rejection could carry `null` and lose its cause. The fix wrapped each value in an `Error` with `cause`; no failure had been recorded. See the [incident search](../../research/lint-incident-evidence.md).
+Enabling it in a sibling repo (PR #9) reported 9 `reject(request.error)` calls in IndexedDB wrappers, each inside the request's own `error` listener. `request.error` is typed `DOMException | null`, but the [IndexedDB specification](https://w3c.github.io/IndexedDB/#asynchronously-execute-a-request) sets it before it fires that event, and a `DOMException` is already an `Error`. The reports were type-level, not defects; the fix wrapped each value in an `Error` with `cause`. The [incident search](../../research/lint-incident-evidence.md) found no defect this rule caught or would have caught in three sibling repos.
 
 ## Cost
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
-Enabling it in that sibling repo reported the 9 defects. Another sibling repo that does not enable the rule reports 28.
-
 Isolated runtime for this rule was not measured. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
+
+Oxlint 1.97.0 reported 28 diagnostics in another sibling repo.
 
 ## Exceptions
 
-Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
+If opting in, use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
 
 ## Bypass
 

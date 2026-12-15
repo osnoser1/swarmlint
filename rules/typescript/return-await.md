@@ -31,7 +31,7 @@ Identify the affected return. Use `return await operation()` where the local err
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/return-await).
 
-In a sibling repo, PR #213 enabled the rule and found 14 unawaited `return handler(...)` calls inside `try`/`catch` in serverless entry points. Typed authentication and not-found rejections skipped the `catch` that builds and logs the error response. The code had shipped about six weeks earlier; no user-facing failure was recorded. The in-try-catch option reports exactly this shape. See the [incident search](../../research/lint-incident-evidence.md).
+In a sibling repo, PR #213 enabled the rule and found 14 unawaited returns inside `try`/`catch`. Thirteen were `return handler(...)` calls in serverless entry points, where typed authentication and not-found rejections skipped the `catch` that builds and logs the error response. The fourteenth was in `deliverNotificationPush`: a rejected delivery-state update after a successful push skipped the `catch` that records the delivery state. The code had shipped about six weeks earlier; no user-facing failure was recorded. The in-try-catch option reports exactly this shape. See the [incident search](../../research/lint-incident-evidence.md).
 
 ## Cost
 
