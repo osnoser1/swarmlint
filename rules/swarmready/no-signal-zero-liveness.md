@@ -24,7 +24,7 @@ A sibling repo's PR #1685 fixed an unreaped resource owner that a signal-zero pr
 
 ## Cost
 
-An unscoped scan of this repository found 3 probes in process integration tests. Those tests check whether a PID exists. Median callback time was 1.92 ms over seven measured Oxlint 1.97.0 runs with one thread and `--debug timings`. The replay emitted one agent-format line of 248 characters (roughly 62 tokens). Consumer timing has yet to be measured. A path-specific opt-in requires no shared baseline.
+An unscoped scan of this repository found 3 probes in process integration tests. Those tests check whether a PID exists. Median callback time was 1.89 ms over 7,516 calls in this repository, across seven one-thread Oxlint 1.97.0 runs; see the [callback timing procedure](../../research/rule-callback-timings.md). The replay emitted one agent-format line of 248 characters (roughly 62 tokens). Consumer timing has yet to be measured. A path-specific opt-in requires no shared baseline.
 
 ## Exceptions
 

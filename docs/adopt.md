@@ -168,7 +168,7 @@ Run `pnpm exec swarmready-hotspots` to find files touched by at least four commi
 
 ## Migrate existing suppressions
 
-With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing `eslint/eqeqeq`. The directive also triggers `swarmready/require-suppression-reason` because it has no inline reason.
+With the default preset, `// eslint-disable-next-line no-explicit-any` stops suppressing `typescript/no-explicit-any`. The directive also triggers `swarmready/require-suppression-reason` because it has no inline reason.
 
 1. Before enabling the preset in CI, inventory the existing directives in tracked source files:
 
@@ -179,7 +179,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
 2. Fix the underlying code and remove the directive where possible. For a necessary exception, narrow it to the rule and line and use `// oxlint-disable-next-line <plugin/rule> -- <reason>`. For example:
 
    ```ts
-   // oxlint-disable-next-line eslint/eqeqeq -- The legacy input contract accepts both numeric and string IDs.
+   // oxlint-disable-next-line typescript/no-explicit-any -- The legacy plugin API passes untyped option objects.
    ```
 
 3. Run the preset and clean up unused directives before enabling the CI gate. Remove inline disables of protected policy rules and fix each underlying violation. See the catalog entries on [suppression reasons](../rules/swarmready/require-suppression-reason.md) and [policy protection](../rules/swarmready/no-policy-suppression.md).
