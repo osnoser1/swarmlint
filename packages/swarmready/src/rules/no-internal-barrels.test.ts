@@ -37,3 +37,46 @@ rule.valid(
   "allows an export assignment to a local implementation",
   "const a = { value: 1 }; export = a;",
 );
+
+const reexport = "export * from './leaf';";
+const exported = (exports: unknown, path: string) =>
+  ruleHarness("no-internal-barrels", undefined, false, {
+    path,
+    files: { "package.json": JSON.stringify({ exports }) },
+  });
+
+exported("./src/index.ts", "src/index.ts").valid("exempts a string export", reexport);
+exported(
+  { ".": { import: { types: "./src/index.ts" }, default: "./dist/index.js" } },
+  "src/index.ts",
+).valid("exempts a nested conditional export", reexport);
+exported({ "./feature": "./src/feature/index.ts" }, "src/feature/index.ts").valid(
+  "exempts a subpath export",
+  reexport,
+);
+exported({ "./*": "./src/*/index.ts" }, "src/feature/index.ts").invalid(
+  "reports wildcard targets pending exact resolution",
+  reexport,
+  fix,
+);
+exported("./src/public/index.ts", "src/internal/index.ts").invalid(
+  "reports an internal index in a package with exports",
+  reexport,
+  fix,
+);
+ruleHarness("no-internal-barrels", undefined, false, {
+  path: "child/src/index.ts",
+  files: {
+    "package.json": JSON.stringify({ exports: "./child/src/index.ts" }),
+    "child/package.json": JSON.stringify({ exports: "./src/other.ts" }),
+  },
+}).invalid("uses the nearest package manifest", reexport, fix);
+ruleHarness("no-internal-barrels", undefined, false, {
+  path: "src/index.ts",
+  files: { "package.json": "{" },
+}).invalid("reports when the nearest manifest is malformed", reexport, fix);
+ruleHarness("no-internal-barrels", undefined, false, { path: "src/index.ts" }).invalid(
+  "reports when no package manifest exists",
+  reexport,
+  fix,
+);
