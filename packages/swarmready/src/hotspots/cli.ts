@@ -140,7 +140,7 @@ function peakTouches(timestamps: number[], interval: number): number {
 }
 
 function sharedEntryPaths(commit: string): Set<string> {
-  const pattern = String.raw`^[[:blank:]]*(export[[:blank:]]+(\*|.*[[:blank:]]from[[:blank:]])|-[[:blank:]]+(id|path)[[:blank:]]*:|\{[[:blank:]]*"(id|path)"[[:blank:]]*:)`;
+  const pattern = String.raw`^[[:blank:]]*(export[[:blank:]]+(\*|.*[[:blank:]]from[[:blank:]])|-[[:blank:]]+(id|path)[[:blank:]]*:|\{?[[:blank:]]*"(id|path)"[[:blank:]]*:)`;
   const paths = git(
     [
       "grep",
@@ -171,8 +171,9 @@ const ordinaryRepair = {
 };
 
 function repair(path: string, sharedEntries: Set<string>): { rank: number; message: string } {
-  if (path.startsWith(".github/workflows/")) return ordinaryRepair;
   const name = (path.split("/").at(-1) ?? path).toLowerCase();
+  // Workflow and composite-action steps carry `- id:` keys but are not registries.
+  if (path.startsWith(".github/workflows/") || /^action\.ya?ml$/u.test(name)) return ordinaryRepair;
   if (/(?:^|[._-])baselines?(?:[._-]|$)/u.test(name)) {
     return { rank: 0, message: "Fix the violations or use one fragment per source file." };
   }
@@ -183,7 +184,7 @@ function repair(path: string, sharedEntries: Set<string>): { rank: number; messa
     return { rank: 1, message: "Split the suite by responsibility beside the code it tests." };
   }
   if (
-    (/registr(?:y|ies)/u.test(name) && !/\.(?:json|ya?ml)$/u.test(name)) ||
+    /registr(?:y|ies)/u.test(name) ||
     (/\.(?:json|ya?ml)$/u.test(name) && sharedEntries.has(path))
   ) {
     return {
@@ -237,7 +238,7 @@ function main(): void {
         const name = path.split("/").at(-1) ?? path;
         return (
           !generated.has(path) &&
-          !/^(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock.*|Cargo\.lock|go\.sum)$/u.test(
+          !/^(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum)$/u.test(
             name,
           )
         );

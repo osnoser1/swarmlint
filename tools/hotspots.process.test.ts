@@ -27,9 +27,10 @@ async function fixture(t: TestContext): Promise<string> {
       "items.yaml": `- id: item-${day}-${hour}\n`,
       "src/index.ts": `export * from "./module-${day}-${hour}.js";\n`,
       "items.json": `[\n  { "path": "item-${day}-${hour}" }\n]\n`,
+      "pretty.json": JSON.stringify([{ id: `item-${day}-${hour}` }], null, 2),
       "nested.json": `[\n  ["${day} ${hour}"]\n]\n`,
       "brackets.yml": `value:\n  [${day}, ${hour}]\n`,
-      ".github/actions/example/action.yml": `runs:\n  steps:\n    - run: |\n        [[ ${day} = ${hour} ]]\n`,
+      ".github/actions/example/action.yml": `runs:\n  steps:\n    - id: compare\n      run: |\n        [[ ${day} = ${hour} ]]\n`,
       ".github/workflows/validate.yml": `jobs:\n  test:\n    steps:\n      - run: |\n          [[ -n "${day} ${hour}" ]]\n`,
       "settings.json": JSON.stringify({ updated: `${day} ${hour}` }),
     };
@@ -52,7 +53,14 @@ async function fixture(t: TestContext): Promise<string> {
   await mkdir(join(cwd, ".github", "workflows"), { recursive: true });
   await mkdir(join(cwd, ".github", "actions", "example"), { recursive: true });
   await writeFile(join(cwd, ".gitattributes"), "generated.txt linguist-generated=true\n");
-  const shared = ["registry.ts", "src/index.ts", "items.yaml", "items.json", "lint-baseline.json"];
+  const shared = [
+    "registry.ts",
+    "src/index.ts",
+    "items.yaml",
+    "items.json",
+    "pretty.json",
+    "lint-baseline.json",
+  ];
   const ordinary = [
     ".github/workflows/validate.yml",
     "ordinary\nname.ts",
@@ -122,6 +130,7 @@ await test("reports first-parent bursts and prioritizes shared edit points", asy
     );
   }
   assert.match(advisory.stdout, /"items.json": 4 commits.*independently edited entries/u);
+  assert.match(advisory.stdout, /"pretty.json": 4 commits.*independently edited entries/u);
   assert.ok(
     lines.findIndex((line) => line.startsWith('"items.json"')) <
       lines.findIndex((line) => line.startsWith('"workspace.test.ts"')),
