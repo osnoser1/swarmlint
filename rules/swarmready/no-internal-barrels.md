@@ -21,9 +21,7 @@ Agents add unrelated feature re-exports through a common index and create merge 
 
 Load `@swarm-ax/swarmready` in `jsPlugins` and set `"swarmready/no-internal-barrels": "error"` in an override matching internal indexes, such as `**/index.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`. The rule checks any file selected by the override and reports re-exports even for a single dependency. It covers star, namespace, named and type-only re-exports, including directly re-exported import bindings. Local implementations and declarations are allowed.
 
-The preset does not enable this project-specific rule. Select internal paths in your own override. The rule automatically exempts exact file targets in the nearest package’s `exports`, including conditional and subpath exports. Missing or malformed manifests provide no exemptions. Exports are cached for the duration of the lint worker; restart lint after changing a manifest.
-
-Oxlint's native [`oxc/no-barrel-file`](../oxc/no-barrel-file.md) can also catch large import graphs with a configurable threshold, which defaults to 100. Keep the internal-index override when a single feature re-export would create a shared edit point. Use the [hotspot check](../process/split-hot-edit-points.md) to find frequently edited indexes.
+The preset does not enable this project-specific rule. Select internal paths in your own override. Oxlint's native [`oxc/no-barrel-file`](../oxc/no-barrel-file.md) can also catch large import graphs with a configurable threshold, which defaults to 100. Keep the internal-index override when a single feature re-export would create a shared edit point. Use the [hotspot check](../process/split-hot-edit-points.md) to find frequently edited indexes.
 
 ## Message contract
 
@@ -38,6 +36,8 @@ Name the index and re-exported module. Replace the internal barrel dependency wi
 A sibling audit counted 279 re-exports in 92 application indexes. An Oxlint 1.97.0 inventory for all index files in the scanned paths reported 0 diagnostics in the agent-orchestration engine at `cc772276` and 135 in t3code application and tooling at `9742513fc9`. The scans covered 35 and 6,605 files respectively before public-entrypoint exclusions. In a standalone t3code inventory run, `oxlint --debug=timings` reported 0.640 ms over 155 callbacks. This repository's exact public-entrypoint exclusion leaves no internal indexes to time locally. On a synthetic workspace with 1,000 internal indexes across 20 packages, five single-threaded Oxlint 1.97.0 runs had median wall times of 119.4 ms before automatic exemptions and 118.6 ms after (−0.8 ms); the measurement includes process startup and diagnostics.
 
 ## Exceptions
+
+The rule automatically exempts exact file targets in the nearest package’s `exports`, including conditional and subpath exports. Missing or malformed manifests provide no exemptions. Exports are cached for the duration of the lint worker; restart lint after changing a manifest.
 
 Wildcard export targets are not automatically exempted: pattern precedence and null exclusions require resolving the public subpath as well as the target. For public files exposed by wildcards, use a later override setting `swarmready/no-internal-barrels` to `off` for exact entry paths. Keep each public surface limited to its supported contract and review exceptions.
 
