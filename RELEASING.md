@@ -31,6 +31,8 @@ The command prints the path of the new `changes/` file. Stage that path with
 branches can record changes independently. Keep pending fragments from other
 PRs intact. For a release note, each line of the summary becomes a Markdown
 bullet of at least three words. Replace placeholders and omit HTML comments.
+For references, use files shipped in the npm package (such as `catalog.md`)
+or a release-tagged repository URL, so installed changelogs remain usable.
 
 The check covers `packages/swarmready/` and the root files used to build and
 pack it, including `LICENSE`, `tools/package-assets.ts`, and `tsconfig.json`.
@@ -47,7 +49,8 @@ Use `patch` for fixes, `minor` for compatible features, `major` for breaking
 changes, or `skip` for changes that need no release note. For `skip`, give a
 reason of at least three words. For release notes, choose `Added`, `Changed`,
 `Deprecated`, `Removed`, `Fixed`, or `Security` as the section. In 0.x, a
-breaking change increments the minor version.
+breaking change increments the minor version. Within each section, `major`
+fragments appear first; fragments in each group are ordered by filename.
 
 After staging the fragment, check with
 `node tools/release-fragments.ts --base origin/main`.
