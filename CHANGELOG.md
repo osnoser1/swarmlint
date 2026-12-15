@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+
+- Add evidence-based documentation and skill guidance.
+
+### Fixed
+
+- Exempt exact package export targets from the internal-barrel rule automatically.
+- Lead changelog sections with breaking changes and point rule references to the published catalog.
+- Align the local pre-commit checks with CI and clarify line counting and Dependabot cooldown guidance.
+
 ## 0.5.0
 
 ### Changed
