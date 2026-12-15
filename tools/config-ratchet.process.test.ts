@@ -54,6 +54,53 @@ function check(cwd: string, ...args: string[]) {
   return runCommand(process.execPath, [cli, "--base", "main", ...args], cwd);
 }
 
+void test("protects type-aware options and accepts exact exceptions", async (t) => {
+  for (const setting of ["typeAware", "typeCheck"]) {
+    await t.test(setting, async (t) => {
+      const cwd = await repository(t, { [config]: { options: { [setting]: true } } });
+      for (const options of [{ [setting]: false }, {}]) {
+        await commit(cwd, { [config]: { options } });
+        const result = check(cwd);
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, new RegExp(`${setting} disabled`, "u"));
+        assert.ok(result.stderr.includes(JSON.stringify(["setting", setting])));
+        assert.ok(result.stderr.includes(allowlist));
+      }
+      await commit(cwd, {
+        [`${allowlist}/${setting.toLowerCase()}.json`]: {
+          change: ["setting", setting],
+          reason: "Retire the type-aware policy.",
+        },
+      });
+      assert.deepEqual(check(cwd), quiet);
+    });
+    await t.test(`${setting} can be enabled`, async (t) => {
+      const cwd = await repository(t, { [config]: { options: { [setting]: false } } });
+      await commit(cwd, { [config]: { options: { [setting]: true } } });
+      assert.deepEqual(check(cwd), quiet);
+    });
+  }
+});
+
+void test("compares effective type-aware options across inherited configs", async (t) => {
+  const cwd = await repository(t, {
+    [config]: { extends: ["policy.json"], options: { typeCheck: true } },
+    "policy.json": { options: { typeAware: true, typeCheck: false } },
+  });
+  await commit(cwd, { [config]: { extends: ["policy.json"] } });
+  const removed = check(cwd);
+  assert.equal(removed.status, 1, removed.stderr);
+  assert.match(removed.stderr, /options\.typeCheck disabled/u);
+  assert.doesNotMatch(removed.stderr, /typeAware disabled/u);
+  await commit(cwd, {
+    [config]: { extends: ["policy.json"], options: { typeAware: false, typeCheck: true } },
+  });
+  const overridden = check(cwd);
+  assert.equal(overridden.status, 1, overridden.stderr);
+  assert.match(overridden.stderr, /options\.typeAware disabled/u);
+  assert.doesNotMatch(overridden.stderr, /typeCheck disabled/u);
+});
+
 void test("reports weakening in inherited rules, overrides, ignores and the protected list", async (t) => {
   const cwd = await repository(t, {
     [config]: { extends: ["policy/shared.json"], ignorePatterns: ["dist/**"] },
