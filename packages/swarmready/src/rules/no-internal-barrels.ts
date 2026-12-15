@@ -1,9 +1,67 @@
-import { basename } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
 import { unwrap } from "./process/kill.ts";
 import { variable } from "./test-determinism/ast.ts";
+
+// Oxlint loads the plugin once per worker. Cache both package exports and directory walks.
+const packages = new Map<string, ReadonlySet<string>>();
+const directories = new Map<string, ReadonlySet<string>>();
+const noExports: ReadonlySet<string> = new Set();
+
+function packageExports(directory: string): ReadonlySet<string> {
+  const cached = directories.get(directory);
+  if (cached !== undefined) return cached;
+  let result: ReadonlySet<string>;
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+    let entries = packages.get(directory);
+    if (entries === undefined) {
+      const paths = new Set<string>();
+      function collect(value: unknown): void {
+        if (typeof value === "string") {
+          const parts = value.split("/");
+          if (
+            parts[0] === "." &&
+            parts.length > 1 &&
+            parts
+              .slice(1)
+              .every(
+                (part) =>
+                  part !== "" &&
+                  part !== "." &&
+                  part !== ".." &&
+                  part !== "node_modules" &&
+                  !part.includes("*") &&
+                  !part.includes("\\"),
+              )
+          )
+            paths.add(resolve(directory, value));
+        } else if (Array.isArray(value)) {
+          for (const entry of value) collect(entry);
+        } else if (value !== null && typeof value === "object") {
+          for (const entry of Object.values(value)) collect(entry);
+        }
+      }
+      if (manifest !== null && typeof manifest === "object" && !Array.isArray(manifest))
+        collect((manifest as Record<string, unknown>).exports);
+      entries = paths;
+      packages.set(directory, entries);
+    }
+    result = entries;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      const parent = dirname(directory);
+      result = parent === directory ? noExports : packageExports(parent);
+    } else {
+      result = noExports;
+    }
+  }
+  directories.set(directory, result);
+  return result;
+}
 
 export default defineRule({
   meta: {
@@ -15,6 +73,8 @@ export default defineRule({
   },
   create(context) {
     const { sourceCode } = context;
+    const filename = context.filename;
+    if (isAbsolute(filename) && packageExports(dirname(filename)).has(resolve(filename))) return {};
     const index = basename(context.filename.replaceAll("\\", "/"));
 
     function report(node: ESTree.Node, module: string): void {
