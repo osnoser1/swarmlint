@@ -33,6 +33,7 @@
         "props": false
       }
     ],
+    "import/no-commonjs": "error",
     "swarmready/descriptor-lock-identity": "error",
     "swarmready/no-direct-process-group-signals": "error",
     "swarmready/no-policy-suppression": "error",

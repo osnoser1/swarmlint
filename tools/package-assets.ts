@@ -62,6 +62,7 @@ async function stagePackage(root: string): Promise<string[]> {
     cp(dist, new URL("dist/", staging), { recursive: true }),
     cp(new URL("LICENSE", rootUrl), new URL("LICENSE", staging)),
     cp(new URL("README.md", pkg), new URL("README.md", staging)),
+    cp(new URL("presets/strict.json", pkg), new URL("presets/strict.json", staging)),
     cp(new URL("presets/base.json", pkg), new URL("presets/base.json", staging)),
     cp(new URL("presets/node-cli.json", pkg), new URL("presets/node-cli.json", staging)),
   ]);

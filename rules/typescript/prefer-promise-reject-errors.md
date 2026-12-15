@@ -1,7 +1,9 @@
 ---
 id: typescript/prefer-promise-reject-errors
 kind: lint
-verdict: discourage
+verdict: strict
+promote-when: a flagged reject reproduced losing message or stack on a path that consumes them
+tracking-issue: https://github.com/swarm-ax/swarmready/issues/334
 applies-to: [typescript]
 blocking: false
 ---
@@ -10,11 +12,11 @@ blocking: false
 
 An agent rejects with a string and leaves a neighboring caller without a stack or a conventional error object.
 
-No measured incident shows this failure, so the catalog does not block on it.
+The strict preset enables this rule as an opt-in while promotion evidence is collected.
 
 ## Configuration
 
-The following is the previous opt-in setting. Copy its rule value under `rules` in `.oxlintrc.json` if a local measurement justifies it.
+The generated strict preset uses this setting.
 
 ```json oxlint
 {
@@ -33,11 +35,15 @@ Name the rejected value. Reject with `new Error(message)` or an existing `Error`
 
 ## Evidence
 
+The [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) found 8 sites, 0 defects, and 2 latent risks.
+
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/prefer-promise-reject-errors).
 
 Enabling it in a sibling repo (PR #9) reported 9 `reject(request.error)` calls in IndexedDB wrappers, each inside the request's own `error` listener. `request.error` is typed `DOMException | null`, but the [IndexedDB specification](https://w3c.github.io/IndexedDB/#asynchronously-execute-a-request) sets it before it fires that event, and a `DOMException` is already an `Error`. The reports were type-level, not defects; the fix wrapped each value in an `Error` with `cause`. The [incident search](../../research/lint-incident-evidence.md) found no defect this rule caught or would have caught in three sibling repos.
 
 ## Cost
+
+The study did not report a per-rule agent cost per report for this rule.
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 

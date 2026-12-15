@@ -82,7 +82,7 @@ export function validateRule(text: string, pathname: string): RuleResult {
     .map((scope) => scope.trim());
   if (
     fields.get("kind")?.value !== "lint" ||
-    fields.get("verdict")?.value !== "adopt" ||
+    !["adopt", "strict"].includes(fields.get("verdict")?.value ?? "") ||
     fields.get("status")?.value === "planned" ||
     scopes.includes("project-specific") ||
     id === undefined ||
@@ -132,7 +132,7 @@ async function ruleFiles(rulesRoot: string, dir = rulesRoot): Promise<string[]> 
 interface Catalog {
   errors: string[];
   entries: CatalogEntry[];
-  presets: { id: string; preset: NonNullable<RuleResult["preset"]> }[];
+  presets: { id: string; verdict: string; preset: NonNullable<RuleResult["preset"]> }[];
 }
 
 export async function readCatalog(root: string): Promise<Catalog> {
@@ -158,7 +158,12 @@ export async function readCatalog(root: string): Promise<Catalog> {
     } else {
       ids.set(result.id, pathname);
       if (result.index !== undefined) entries.push(result.index);
-      if (result.preset !== undefined) presets.push({ id: result.id, preset: result.preset });
+      if (result.preset !== undefined)
+        presets.push({
+          id: result.id,
+          verdict: result.index?.verdict ?? "",
+          preset: result.preset,
+        });
     }
   }
   return { errors, presets, entries };

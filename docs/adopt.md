@@ -50,6 +50,22 @@ export default defineConfig({
 
 Oxlint's TypeScript config `extends` accepts config objects, not paths. The preset's `../dist/index.js` plugin path is relative to the JSON file; after importing the object, replace it with the resolved package entry point as shown. The double assertion is needed because TypeScript widens JSON rule tuples; it bypasses static validation of the imported preset, so keep the package pin and validate with Oxlint. Later configs take precedence; check the resolved configuration when shared rules overlap.
 
+## Opt into strict rules
+
+The generated strict preset adds rules for observed agent failure shapes that need more evidence before promotion to base. Extend it after base or node-cli:
+
+```json
+{
+  "extends": [
+    "./node_modules/@swarm-ax/swarmready/presets/base.json",
+    "./node_modules/@swarm-ax/swarmready/presets/strict.json"
+  ],
+  "ignorePatterns": ["**/node_modules/**"]
+}
+```
+
+Each strict catalog entry links its tracking issue and promotion criterion. The preset enables type-aware lint and may report additional violations; configure project-specific exceptions where justified.
+
 For a Node.js CLI or library, use `node-cli` to include the Node-specific rules:
 
 ```json

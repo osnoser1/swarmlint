@@ -13,12 +13,13 @@ export function presetIncludes(scopes: string[], node: boolean): boolean {
 }
 
 const variants = [
-  { name: "base", node: false, plugin: "../dist/index.js" },
-  { name: "node-cli", node: true, plugin: "../dist/index.js" },
-  { name: "node-cli.source", node: true, plugin: "../src/index.ts" },
+  { name: "strict", verdict: "strict", node: false, plugin: "../dist/index.js" },
+  { name: "base", verdict: "adopt", node: false, plugin: "../dist/index.js" },
+  { name: "node-cli", verdict: "adopt", node: true, plugin: "../dist/index.js" },
+  { name: "node-cli.source", verdict: "adopt", node: true, plugin: "../src/index.ts" },
 ];
 
-function render(entries: Entries, { node, plugin }: (typeof variants)[number]): string {
+function render(entries: Entries, { node, plugin, verdict }: (typeof variants)[number]): string {
   // Preserve default correctness rules even when no catalog rule uses a plugin.
   const plugins = new Set(["eslint", "import", "oxc", "typescript", "unicorn"]);
   const rules: Rules = {};
@@ -27,9 +28,10 @@ function render(entries: Entries, { node, plugin }: (typeof variants)[number]): 
 
   for (const {
     id,
+    verdict: entryVerdict,
     preset: { scopes, fragment },
   } of entries) {
-    if (!presetIncludes(scopes, node)) continue;
+    if (entryVerdict !== verdict || !presetIncludes(scopes, node)) continue;
 
     for (const [key, value] of Object.entries(fragment.options ?? {})) {
       if (Object.hasOwn(options, key) && options[key] !== value) {

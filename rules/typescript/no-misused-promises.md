@@ -1,24 +1,29 @@
 ---
 id: typescript/no-misused-promises
 kind: lint
-verdict: discourage
+verdict: strict
+promote-when: with checksConditionals only, most reports are true positives and one is a reproduced defect that tsc TS2801 misses
+tracking-issue: https://github.com/swarm-ax/swarmready/issues/336
 applies-to: [typescript]
 blocking: false
 ---
 
 ## Agent failure it prevents
 
-An agent supplies an async callback to a synchronous API, leaving the caller unable to observe a rejection.
+An agent uses a promise directly as a condition, so the branch does not reflect its resolved value.
 
-No measured incident shows this failure, so the catalog does not block on it.
+The strict preset enables this rule as an opt-in while promotion evidence is collected.
 
 ## Configuration
 
-The following is the previous opt-in setting. Copy its rule value under `rules` in `.oxlintrc.json` if a local measurement justifies it.
+The generated strict preset uses this setting.
 
 ```json oxlint
 {
-  "rule": "error",
+  "rule": [
+    "error",
+    { "checksConditionals": true, "checksSpreads": false, "checksVoidReturn": false }
+  ],
   "options": {
     "typeAware": true
   }
@@ -29,9 +34,11 @@ Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract
 
-Name the callback and expected type. Keep the callback synchronous and handle rejection explicitly in its body, or use an API whose callback is awaited.
+Name the promise used as a condition. Await it before testing its resolved value.
 
 ## Evidence
+
+The [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) found 39 sites and 1 defect; 6 of 8 adjudicated reports were false positives in other checks.
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/no-misused-promises).
 
@@ -40,6 +47,8 @@ Two sibling repos enable this rule, with one disabling its void-return callback 
 Enabling it in a sibling repo (PR #213) reported 14 async event handlers. The fixes wrapped them in `void` without changing rejection handling. The [incident search](../../research/lint-incident-evidence.md) found no defect this rule caught or would have caught in three sibling repos.
 
 ## Cost
+
+The study did not report a per-rule agent cost per report for this rule.
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 

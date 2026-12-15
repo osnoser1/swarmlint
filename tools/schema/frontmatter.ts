@@ -71,7 +71,7 @@ export function parseFrontmatter(
 }
 
 const required = ["id", "kind", "verdict", "applies-to", "blocking"];
-const allowed = new Set([...required, "status"]);
+const allowed = new Set([...required, "status", "promote-when", "tracking-issue"]);
 const constraints = new Map([
   [
     "kind",
@@ -84,9 +84,9 @@ const constraints = new Map([
   [
     "verdict",
     {
-      valid: /^(?:adopt|discourage|avoid)$/u,
-      problem: "verdict must be adopt, discourage, or avoid",
-      fix: "Set verdict to adopt, discourage, or avoid.",
+      valid: /^(?:adopt|strict|discourage|avoid)$/u,
+      problem: "verdict must be adopt, strict, discourage, or avoid",
+      fix: "Set verdict to adopt, strict, discourage, or avoid.",
     },
   ],
   [
@@ -128,7 +128,7 @@ export function validateFields(
           { pathname, line },
           "schema",
           `unknown frontmatter key ${key}`,
-          "Remove the key; only id, kind, verdict, applies-to, blocking, and status are supported.",
+          "Remove the key; only id, kind, verdict, applies-to, blocking, status, promote-when, and tracking-issue are supported.",
         ),
       );
     }
@@ -146,6 +146,28 @@ export function validateFields(
     }
   }
 
+  if (fields.get("verdict")?.value === "strict") {
+    for (const key of ["promote-when", "tracking-issue"]) {
+      const field = fields.get(key);
+      if (
+        field?.value === undefined ||
+        field.value === "" ||
+        (key === "tracking-issue" &&
+          !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(field.value))
+      ) {
+        errors.push(
+          diagnostic(
+            { pathname, line: field?.line ?? 1 },
+            "schema",
+            `missing or invalid ${key}`,
+            key === "tracking-issue"
+              ? "Add tracking-issue: with a GitHub issue URL."
+              : "Add promote-when: with a measurable promotion criterion.",
+          ),
+        );
+      }
+    }
+  }
   const id = fields.get("id");
   if (expectedId !== undefined && id?.value !== expectedId) {
     errors.push(
