@@ -215,6 +215,10 @@ updates:
 
 The old npm package will be deprecated with a message pointing to `@swarm-ax/swarmready`.
 
+## Recover selected CI failures
+
+Use the [CI failure classifier and opt-in recovery workflow](ci-recovery.md) to retry recognized transient failures in selected GitHub Actions workflows.
+
 ## Report a false positive or propose a rule
 
 Open a [swarmready issue](https://github.com/swarm-ax/swarmready/issues/new) with the rule ID, preset, tool versions, minimal configuration and source file, exact command, and expected and actual diagnostics. For a new rule, describe the failure it prevents, its scope, the diagnostic and suggested repair, and measured violation count or runtime cost. Use the [catalog entry template](../rules/_template.md) to organize the evidence.

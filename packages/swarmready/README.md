@@ -18,3 +18,5 @@ Add the preset to `.oxlintrc.json` alongside your project `tsconfig.json`:
 ```
 
 Use `node-cli.json` for Node.js libraries and CLIs. See the [preset options](https://github.com/swarm-ax/swarmready#oxlint-presets) and the included `catalog.md` for guardrails of all kinds, or browse [rules](https://github.com/swarm-ax/swarmready/tree/main/rules) on GitHub.
+
+The package includes the `swarmready-ci-classify` CLI, a reusable classifier, and an opt-in GitHub Actions workflow. See the [CI recovery setup](https://github.com/swarm-ax/swarmready/blob/main/docs/ci-recovery.md).

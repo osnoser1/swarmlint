@@ -20,9 +20,11 @@
   },
   "bin": {
     "swarmready-agent-guard": "./dist/agent-guard/cli.js",
+    "swarmready-ci-classify": "./dist/ci-recovery/cli.js",
     "swarmready-hotspots": "./dist/hotspots/cli.js"
   },
   "files": [
+    "templates/ci-recovery.yml",
     "dist/",
     "catalog.md",
     "presets/base.json",
@@ -30,6 +32,7 @@
   ],
   "type": "module",
   "exports": {
+    "./ci-recovery": "./dist/ci-recovery/classifier.js",
     ".": "./dist/index.js",
     "./presets/base.json": "./presets/base.json",
     "./presets/node-cli.json": "./presets/node-cli.json",
