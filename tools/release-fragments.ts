@@ -110,6 +110,11 @@ function releaseFiles(pending: Fragment[], read: Read) {
   const entries = sections.flatMap((section) => {
     const bullets = pending
       .filter((fragment) => fragment.level >= 0 && fragment.section === section)
+      .sort(
+        (a, b) =>
+          Number(b.level === 2) - Number(a.level === 2) ||
+          (a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
+      )
       .flatMap((fragment) => fragment.bullets);
     return bullets.length === 0 ? [] : [`### ${section}\n\n${bullets.join("\n")}`];
   });
@@ -238,7 +243,19 @@ function check(root: string, ref: string, read: Read) {
   const versionEdited =
     changed.includes(manifest) &&
     version(read(manifest)) !== version(git(root, ["show", `${base}:${manifest}`]));
-  const edited = changed.includes(changelog) ? changelog : versionEdited ? manifest : undefined;
+  // Permit only the published 0.5.0 references corrected in issue #268.
+  const correctedChangelog =
+    changed.includes(changelog) &&
+    read(changelog) ===
+      git(root, ["show", `${base}:${changelog}`])
+        .replace("`rules/<rule-id>.md`", "`catalog.md`")
+        .replace("`rules/swarmready/no-internal-barrels.md`", "`catalog.md`");
+  const edited =
+    changed.includes(changelog) && !correctedChangelog
+      ? changelog
+      : versionEdited
+        ? manifest
+        : undefined;
   if (edited !== undefined) {
     checkRelease(root, { base, tip }, [...new Set([...changed, ...untracked()])].sort(), read);
     return;

@@ -155,6 +155,28 @@ await test("independent fragments merge and produce a deterministic sectioned 0.
   fails(/CHANGELOG\.md: does not match the generated release/u, "--base", "HEAD");
 });
 
+await test("places breaking fragments first within each section in filename order", (t) => {
+  const { root, git, write, commit, ok } = fixture(t);
+  mkdirSync(path.join(root, "changes"));
+  for (const [file, bump, section, body] of [
+    ["a-normal", "patch", "Changed", "Normal change first by filename."],
+    ["b-breaking", "major", "Changed", "First breaking change."],
+    ["c-breaking", "major", "Changed", "Second breaking change."],
+    ["d-normal", "minor", "Changed", "Another normal change."],
+    ["e-breaking", "major", "Fixed", "Breaking fix stays in section."],
+  ])
+    write(`changes/${file}.md`, `---\nbump: ${bump}\nsection: ${section}\n---\n\n- ${body}\n`);
+  commit();
+  ok("--prepare");
+  const changelog = readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
+  assert.match(
+    changelog,
+    /### Changed\n\n- First breaking change\.\n- Second breaking change\.\n- Normal change first by filename\.\n- Another normal change\.\n\n### Fixed\n\n- Breaking fix stays in section\./u,
+  );
+  git("add", "-A");
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
 await test("rejects placeholder and malformed release notes in staged fragments", (t) => {
   const { git, write, ok, fails } = fixture(t);
   const file = ok("--add", "patch", "Fixed", "Repair release output.");
@@ -252,6 +274,22 @@ await test("points hand-edited release changelogs to the release prepare command
   );
   assert.doesNotMatch(message, /pnpm changes:add/u);
   git("restore", "--", "CHANGELOG.md");
+});
+
+await test("allows only the 0.5.0 catalog reference correction", (t) => {
+  const { git, write, commit, ok, fails } = fixture(t);
+  const original =
+    "# Changelog\n\n## 0.5.0\n\n- See `rules/<rule-id>.md` and `rules/swarmready/no-internal-barrels.md`.\n";
+  write("CHANGELOG.md", original);
+  commit();
+  const corrected = original
+    .replace("`rules/<rule-id>.md`", "`catalog.md`")
+    .replace("`rules/swarmready/no-internal-barrels.md`", "`catalog.md`");
+  write("CHANGELOG.md", corrected);
+  assert.equal(ok("--base", "HEAD"), "");
+  write("CHANGELOG.md", corrected + "- Other edit.\n");
+  fails(/release PR|node tools\/release-fragments\.ts --prepare/iu, "--base", "HEAD");
+  git("restore", "CHANGELOG.md");
 });
 
 await test("names unexpected files added to a release and points to the prepare command", (t) => {
