@@ -3,7 +3,16 @@ import { spawnSync } from "node:child_process";
 function git(args: string[], fix: string, allowMissing = false): string {
   const result = spawnSync("git", args, {
     encoding: "utf8",
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+    env: {
+      ...process.env,
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_NO_REPLACE_OBJECTS: "1",
+      GIT_LITERAL_PATHSPECS: "0",
+      GIT_GLOB_PATHSPECS: "0",
+      GIT_NOGLOB_PATHSPECS: "0",
+      GIT_ICASE_PATHSPECS: "0",
+    },
+    maxBuffer: 128 * 1024 * 1024,
     timeout: 10_000,
   });
   if (allowMissing && result.status === 1) return "";
@@ -52,6 +61,47 @@ export function readBlob(commit: string, file: string): string | undefined {
     );
   }
   return git(["cat-file", "blob", location], fix);
+}
+
+function treePaths(base: string, head: string, patterns: string[]): string[] {
+  return git(
+    [
+      "diff-tree",
+      "-r",
+      "--no-commit-id",
+      "--no-renames",
+      "--no-relative",
+      "--ignore-submodules=none",
+      "--name-only",
+      "-z",
+      base,
+      head,
+      "--",
+      ...patterns,
+    ],
+    "Cannot list nested Oxlint configs. Restore the Git tree or fetch the target history, then rerun.",
+  )
+    .split("\0")
+    .filter(Boolean);
+}
+
+export function emptyTree(): string {
+  return git(
+    ["hash-object", "-t", "tree", "--stdin"],
+    "Cannot determine the empty Git tree. Run swarmready-config-ratchet from a Git checkout.",
+  ).trim();
+}
+
+export function nestedConfigs(empty: string, commit: string): string[] {
+  return treePaths(empty, commit, [":(glob)**/.oxlintrc.json", ":(glob)**/.oxlintrc.jsonc"]).filter(
+    (file) => file.includes("/"),
+  );
+}
+
+export function configPathsChanged(base: string, head: string): boolean {
+  return (
+    base !== head && treePaths(base, head, [":(glob)**/*.json", ":(glob)**/*.jsonc"]).length > 0
+  );
 }
 
 export function addedFragments(base: string, head: string, directory: string): string[] {

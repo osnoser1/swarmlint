@@ -1,10 +1,19 @@
 #!/usr/bin/env node
 
+import { posix } from "node:path";
 import { parseArgs } from "node:util";
 
 import { describe, regressions } from "./compare.ts";
-import { canonicalJson, loadConfig, parseObject, repositoryPath } from "./config.ts";
-import { addedFragments, readBlob, repositoryRoot, revisions } from "./git.ts";
+import { canonicalJson, loadConfig, parseObject, repositoryPath, type Config } from "./config.ts";
+import {
+  addedFragments,
+  configPathsChanged,
+  emptyTree,
+  nestedConfigs,
+  readBlob,
+  repositoryRoot,
+  revisions,
+} from "./git.ts";
 
 const name = "swarmready-config-ratchet";
 const usage = `Usage: ${name} --base <target-ref> [--config <repo-relative-json-path>]`;
@@ -30,6 +39,72 @@ function exceptions(
   }
 }
 
+function reportRegressions(
+  config: string,
+  changes: ReturnType<typeof regressions>,
+  base: string,
+  head: string,
+) {
+  const directory = `.swarmready/config-ratchet/${config}/`;
+  exceptions(directory, changes, base, head);
+  for (const key of [...changes.keys()].sort()) {
+    const change = changes.get(key);
+    if (change === undefined) continue;
+    console.error(
+      `${JSON.stringify(config)}: ${name}: ${describe(change)}. Restore the policy or put the exception in reviewed configuration by adding a new .json file under ${JSON.stringify(directory)}. Replace "..." with your reason in ${canonicalJson({ change, reason: "..." })}`,
+    );
+  }
+  if (changes.size > 0) process.exitCode = 1;
+}
+
+function snapshot(commit: string) {
+  const cache = new Map<string, Config>();
+  return (file: string): Config | undefined => {
+    const cached = cache.get(file);
+    if (cached !== undefined) return cached;
+    const source = readBlob(commit, file);
+    return source === undefined ? undefined : loadConfig(commit, file, source, cache);
+  };
+}
+
+type Nested = Map<string, { file: string; config: Config }>;
+
+function loadNested(paths: string[], load: ReturnType<typeof snapshot>, tolerateInvalid: boolean) {
+  const files = new Map<string, string | undefined>();
+  for (const file of paths) {
+    const directory = posix.dirname(file);
+    if (files.has(directory)) {
+      if (!tolerateInvalid) {
+        throw new Error(
+          `Both ${JSON.stringify(`${directory}/.oxlintrc.json`)} and ${JSON.stringify(`${directory}/.oxlintrc.jsonc`)} exist at HEAD. Keep one config file per directory.`,
+        );
+      }
+      files.set(directory, undefined);
+    } else {
+      files.set(directory, file);
+    }
+  }
+  const configs: Nested = new Map();
+  for (const [directory, file] of files) {
+    if (file === undefined) continue;
+    try {
+      const config = load(file);
+      if (config !== undefined) configs.set(directory, { file, config });
+    } catch (error) {
+      if (!tolerateInvalid) throw error;
+    }
+  }
+  return configs;
+}
+
+function applicableConfig(configs: Nested, directory: string, root: Config): Config {
+  for (let path = directory; path !== "."; path = posix.dirname(path)) {
+    const entry = configs.get(path);
+    if (entry !== undefined) return entry.config;
+  }
+  return root;
+}
+
 function main(): void {
   const { values } = parseArgs({
     options: {
@@ -46,26 +121,31 @@ function main(): void {
   const config = repositoryPath(values.config);
   process.chdir(repositoryRoot());
   const { base, head } = revisions(values.base);
-  const before = readBlob(base, config);
-  const after = readBlob(head, config);
-  if (after === undefined) {
+  const loadHead = snapshot(head);
+  const newRoot = loadHead(config);
+  if (newRoot === undefined) {
     throw new Error(
       `${JSON.stringify(config)} is missing at HEAD. Restore the tracked Oxlint config or correct --config.`,
     );
   }
-  if (before === undefined) return;
+  const empty = emptyTree();
+  const after = loadNested(nestedConfigs(empty, head), loadHead, false);
+  // With no changes to configs, extends targets, or fragments, validating HEAD is sufficient.
+  if (!configPathsChanged(base, head)) return;
 
-  const changes = regressions(loadConfig(base, config, before), loadConfig(head, config, after));
-  const directory = `.swarmready/config-ratchet/${config}/`;
-  exceptions(directory, changes, base, head);
-  for (const key of [...changes.keys()].sort()) {
-    const change = changes.get(key);
-    if (change === undefined) continue;
-    console.error(
-      `${JSON.stringify(config)}: ${name}: ${describe(change)}. Restore the policy or put the exception in reviewed configuration by adding a new .json file under ${JSON.stringify(directory)}. Replace "..." with your reason in ${canonicalJson({ change, reason: "..." })}`,
-    );
+  const loadBase = snapshot(base);
+  const oldRoot = loadBase(config);
+  const before = loadNested(nestedConfigs(empty, base), loadBase, true);
+  if (oldRoot !== undefined) {
+    reportRegressions(config, regressions(oldRoot, newRoot, "root"), base, head);
   }
-  if (changes.size > 0) process.exitCode = 1;
+  for (const directory of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const file = after.get(directory)?.file ?? before.get(directory)?.file;
+    if (file === undefined || file === config) continue;
+    const previous = applicableConfig(before, directory, oldRoot ?? newRoot);
+    const current = applicableConfig(after, directory, newRoot);
+    reportRegressions(file, regressions(previous, current, "nested"), base, head);
+  }
 }
 
 try {
