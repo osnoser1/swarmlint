@@ -118,14 +118,25 @@ function reportFindings(output: string, full: boolean): void {
   }
 }
 
-async function lint(): Promise<void> {
-  const workflows = await readdir(".github/workflows", { withFileTypes: true }).catch(
+async function workflowFiles(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return [];
       throw error;
     },
   );
-  if (!workflows.some((entry) => !entry.isDirectory() && /\.ya?ml$/u.test(entry.name))) return;
+  return entries
+    .filter((entry) => !entry.isDirectory() && /\.ya?ml$/u.test(entry.name))
+    .map(({ name }) => path.join(directory, name));
+}
+
+async function lint(): Promise<void> {
+  const workflows = (
+    await Promise.all([".github/workflows", "templates/workflows"].map(workflowFiles))
+  )
+    .flat()
+    .sort();
+  if (workflows.length === 0) return;
   const cache =
     process.env.SWARMREADY_ACTIONLINT_CACHE ??
     path.join(homedir(), ".cache", "swarmready-actionlint");
@@ -141,7 +152,7 @@ async function lint(): Promise<void> {
       throw new Error(extraction.error?.message ?? extraction.stderr.trim());
     const result = spawnSync(
       path.resolve(scratch, "actionlint"),
-      ["-shellcheck=", "-pyflakes=", "-no-color", "-oneline"],
+      ["-shellcheck=", "-pyflakes=", "-no-color", "-oneline", ...workflows],
       { encoding: "utf8" },
     );
     const output = [result.stdout, result.stderr].join("\n").trim();

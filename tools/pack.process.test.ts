@@ -191,6 +191,38 @@ function verifyPackedAgentGuard(cwd: string): void {
   );
 }
 
+async function verifyPackedCiRecovery(cwd: string): Promise<void> {
+  const packageRoot = path.join(cwd, "node_modules", packageName);
+  const template = await readFile(path.join(packageRoot, "templates", "ci-recovery.yml"), "utf8");
+  assert.match(template, /workflow_run:/u);
+  const sample = path.join(cwd, "job.log");
+  await writeFile(sample, "npm error code ECONNRESET\n");
+  const classifier = path.join(cwd, "node_modules", ".bin", "swarmready-ci-classify");
+  const classified = runCommand(classifier, ["--complete", sample], cwd);
+  assertSuccess(classified);
+  assert.deepEqual(JSON.parse(classified.stdout), {
+    classification: "infrastructure",
+    complete: true,
+    signatures: ["npm-connection"],
+    testIds: [],
+    summary: "CI failure: infrastructure (1 matching signatures, 0 test IDs).",
+  });
+  assert.equal(
+    classified.stderr.trim(),
+    "CI failure: infrastructure (1 matching signatures, 0 test IDs).",
+  );
+  const imported = runCommand(
+    "node",
+    [
+      "--input-type=module",
+      "-e",
+      `import { classifyFailure } from "${packageName}/ci-recovery"; if (typeof classifyFailure !== "function") process.exitCode = 1;`,
+    ],
+    cwd,
+  );
+  assertSuccess(imported);
+}
+
 async function installConsumer(cwd: string, archive: string, manager: Manager): Promise<void> {
   if (manager === "pnpm") {
     await writeFile(
@@ -372,6 +404,7 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
         );
         assert.doesNotMatch(catalog, /\/blob\/main\//u);
         verifyPackedAgentGuard(cwd);
+        await verifyPackedCiRecovery(cwd);
         await verifyPackedHotspots(cwd);
         await verifyPresets(cwd, manager);
         await configure(cwd, "base");

@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { classifyFailure, parseSignatures } from "./classifier.ts";
+
+function fixture(name: string): string {
+  return readFileSync(new URL(`../test/fixtures/ci-recovery/${name}.log`, import.meta.url), "utf8");
+}
+
+const cases = [
+  ["registry-connection", "infrastructure", fixture("infrastructure")],
+  [
+    "runner-communication",
+    "infrastructure",
+    "The hosted runner lost communication with the server.",
+  ],
+  ["npm-connection", "infrastructure", "npm error code ECONNRESET"],
+  ["disk-full", "environment", fixture("environment")],
+  ["runner-oom", "environment", "The container terminated with reason OOMKilled"],
+  ["confirmed-test-retry", "intermittent-test", fixture("intermittent-test")],
+  [null, "functional-defect", fixture("functional-defect")],
+] as const;
+
+for (const [signature, classification, log] of cases) {
+  await test(`classifies ${signature ?? classification}`, () => {
+    const result = classifyFailure({ complete: true, logs: [log] });
+    assert.equal(result.classification, classification);
+    assert.deepEqual(result.signatures, signature === null ? [] : [signature]);
+  });
+}
+
+await test("infrastructure and environment take precedence over test evidence across jobs", () => {
+  const logs = [fixture("intermittent-test"), fixture("functional-defect"), fixture("environment")];
+  assert.deepEqual(classifyFailure({ complete: true, logs }).testIds, []);
+  assert.equal(classifyFailure({ complete: true, logs }).classification, "environment");
+  logs.push(fixture("infrastructure"));
+  const result = classifyFailure({ complete: true, logs });
+  assert.equal(result.classification, "infrastructure");
+  assert.deepEqual(result.testIds, []);
+  assert.deepEqual(result, classifyFailure({ complete: true, logs: logs.reverse() }));
+});
+
+await test("missing, blank, and explicitly partial samples fail closed", () => {
+  const log = fixture("infrastructure");
+  for (const sample of [
+    { complete: true, logs: [] },
+    { complete: true, logs: [log, null] },
+    { complete: true, logs: [log, " \n"] },
+    { complete: false, logs: [log] },
+  ]) {
+    const result = classifyFailure(sample);
+    assert.equal(result.classification, "functional-defect");
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.signatures, []);
+  }
+});
+
+await test("test IDs are validated, deduplicated and sorted", () => {
+  const logs = [
+    fixture("intermittent-test"),
+    "SWARMREADY_INTERMITTENT_TEST a/test.js::opens",
+    "SWARMREADY_INTERMITTENT_TEST a/test.js::opens\nSWARMREADY_INTERMITTENT_TEST @invalid-id",
+  ];
+  assert.deepEqual(classifyFailure({ complete: true, logs }).testIds, [
+    "a/test.js::opens",
+    "checkout.test.ts::loads-cart",
+  ]);
+  assert.equal(
+    classifyFailure({ complete: true, logs: ["SWARMREADY_INTERMITTENT_TEST @invalid-id"] })
+      .classification,
+    "functional-defect",
+  );
+});
+
+await test("consumer signatures extend the defaults and require valid records", () => {
+  const signatures = parseSignatures([
+    {
+      id: "worker-boot",
+      classification: "environment",
+      pattern: "^worker image boot interrupted$",
+    },
+  ]);
+  const result = classifyFailure(
+    { complete: true, logs: ["worker image boot interrupted"] },
+    signatures,
+  );
+  assert.equal(result.classification, "environment");
+  assert.deepEqual(result.signatures, ["worker-boot"]);
+  assert.equal(
+    classifyFailure({ complete: true, logs: [fixture("environment")] }, signatures).classification,
+    "environment",
+  );
+  assert.throws(() =>
+    parseSignatures([{ id: "disk-full", classification: "environment", pattern: "abc" }]),
+  );
+  assert.throws(() =>
+    parseSignatures([{ id: "custom", classification: "environment", pattern: "[" }]),
+  );
+  assert.throws(() =>
+    parseSignatures([{ id: "custom", classification: "unknown", pattern: "abc" }]),
+  );
+});
