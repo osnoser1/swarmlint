@@ -29,6 +29,7 @@ git grep -l 'research/rule-callback-timings.md' -- 'rules/**/*.md' |
 
 pnpm exec node --input-type=module - "$out_dir" "${RUNS:-7}" <<'JS'
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
@@ -43,7 +44,8 @@ config.overrides = (config.overrides ?? []).map((override) => ({
     Object.entries(override.rules ?? {}).filter(([id]) => !rules.includes(id)),
   ),
 }));
-const overlay = ".rule-callback-timings.json";
+// A unique name lets concurrent runs share the root, where relative paths resolve.
+const overlay = `.rule-callback-timings-${randomUUID()}.json`;
 writeFileSync(overlay, JSON.stringify(config));
 
 const oxlint = "node_modules/.bin/oxlint";

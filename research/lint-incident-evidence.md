@@ -20,15 +20,14 @@ Raw outputs, scripts, and per-commit counts are kept in the maintainers' private
 
 ## Incidents
 
-Only three rules have an incident: a real defect that the rule flagged at the exact lines.
+Only two rules have an incident: a real defect that the rule flagged at the exact lines.
 
-| Rule                                      | Incident                                                                                                                                                                                                                                                                                                                         | Measured reports                                                                                                             |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `typescript/return-await`                 | Sibling repo 1, PR #213: 14 unawaited `return handler(...)` calls inside `try`/`catch` in serverless entry points. Typed authentication and not-found rejections skipped the `catch` that builds and logs the error response. The code had shipped about six weeks earlier.                                                      | 21 at enable (14 in `try`, 7 style); 178 in sibling repo 2                                                                   |
-| `typescript/prefer-promise-reject-errors` | Sibling repo 1, PR #9: 9 `reject(request.error)` calls in IndexedDB wrappers. `request.error` is typed `DOMException \| null`, so a rejection could carry `null` and lose its cause. The fix wrapped each value in an `Error` with `cause`.                                                                                      | 9 at enable; 28 in sibling repo 2                                                                                            |
-| `typescript/no-floating-promises`         | t3code at `247b72b`: [`shareGeneratedAttachment`](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/apps/mobile/src/lib/attachmentDownload.ts#L342) starts an asynchronous file write without awaiting it and then shares the file. The sibling function in the same file awaits the same write. | t3code 112 in 43 files; sampled 15: 1 bug, 8 false positives, 6 style; 30 at enable in sibling repo 2, all router navigation |
+| Rule                              | Incident                                                                                                                                                                                                                                                                                                                                                                        | Measured reports                                                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `typescript/return-await`         | Sibling repo 1, PR #213: 14 unawaited returns inside `try`/`catch`. In 13 serverless entry points, typed authentication and not-found rejections skipped the `catch` that builds and logs the error response. In `deliverNotificationPush`, a rejected delivery-state update skipped the `catch` that records the delivery state. The code had shipped about six weeks earlier. | 21 at enable (14 in `try`, 7 style); 178 in sibling repo 2                                                                   |
+| `typescript/no-floating-promises` | t3code at `247b72b`: [`shareGeneratedAttachment`](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/apps/mobile/src/lib/attachmentDownload.ts#L342) starts an asynchronous file write without awaiting it and then shares the file. The sibling function in the same file awaits the same write.                                                | t3code 112 in 43 files; sampled 15: 1 bug, 8 false positives, 6 style; 30 at enable in sibling repo 2, all router navigation |
 
-None of the three defects has a recorded user-facing failure. They were latent when the rule found them.
+Neither defect has a recorded user-facing failure. They were latent when the rule found them.
 
 ## Rules without an incident
 
@@ -54,8 +53,9 @@ None of the three defects has a recorded user-facing failure. They were latent w
 | `eslint/no-warning-comments`               | Enabled only in the engine, with 0                                                                                                              | 1–2 per sibling                                                         |
 | `typescript/ban-ts-comment`                | 3 directives at enable in each of two siblings                                                                                                  | 0 at current heads                                                      |
 | `typescript/only-throw-error`              | Sibling repo 1, PR #213: 3 plain-object throws in tests; router `throw redirect()` false positives need an `off` override                       | 12 in sibling repo 2                                                    |
+| `typescript/prefer-promise-reject-errors`  | Sibling repo 1, PR #9: 9 `reject(request.error)` calls inside each request's own `error` listener, where the value is a non-null `DOMException` | 28 in sibling repo 2                                                    |
 
-Searches for bugs of each rule's shape (coercion, shadowed bindings, initialization-order failures, CommonJS loader errors, removed deprecated APIs, missing cases, non-`Error` throws) found none in commit messages, issues, or PRs. Sibling repo 1's later import-graph audit (PR #1714) counted 4 cycles among value imports while `import/no-cycle` reported 0; the cause of the difference was not verified.
+Searches for bugs of each rule's shape (coercion, shadowed bindings, initialization-order failures, CommonJS loader errors, removed deprecated APIs, missing cases, non-`Error` throws or rejections) found none in commit messages, issues, or PRs. Sibling repo 1's later import-graph audit (PR #1714) counted 4 cycles among value imports while `import/no-cycle` reported 0; the cause of the difference was not verified.
 
 ## t3code opt-outs
 
@@ -74,8 +74,8 @@ The `await-thenable` false positives are `Promise.all` calls over mixed promises
 
 ## Decisions
 
-AGENTS.md requires an `adopt` verdict to cite evidence and a measured cost. The three rules with incidents keep `adopt`. The 20 rules without one become `discourage` and leave the generated presets; their entries keep the previous setting for repositories whose own measurements justify it.
+AGENTS.md requires an `adopt` verdict to cite evidence and a measured cost. The two rules with incidents keep `adopt`. The 21 rules without one become `discourage` and leave the generated presets; their entries keep the previous setting for repositories whose own measurements justify it.
 
 ## Limits
 
-The sample is three repositories and one public project. An absent incident is not proof that a rule never prevents one: a rule enabled from a repository's first commit leaves no fix to find. The three incidents are latent defects found at enable time, without a recorded failure. The t3code samples are small; the bug rate of 1 in 15 for `no-floating-promises` has a wide interval.
+The sample is three repositories and one public project. An absent incident is not proof that a rule never prevents one: a rule enabled from a repository's first commit leaves no fix to find. The two incidents are latent defects found at enable time, without a recorded failure. The t3code samples are small; the bug rate of 1 in 15 for `no-floating-promises` has a wide interval.
