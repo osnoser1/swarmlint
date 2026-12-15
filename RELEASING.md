@@ -60,8 +60,8 @@ After staging the fragment, check with
 Ship a release whenever `main` contains a releasable change.
 
 If all pending fragments are `skip`, start from a clean branch at current
-`origin/main` and run `node tools/release-fragments.ts --consume-skips`. Stage
-all deleted fragments and submit a PR containing only those deletions. If the
+`origin/main` and run `node tools/release-fragments.ts --consume-skips`. It
+stages the fragment deletions; submit a PR containing only those deletions. If the
 base advances with another fragment, regenerate the cleanup from current main;
 if a releasable fragment is pending, use the normal release process instead.
 
@@ -75,8 +75,8 @@ Just before the first tag release, add a GitHub Actions trusted publisher in the
 From a clean branch at current `origin/main`, run
 `node tools/release-fragments.ts --prepare`. The command prints the new version,
 uses the highest pending bump, writes the package version and changelog, and
-consumes the pending fragments. Stage the generated files and fragment deletions
-and submit them together in a release PR. If another change lands first, regenerate from the updated base.
+consumes the pending fragments. It stages the generated files and fragment
+deletions; commit them together in a release PR. If another change lands first, regenerate from the updated base.
 After merging, substitute the printed version and its merged commit below:
 
 ```sh

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { parseOptions, reportCliError } from "./diagnostic.ts";
@@ -37,6 +37,12 @@ type Read = (file: string) => string;
 
 function git(root: string, args: string[]): string {
   const result = runCommand("git", args, root);
+  if (result.status !== 0 && (args[0] === "rm" || args[0] === "add")) {
+    const detail = result.stderr.trim().split("\n")[0] ?? "";
+    throw new Error(
+      `git ${args[0]} failed${detail === "" ? "" : ` (${detail})`}. Fix the cause, run git restore --staged --worktree -- :/${changelog} :/${manifest} :/${directory}, and retry ${usage}.`,
+    );
+  }
   if (result.status !== 0)
     throw new Error(`git ${args[0]} failed. Fetch the PR base and retry ${usage}.`);
   return result.stdout;
@@ -307,7 +313,8 @@ function prepare(root: string, read: Read) {
   const release = releaseFiles(pending, read);
   for (const [file, content] of Object.entries(release.files))
     writeFileSync(path.join(root, file), content);
-  for (const { file } of pending) unlinkSync(path.join(root, file));
+  git(root, ["rm", "--quiet", "--", ...pending.map(({ file }) => file)]);
+  git(root, ["add", "--", changelog, manifest]);
   console.log(release.version);
 }
 
@@ -321,7 +328,7 @@ function consumeSkips(root: string, read: Read) {
     throw new Error(
       "Releasable fragments are pending. Run node tools/release-fragments.ts --prepare.",
     );
-  for (const { file } of pending) unlinkSync(path.join(root, file));
+  git(root, ["rm", "--quiet", "--", ...pending.map(({ file }) => file)]);
 }
 
 if (import.meta.main) {

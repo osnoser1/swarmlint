@@ -76,6 +76,22 @@ function fixture(t: TestContext) {
   return { root, git, write, commit, ok, fails };
 }
 
+await test("stages generated release files and consumed fragments", (t) => {
+  const { root, commit, ok } = fixture(t);
+  const patch = ok("--add", "patch", "Fixed", "Repair release output.");
+  const skip = ok("--add", "skip", "Changed", "Update internal tooling.");
+  commit();
+
+  assert.equal(ok("--prepare"), "0.2.2");
+  const status = runCommand("git", ["status", "--porcelain"], root);
+  assert.equal(status.status, 0, status.stderr);
+  assert.deepEqual(
+    status.stdout.trimEnd().split("\n").sort(),
+    ["M  CHANGELOG.md", `D  ${patch}`, `D  ${skip}`, `M  ${manifest}`].sort(),
+  );
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
 await test("checks the first merge parent when main advances after the event", (t) => {
   const { git, write, commit, ok, fails } = fixture(t);
   const staleBase = git("rev-parse", "HEAD");
