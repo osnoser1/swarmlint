@@ -39,8 +39,12 @@ function exceptions(
   }
 }
 
-function checkConfig(config: string, before: Config, after: Config, base: string, head: string) {
-  const changes = regressions(before, after);
+function reportRegressions(
+  config: string,
+  changes: ReturnType<typeof regressions>,
+  base: string,
+  head: string,
+) {
   const directory = `.swarmready/config-ratchet/${config}/`;
   exceptions(directory, changes, base, head);
   for (const key of [...changes.keys()].sort()) {
@@ -132,13 +136,15 @@ function main(): void {
   const loadBase = snapshot(base);
   const oldRoot = loadBase(config);
   const before = loadNested(nestedConfigs(empty, base), loadBase, true);
-  if (oldRoot !== undefined) checkConfig(config, oldRoot, newRoot, base, head);
+  if (oldRoot !== undefined) {
+    reportRegressions(config, regressions(oldRoot, newRoot, "root"), base, head);
+  }
   for (const directory of [...new Set([...before.keys(), ...after.keys()])].sort()) {
     const file = after.get(directory)?.file ?? before.get(directory)?.file;
     if (file === undefined || file === config) continue;
     const previous = applicableConfig(before, directory, oldRoot ?? newRoot);
     const current = applicableConfig(after, directory, newRoot);
-    checkConfig(file, previous, current, base, head);
+    reportRegressions(file, regressions(previous, current, "nested"), base, head);
   }
 }
 

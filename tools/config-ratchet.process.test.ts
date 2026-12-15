@@ -116,6 +116,29 @@ void test("compares effective type-aware options across inherited configs", asyn
   assert.doesNotMatch(overridden.stderr, /typeCheck disabled/u);
 });
 
+void test("a nested config can omit root-only type-aware options", async (t) => {
+  const rules = { [protectedRule]: "error" };
+  const cwd = await repository(t, {
+    [config]: { options: { typeAware: true, typeCheck: true }, rules },
+  });
+  await commit(cwd, { "app/.oxlintrc.json": { rules } });
+  assert.deepEqual(check(cwd), quiet);
+});
+
+void test("Git pathspec environment flags cannot hide root and nested regressions", async (t) => {
+  const cwd = await repository(t, { [config]: { rules: { [protectedRule]: "error" } } });
+  const weakened = { rules: { [protectedRule]: "off" } };
+  await commit(cwd, { [config]: weakened, "app/.oxlintrc.json": weakened });
+  await writeFile(
+    join(cwd, "git.env"),
+    "GIT_LITERAL_PATHSPECS=1\nGIT_GLOB_PATHSPECS=1\nGIT_NOGLOB_PATHSPECS=1\nGIT_ICASE_PATHSPECS=1\n",
+  );
+  const result = runCommand(process.execPath, ["--env-file=git.env", cli, "--base", "main"], cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^"\.oxlintrc\.json":.*max-params.*off/mu);
+  assert.match(result.stderr, /^"app\/\.oxlintrc\.json":.*max-params.*off/mu);
+});
+
 void test("reports weakening in inherited rules, overrides, ignores and the protected list", async (t) => {
   const cwd = await repository(t, {
     [config]: { extends: ["policy/shared.json"], ignorePatterns: ["dist/**"] },
@@ -242,7 +265,9 @@ void test("compares new nested configs with root policy and existing configs wit
       reason: "Allow cycles during migration.",
     },
   });
-  assert.deepEqual(check(cwd), quiet);
+  const approved = check(cwd);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(approved.stderr, "");
 });
 
 void test("compares a removed nested config with its nearest surviving config", async (t) => {

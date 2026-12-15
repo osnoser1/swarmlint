@@ -3,7 +3,15 @@ import { spawnSync } from "node:child_process";
 function git(args: string[], fix: string, allowMissing = false): string {
   const result = spawnSync("git", args, {
     encoding: "utf8",
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+    env: {
+      ...process.env,
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_NO_REPLACE_OBJECTS: "1",
+      GIT_LITERAL_PATHSPECS: "0",
+      GIT_GLOB_PATHSPECS: "0",
+      GIT_NOGLOB_PATHSPECS: "0",
+      GIT_ICASE_PATHSPECS: "0",
+    },
     maxBuffer: 128 * 1024 * 1024,
     timeout: 10_000,
   });

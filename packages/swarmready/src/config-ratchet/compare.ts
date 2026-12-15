@@ -75,7 +75,11 @@ function comparableOptions(options: unknown[]): unknown[] {
   return options.length === 1 && object(first) && Object.keys(first).length === 0 ? [] : options;
 }
 
-export function regressions(base: Config, head: Config): Map<string, Change> {
+export function regressions(
+  base: Config,
+  head: Config,
+  scope: "root" | "nested",
+): Map<string, Change> {
   const oldPolicy = policy(base.rules);
   const newPolicy = policy(head.rules);
   const before = scopedRules(base);
@@ -89,9 +93,11 @@ export function regressions(base: Config, head: Config): Map<string, Change> {
   const protectedPlugins = new Set([...ids].map((rule) => rule.slice(0, rule.lastIndexOf("/"))));
   const output = new Map<string, Change>();
   const add = (change: Change) => output.set(canonicalJson(change), change);
-  for (const setting of ["typeAware", "typeCheck"] as const) {
-    if (base.typeOptions[setting] === true && head.typeOptions[setting] !== true) {
-      add(["setting", setting]);
+  if (scope === "root") {
+    for (const setting of ["typeAware", "typeCheck"] as const) {
+      if (base.typeOptions[setting] === true && head.typeOptions[setting] !== true) {
+        add(["setting", setting]);
+      }
     }
   }
   function compareOptions(rule: string, old: unknown[], current: unknown[], ...scope: [] | Scope) {
