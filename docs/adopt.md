@@ -175,7 +175,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
 
 ## Keep the lint toolchain together
 
-In `.github/dependabot.yml`, put all three packages in the same npm update group and apply the same cooldown to each. Use a cooldown at least as long as your package manager's release-age gate, so update pull requests propose only versions that the gate accepts. The preset's Oxlint peer range is `~1.97.0`. When a swarmready release raises that range, check that the proposed Oxlint versions satisfy it before merging. Grouping does not guarantee that compatible releases appear together.
+In `.github/dependabot.yml`, put all three packages in the same npm update group and apply the same cooldown to each. Use a cooldown at least as long as your package manager's release-age gate, so version update pull requests propose only versions that the gate accepts. [Dependabot security updates ignore cooldown](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#cooldown-), so they can propose a newer version; wait for the release-age gate or explicitly exempt it. The preset's Oxlint peer range is `~1.97.0`. When a swarmready release raises that range, check that the proposed Oxlint versions satisfy it before merging. Grouping does not guarantee that compatible releases appear together.
 
 ```yaml
 version: 2

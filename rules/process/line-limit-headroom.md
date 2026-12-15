@@ -34,8 +34,8 @@ With changed sources in this repository, seven alternating Node 26.15.0 runs mea
 
 ## Exceptions
 
-Run the advisory only against editable source with a physical line ceiling. By default, this repository excludes its generated package output; custom exclusion globs replace that default.
+Run the advisory only against editable source with a configured line ceiling. In this repository, the ceiling counts code lines and skips comments and blank lines. By default, this repository excludes its generated package output; custom exclusion globs replace that default.
 
 ## Bypass
 
-The advisory follows the configured line count and cannot detect cosmetic compression or deletion of comments or blank lines. This trade-off is acceptable for a non-blocking signal about the remaining physical line budget. Keep the formatter enabled; if a repository opts into a blocking [max-lines rule](../eslint/max-lines.md), review its local threshold and scope. The diagnostic asks for an extraction that preserves behavior at existing call sites.
+The advisory follows the configured line count and cannot detect cosmetic compression or deletion of comments or blank lines. This trade-off is acceptable for a non-blocking signal about the remaining configured line budget. Keep the formatter enabled; if a repository opts into a blocking [max-lines rule](../eslint/max-lines.md), review its local threshold and scope. The diagnostic asks for an extraction that preserves behavior at existing call sites.
