@@ -55,7 +55,7 @@ Neither defect has a recorded user-facing failure. They were latent when the rul
 | `typescript/only-throw-error`              | Sibling repo 1, PR #213: 3 plain-object throws in tests; router `throw redirect()` false positives need an `off` override                       | 12 in sibling repo 2                                                    |
 | `typescript/prefer-promise-reject-errors`  | Sibling repo 1, PR #9: 9 `reject(request.error)` calls inside each request's own `error` listener, where the value is a non-null `DOMException` | 28 in sibling repo 2                                                    |
 
-Searches for bugs of each rule's shape (coercion, shadowed bindings, initialization-order failures, CommonJS loader errors, removed deprecated APIs, missing cases, non-`Error` throws or rejections) found none in commit messages, issues, or PRs. Sibling repo 1's later import-graph audit (PR #1714) counted 4 cycles among value imports while `import/no-cycle` reported 0; the cause of the difference was not verified.
+Searches for bugs of each rule's shape (coercion, shadowed bindings, initialization-order failures, CommonJS loader errors, removed deprecated APIs, missing cases, non-`Error` throws or rejections) found none in commit messages, issues, or PRs. Sibling repo 1's later import-graph audit (PR #1714) counted 4 cyclic components (strongly connected groups of modules) in the value-import graph while `import/no-cycle` reported 0; it did not count individual cycles; the cause of the difference was not verified.
 
 ## t3code opt-outs
 
@@ -70,7 +70,7 @@ t3code gives no rule-specific reason for any of its four `off` settings.
 
 PR #2899 gave one reason for the whole block: typed checks stay off until Oxlint's tsgolint path can integrate with `@effect/tsgo` diagnostics. [PR #53461](https://github.com/pingdotgg/t3code/pull/53461) later enabled type-aware linting, turned off two other rules with 223 warnings between them, and left these three off without comment. [PR #53486](https://github.com/pingdotgg/t3code/pull/53486) did not change these four settings.
 
-The `await-thenable` false positives are `Promise.all` calls over mixed promises and plain values. Of the `no-floating-promises` reports, 39 are top-level `node:test` `test()` calls; the sampled false positives were such calls and `act()` timer wrappers. 223 of the `no-shadow` reports are the `it` parameter in `@effect/vitest`'s `it.layer(...)((it) => ...)` pattern.
+The `await-thenable` false positives are 9 `Promise.all` calls and 1 `Promise.allSettled` call over mixed promises and plain values. Of the `no-floating-promises` reports, 39 are top-level `node:test` `test()` calls; the sampled false positives were such calls and `act()` timer wrappers. 223 of the `no-shadow` reports are the `it` parameter in `@effect/vitest`'s `it.layer(...)((it) => ...)` pattern.
 
 ## Decisions
 

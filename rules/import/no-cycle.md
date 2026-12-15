@@ -32,7 +32,7 @@ Name the import and show the cycle. Move shared contracts into a leaf module or 
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/import/no-cycle). [The engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json) explicitly enforces it. Two sibling repos also enforce this rule. One checks new edges separately in value and value-plus-type dependency graphs.
 
-A sibling repo's later import-graph audit (PR #1714) counted 4 cycles among value imports while this rule reported 0. The cause of the difference was not verified. The [incident search](../../research/lint-incident-evidence.md) found no defect this rule caught or would have caught in three sibling repos.
+A sibling repo's later import-graph audit (PR #1714) counted 4 cyclic components (strongly connected groups of modules) in the value-import graph while this rule reported 0; it did not count individual cycles. The cause of the difference was not verified. The [incident search](../../research/lint-incident-evidence.md) found no defect this rule caught or would have caught in three sibling repos.
 
 ## Cost
 
