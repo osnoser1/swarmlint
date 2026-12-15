@@ -2,6 +2,12 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+export { spawn as spawnManagedCommand, spawnSync as spawnManagedCommandSync };
+
+export function signalCommandGroup(pid: number, signal: NodeJS.Signals): void {
+  process.kill(-pid, signal);
+}
+
 const maxBuffer = 128 * 1024 * 1024;
 const activeGroups = new Set<number>();
 

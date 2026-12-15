@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
+  watch,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -79,6 +82,8 @@ function fixture(t: TestContext) {
   };
   return {
     root,
+    dir,
+    bin,
     git,
     write,
     commit,
@@ -171,5 +176,189 @@ await test("reports merge conflicts and cleans up", (t) => {
   const result = verify();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /git rebase FETCH_HEAD/);
+  assert.equal(result.stderr.trim().split("\n").length, 1);
+});
+
+await test("preserves a linked worktree index in a hook environment and during rebase exec", (t) => {
+  const { root, dir, bin, git, write, commit, run } = fixture(t);
+  git("branch", "topic");
+  const linked = path.join(dir, "linked");
+  git("worktree", "add", linked, "topic");
+  const lg = (...args: string[]) => {
+    const result = run("git", args, linked);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  mkdirSync(path.join(linked, "docs"), { recursive: true });
+  writeFileSync(path.join(linked, "docs/topic.md"), "committed\n");
+  lg("add", ".");
+  lg("commit", "-qm", "Topic");
+  write("docs/base.md", "base\n");
+  commit();
+  writeFileSync(path.join(linked, "staged.txt"), "staged only\n");
+  lg("add", "staged.txt");
+  writeFileSync(path.join(linked, "staged.txt"), "unstaged\n");
+  const before = [
+    lg("rev-parse", "HEAD"),
+    lg("symbolic-ref", "HEAD"),
+    lg("write-tree"),
+    lg("status", "--porcelain=v2"),
+  ];
+  const gitDir = lg("rev-parse", "--absolute-git-dir");
+  const index = lg("rev-parse", "--path-format=absolute", "--git-path", "index");
+  const result = run(
+    "env",
+    [
+      `PATH=${bin}:${process.env.PATH}`,
+      `GIT_DIR=${gitDir}`,
+      `GIT_INDEX_FILE=${index}`,
+      `GIT_WORK_TREE=${linked}`,
+      process.execPath,
+      script,
+    ],
+    linked,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    [
+      lg("rev-parse", "HEAD"),
+      lg("symbolic-ref", "HEAD"),
+      lg("write-tree"),
+      lg("status", "--porcelain=v2"),
+    ],
+    before,
+  );
+  lg("reset", "--hard");
+  const rebase = run(
+    "env",
+    [
+      `PATH=${bin}:${process.env.PATH}`,
+      "git",
+      "-c",
+      "rebase.rescheduleFailedExec=false",
+      "rebase",
+      "-x",
+      `node '${script}'`,
+      "main",
+    ],
+    linked,
+  );
+  assert.equal(rebase.status, 0, rebase.stderr);
+  assert.equal(lg("symbolic-ref", "HEAD"), "refs/heads/topic");
+  assert.equal(lg("rev-list", "--count", "--merges", "main..HEAD"), "0");
+  assert.equal(lg("status", "--porcelain"), "");
+  assert.equal(git("worktree", "list", "--porcelain").split("worktree ").length, 3);
+  assert.equal(git("for-each-ref", "refs/swarmready/retro-verify"), "");
+  assert.ok(root);
+});
+
+await test("reports the test merge and the failing step's diagnostic", (t) => {
+  const { bin, git, write, commit, verify } = fixture(t);
+  git("switch", "-qc", "topic");
+  write("docs/topic.md", "topic\n");
+  commit();
+  writeFileSync(
+    path.join(bin, "pnpm"),
+    "#!/bin/sh\nif [ \"$1\" = test ]; then echo 'specific failure' >&2; exit 1; fi\nexit 0\n",
+    { mode: 0o755 },
+  );
+  const result = verify();
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /Test merge with target failed.*git worktree add.*pnpm test.*specific failure/,
+  );
+  assert.equal(result.stderr.trim().split("\n").length, 1);
+});
+
+await test("reports an unchanged head without mentioning pull refs", (t) => {
+  const result = fixture(t).verify();
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /nothing to verify/);
+  assert.doesNotMatch(result.stdout, /refs\/pull/);
+});
+
+for (const [signal, code] of [
+  ["SIGHUP", 129],
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const) {
+  await test(`cleans up after ${signal}`, { timeout: 10000 }, async (t) => {
+    const { bin, dir, root, git, write, commit } = fixture(t);
+    git("switch", "-qc", "topic");
+    write("docs/topic.md", "topic\n");
+    commit();
+    const ready = path.join(dir, "ready");
+    writeFileSync(path.join(bin, "pnpm"), `#!/bin/sh\ntouch '${ready}'\nexec sleep 30\n`, {
+      mode: 0o755,
+    });
+    const readySignal = new Promise<void>((resolve) => {
+      const watcher = watch(dir, (_event, name) => {
+        if (name === "ready") {
+          watcher.close();
+          resolve();
+        }
+      });
+      t.after(() => watcher.close());
+    });
+    const proc = spawn(process.execPath, [script], {
+      cwd: root,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    proc.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    const exited = new Promise<number | null>((resolve) => proc.on("close", resolve));
+    await readySignal;
+    proc.kill(signal);
+    assert.equal(await exited, code);
+    assert.match(stderr, new RegExp(`Interrupted by ${signal}`));
+    assert.equal(stderr.trim().split("\n").length, 1);
+    assert.equal(git("worktree", "list", "--porcelain").split("worktree ").length, 2);
+    assert.equal(git("for-each-ref", "refs/swarmready/retro-verify"), "");
+  });
+}
+
+await test("prunes an abandoned worktree and ref", (t) => {
+  const { git, write, commit, verify } = fixture(t);
+  git("switch", "-qc", "topic");
+  write("docs/topic.md", "topic\n");
+  commit();
+  const stale = mkdtempSync(path.join(os.tmpdir(), "swarmready-retro-"));
+  t.after(() => rmSync(stale, { recursive: true, force: true }));
+  git("update-ref", "refs/swarmready/retro-verify/dead", "HEAD");
+  git("worktree", "add", "--detach", path.join(stale, "merge"), "HEAD");
+  const result = verify();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(stale), false);
+});
+
+await test("distinguishes shallow merge failures from conflicts", (t) => {
+  const { root, dir, bin, git, write, commit, run } = fixture(t);
+  git("switch", "-qc", "topic");
+  write("docs/topic.md", "topic\n");
+  commit();
+  const clone = path.join(dir, "shallow");
+  const cloned = run("git", [
+    "clone",
+    "--depth",
+    "1",
+    "--branch",
+    "topic",
+    `file://${root}`,
+    clone,
+  ]);
+  assert.equal(cloned.status, 0, cloned.stderr);
+  const config = run(
+    "git",
+    ["config", `url.${root}.insteadOf`, "https://github.com/swarm-ax/swarmready.git"],
+    clone,
+  );
+  assert.equal(config.status, 0, config.stderr);
+  const result = run("env", [`PATH=${bin}:${process.env.PATH}`, process.execPath, script], clone);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /git fetch --unshallow/);
+  assert.match(result.stderr, /unrelated histories/);
+  assert.doesNotMatch(result.stderr, /Merge conflict/);
   assert.equal(result.stderr.trim().split("\n").length, 1);
 });
