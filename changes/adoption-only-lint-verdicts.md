@@ -1,7 +1,0 @@
----
-bump: major
-section: Changed
----
-
-- The base and node-cli presets no longer set 21 lint rules whose only evidence was adoption elsewhere, because a history search of three sibling repos and t3code found no defect they caught: `eslint/eqeqeq`, `eslint/no-shadow`, `eslint/no-warning-comments`, `eslint/require-unicode-regexp`, `import/no-commonjs`, `import/no-cycle`, `import/no-duplicates`, `import/no-mutable-exports`, `typescript/await-thenable`, `typescript/ban-ts-comment`, `typescript/consistent-type-exports`, `typescript/no-deprecated`, `typescript/no-import-type-side-effects`, `typescript/no-misused-promises`, `typescript/no-unnecessary-type-assertion`, `typescript/only-throw-error`, `typescript/prefer-promise-reject-errors`, `typescript/require-await`, `typescript/switch-exhaustiveness-check`, `unicorn/prefer-node-protocol`, and `unicorn/prefer-string-replace-all`. Lint that extends a preset stops reporting these rules, so code that violates them no longer fails CI. Oxlint's default correctness category still runs `typescript/await-thenable` with type-aware linting. To keep the old behaviour, set each rule's configuration value from its catalog entry under `rules` in `.oxlintrc.json`, for example `"eslint/eqeqeq": "error"`.
-- `typescript/return-await` and `typescript/no-floating-promises` stay in the presets and now cite measured incidents. `swarmready/no-policy-suppression` cites an estimated split of policy suppressions, and the per-rule callback timings come from a documented seven-run procedure.

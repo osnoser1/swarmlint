@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+
+- Classify failed CI job logs locally and opt into one GitHub Actions recovery attempt for recognized transient failures.
+- Add evidence-based guidance for converting recurring instructions to tooling (rules/process/instructions-to-tooling).
+- Add evidence-based worktree retirement, resource ownership, and evidence storage guidance (rules/process/worktree-retire-command, worktree-owned-resources, evidence-outside-worktree).
+- Add `swarmready-config-ratchet` to catch weakened Oxlint rules, new exclusions, and protected-list removals against a Git base.
+
+### Changed
+
+- The base and node-cli presets no longer set 21 lint rules whose only evidence was adoption elsewhere, because a history search of three sibling repos and t3code found no defect they caught: `eslint/eqeqeq`, `eslint/no-shadow`, `eslint/no-warning-comments`, `eslint/require-unicode-regexp`, `import/no-commonjs`, `import/no-cycle`, `import/no-duplicates`, `import/no-mutable-exports`, `typescript/await-thenable`, `typescript/ban-ts-comment`, `typescript/consistent-type-exports`, `typescript/no-deprecated`, `typescript/no-import-type-side-effects`, `typescript/no-misused-promises`, `typescript/no-unnecessary-type-assertion`, `typescript/only-throw-error`, `typescript/prefer-promise-reject-errors`, `typescript/require-await`, `typescript/switch-exhaustiveness-check`, `unicorn/prefer-node-protocol`, and `unicorn/prefer-string-replace-all`. Lint that extends a preset stops reporting these rules, so code that violates them no longer fails CI. Oxlint's default correctness category still runs `typescript/await-thenable` with type-aware linting. To keep the old behaviour, set each rule's configuration value from its catalog entry under `rules` in `.oxlintrc.json`, for example `"eslint/eqeqeq": "error"`.
+- `typescript/return-await` and `typescript/no-floating-promises` stay in the presets and now cite measured incidents. `swarmready/no-policy-suppression` cites an estimated split of policy suppressions, and the per-rule callback timings come from a documented seven-run procedure.
+
+### Fixed
+
+- Pin packaged catalog.md links to the release tag and report package build catalog errors as one line per failure.
+- Correct hotspot registry detection and ranking, and omit lockfiles and generated files.
+- Catch built-in Oxlint plugin removals, protected rule option changes, and removed ignore negations in the configuration ratchet. Diagnostics include a complete exception fragment to copy.
+- Preserve Oxlint ignore pattern ordering in the configuration ratchet and require one severity exception when a protected error rule with options is disabled.
+
 ## 0.6.0
 
 ### Added
