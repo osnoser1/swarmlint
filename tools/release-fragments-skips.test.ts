@@ -85,7 +85,13 @@ await test("consumes all pending skips without changing release files", (t) => {
   assert.equal(ok("--consume-skips"), "");
   assert.equal(readFileSync(path.join(root, manifest), "utf8"), '{\n  "version": "0.2.1"\n}\n');
   assert.equal(readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), initialChangelog);
-  git("add", "-A");
+  assert.equal(
+    git("status", "--porcelain"),
+    [first, second]
+      .sort()
+      .map((file) => `D  ${file}`)
+      .join("\n"),
+  );
   assert.equal(ok("--base", "HEAD"), "");
   git("restore", "--source=HEAD", "--staged", "--worktree", "--", second);
   fails(/restore pending fragments/u, "--base", "HEAD");
