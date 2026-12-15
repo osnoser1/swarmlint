@@ -33,6 +33,10 @@ jobs:
       - uses: ./.github/actions/validate
         with:
           command: lint
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/swarmready-actionlint/*.tar.gz
+          key: actionlint-${{ hashFiles('tools/lint-checks/actionlint.ts') }}-${{ runner.os }}-${{ runner.arch }}
       - uses: ./.github/actions/validate
         with:
           command: test

@@ -27,3 +27,11 @@ runs:
       env:
         SWARMREADY_ACTIONLINT_IT: "1"
       run: pnpm test
+    - name: Reject unknown command
+      if: inputs.command != 'format' && inputs.command != 'check' && inputs.command != 'lint' && inputs.command != 'test'
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+      run: |
+        echo "::error::Unknown validation command \"$COMMAND\". Use format, check, lint or test."
+        exit 1
