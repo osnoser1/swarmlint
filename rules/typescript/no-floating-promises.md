@@ -35,7 +35,7 @@ Name the promise-producing expression. Await or return it, or attach a rejection
 
 Enabling the rule at [t3code's pinned configuration](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/vite.config.ts#L474-L492) found a latent bug: [`shareGeneratedAttachment`](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/apps/mobile/src/lib/attachmentDownload.ts#L342) starts an asynchronous file write without awaiting it and then shares the file. The function above it awaits the same write. The file can be shared before the write finishes, and a write failure goes unhandled. See the [incident search](../../research/lint-incident-evidence.md).
 
-[t3code PR #2899](https://github.com/pingdotgg/t3code/pull/2899) turned the rule off with 14 other type-aware rules. It gave one reason for the whole block: typed checks stay off until Oxlint's tsgolint path can integrate with `@effect/tsgo` diagnostics. [PR #53461](https://github.com/pingdotgg/t3code/pull/53461) later enabled type-aware linting and left the rule off without comment. The opt-out therefore records no rule-specific counter-evidence.
+[t3code PR #2899](https://github.com/pingdotgg/t3code/pull/2899) turned the rule off with 16 other type-aware rules, 17 in total. It gave one reason for the whole block: typed checks stay off until Oxlint's tsgolint path can integrate with `@effect/tsgo` diagnostics. [PR #53461](https://github.com/pingdotgg/t3code/pull/53461) later enabled type-aware linting and left the rule off without comment. The opt-out therefore records no rule-specific counter-evidence.
 
 ## Cost
 

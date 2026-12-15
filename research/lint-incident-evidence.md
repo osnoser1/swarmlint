@@ -63,7 +63,7 @@ t3code gives no rule-specific reason for any of its four `off` settings.
 
 | Rule                                       | Turned off by                                                                                                   | Reports at `247b72b` | Sample                                |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | -------------------: | ------------------------------------- |
-| `typescript/await-thenable`                | [PR #2899](https://github.com/pingdotgg/t3code/pull/2899), with 14 other type-aware rules                       |       34 in 20 files | All 34: 0 bugs, 10 false positives    |
+| `typescript/await-thenable`                | [PR #2899](https://github.com/pingdotgg/t3code/pull/2899), with 16 other type-aware rules                       |       34 in 20 files | All 34: 0 bugs, 10 false positives    |
 | `typescript/no-floating-promises`          | PR #2899                                                                                                        |      112 in 43 files | 15: 1 bug, 8 false positives, 6 style |
 | `typescript/no-unnecessary-type-assertion` | PR #2899                                                                                                        |     781 in 338 files | 15: all redundant, 0 bugs             |
 | `eslint/no-shadow`                         | Commit [`dfe0626`](https://github.com/pingdotgg/t3code/commit/dfe06261c459e9171d4fe4807bd1030fa3636b9f) (`fmt`) |   2,111 in 888 files | 15: 0 bugs, 3 false positives         |

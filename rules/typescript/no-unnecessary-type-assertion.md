@@ -37,7 +37,7 @@ Name the redundant assertion and inferred type. Remove the assertion and keep th
 
 [The engine rollout](https://github.com/swarm-ax/agent-orchestration/issues/736) identified one redundant assertion and routed it for a manual fix.
 
-[t3code PR #2899](https://github.com/pingdotgg/t3code/pull/2899) turned the rule off with 14 other type-aware rules. It gave one reason for the whole block: typed checks stay off until Oxlint's tsgolint path can integrate with `@effect/tsgo` diagnostics. [PR #53461](https://github.com/pingdotgg/t3code/pull/53461) later enabled type-aware linting and left the rule off without comment. Enabling it at the [pinned configuration](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/vite.config.ts#L474-L492) reported 781 diagnostics in 338 files. All 15 sampled reports were redundant `!` or `as` expressions, with no bug.
+[t3code PR #2899](https://github.com/pingdotgg/t3code/pull/2899) turned the rule off with 16 other type-aware rules, 17 in total. It gave one reason for the whole block: typed checks stay off until Oxlint's tsgolint path can integrate with `@effect/tsgo` diagnostics. [PR #53461](https://github.com/pingdotgg/t3code/pull/53461) later enabled type-aware linting and left the rule off without comment. Enabling it at the [pinned configuration](https://github.com/pingdotgg/t3code/blob/247b72b71b8c1545c5d224f163bdf1718d831904/vite.config.ts#L474-L492) reported 781 diagnostics in 338 files. All 15 sampled reports were redundant `!` or `as` expressions, with no bug.
 
 The [incident search](../../research/lint-incident-evidence.md) found no defect this rule caught or would have caught in three sibling repos.
 
