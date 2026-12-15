@@ -1,0 +1,39 @@
+---
+id: process/oxlint-config-ratchet
+kind: check
+verdict: adopt
+applies-to: [git, oxlint]
+blocking: true
+---
+
+## Agent failure it prevents
+
+A PR can weaken an Oxlint rule in configuration while the source still passes lint. A Git comparison catches the configuration change as part of the PR and lets reviewers approve exceptions individually.
+
+## Configuration
+
+Run `pnpm exec swarmready-config-ratchet --base <target-ref>` against a committed PR head in CI. See [adoption and exception fragments](../../docs/adopt.md#keep-oxlint-policy-from-weakening) for selecting the JSON config, declaring protected rules, and approving an exception.
+
+## Message contract
+
+Exit 0 silently on success. Exit 1 with one line per reported change, including the config path, repair, destination directory, and complete JSON to copy into a new exception fragment. Exit 2 for setup errors with one line naming the repair. Fetch the target's Git history when the base is unavailable.
+
+## Evidence
+
+[Swarmready #277](https://github.com/swarm-ax/swarmready/issues/277) reproduced three configuration changes that passed ordinary lint and the rule probes: a new disabling override, an added ignore pattern, and a removed protected rule. The Git process fixtures also exercise error-severity drops, built-in plugin removals, option edits, ignore pattern ordering, and exact-match approvals.
+
+## Cost
+
+On this repository with Node 26.15.0 and Oxlint 1.97.0, the compiled CLI took a median 49.2 ms with unchanged configuration and 55.4 ms with a config change and its approved fragments over 11 warm runs per case. Both cases emitted zero bytes. Oxlint `--print-config` took 101.4 ms for one snapshot. Paired `oxlint --threads=2 --debug=timings .` runs measured a +15.5 ms wall-time delta over main, including linting the new source and tests. Reading Git blobs avoids loading JavaScript plugins or building their entry points for both revisions.
+
+## Exceptions
+
+Put intended weakenings in reviewed configuration with one new exact-match fragment per change. An existing fragment grants no permission to a later PR.
+
+## Bypass
+
+The check compares explicit rule severities, options for rules that remain enabled, protected-rule membership, and built-in `plugins` that provide protected rules. Each override is compared by its literal file glob and exclusion set.
+
+The last matching `ignorePatterns` entry takes precedence. Removing non-negated patterns is allowed when the remaining entries keep their order. Other changes, including adding duplicates, reordering entries, and removing negations, require an exception matching the full before and after lists.
+
+Review changes to override glob overlap and ordering, JavaScript or TypeScript configs, separately discovered configs, categories, plugin configuration under `settings`, JavaScript plugin declarations under `jsPlugins`, inline directives, and external ignore files. Inspect affected paths with ordinary lint and inspect the resolved config with `oxlint --print-config` when reviewing those edits. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI. Compare installed preset upgrades separately, or track their configuration in Git.
