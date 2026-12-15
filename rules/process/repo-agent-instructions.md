@@ -23,6 +23,8 @@ them. For example, in this repository:
 | Run repository validation     | [Checks](../../README.md#checks) |
 | Find where a new rule belongs | [Layout](../../README.md#layout) |
 
+Use an advisory byte or token budget and compare against the Git base if a ratchet is needed; avoid a shared central budget JSON that every change must update. Respect the actual harness truncation limit. See [skill invocation hygiene](skill-invocation-hygiene.md) for the separate always-loaded listing.
+
 Keep detailed procedures in focused documents with stable headings. Put each
 independently edited rule, baseline, or exception in its own fragment beside
 its owner. Discover fragments by convention so adding one requires zero
@@ -37,7 +39,7 @@ path and the discovery convention it should use.
 
 ## Evidence
 
-Swarmready #11 records the cost of oversized instruction files. A sibling
+[Trace mining](../../research/docs-skills-agent-evidence.md) observed whole instruction-file injection in 445 Claude and 450 Codex sessions. A [t3code](https://github.com/pingdotgg/t3code) shared budget JSON conflicted in 7 of 7 evaluable pairs; use a [Git-base ratchet](git-base-ratchet.md) instead. Swarmready #11 records the cost of oversized instruction files. A sibling
 repo's PR #1714 describes convention-based parallel boundaries. [OpenAI's
 harness engineering account](https://openai.com/index/harness-engineering/)
 recommends an approximately 100-line index to focused documents. In an
@@ -53,7 +55,7 @@ for the chosen route. At an illustrative four bytes per token, the root file
 is approximately 1,500 tokens before any routed reading. Keep linked documents
 focused and short enough for their task; split lengthy procedures by stable
 heading or task so agents can read only the relevant section. Their loaded
-content adds to the token cost. The pattern adds no validation process.
+content adds to the token cost. The observed budget JSON caused 7 conflicts in 7 pairs; a base-derived comparison avoids that shared edit. An advisory measurement adds local inspection; no check runtime was measured. The pattern adds no validation process.
 
 ## Exceptions
 

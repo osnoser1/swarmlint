@@ -22,7 +22,7 @@ Print one line per failed reference with its file, line, and repair. Name an exi
 
 ## Evidence
 
-A sibling repo replaced links to personal worktrees with relative paths and added link validation in PR #345. Another sibling repo introduced documentation gates in PRs #352 and #474. Neither audit quantified how often stale references caused failures. The initial Swarmready scan found zero violations, so the check has limited evidence for general adoption.
+A sibling repo replaced links to personal worktrees with relative paths and added link validation in PR #345. Another sibling repo introduced documentation gates in PRs #352 and #474. [The documentation and skills research](../../research/docs-skills-agent-evidence.md) found several skill-heavy repositories use link and anchor checks alongside progressive disclosure, but did not measure failures prevented. Neither audit quantified how often stale references caused failures. The initial Swarmready scan found zero violations, so the check has limited evidence for general adoption.
 
 ## Cost
 

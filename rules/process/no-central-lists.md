@@ -20,11 +20,11 @@ Name the shared registry and item. Put the item in the owner's convention-discov
 
 ## Evidence
 
-A sibling repo's shared baseline caused 6 of 10 recent merge-queue conflict ejections (PR #814, commit `684199e689`). [The engine runner proposal](https://github.com/swarm-ax/agent-orchestration/issues/739) applies the same lesson to checks.
+[The replay](../../research/docs-skills-agent-evidence.md) found 31 conflicts in 86 pairs for the [cursor/plugins](https://github.com/cursor/plugins) central README and 33 in 100 for its marketplace manifest. A sibling repo's shared baseline caused 6 of 10 recent merge-queue conflict ejections (PR #814, commit `684199e689`). [The engine runner proposal](https://github.com/swarm-ax/agent-orchestration/issues/739) applies the same lesson to checks.
 
 ## Cost
 
-The shared-file incident caused 6 of 10 recent conflict ejections. Independent registration requires zero edits to a shared list. Lint runtime delta: not measured.
+The central README and manifest caused 31/86 and 33/100 conflicts respectively in the replay. The shared-file incident caused 6 of 10 recent conflict ejections. Independent registration requires zero edits to a shared list. Lint runtime delta: not measured.
 
 ## Exceptions
 
