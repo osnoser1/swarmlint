@@ -13,3 +13,14 @@ This repository is maintained by agents, for agents. It is public.
 - **Workflow:** use the agent-orchestration skill for delegation, cross-family review, the review cap, and landing.
 - **Agent-facing text:** use `.agents/skills/writing-for-agents/SKILL.md` for AGENTS.md, rule prose, templates, and diagnostics; use `.agents/skills/retro/SKILL.md` when the owner requests a retro.
 - Before every commit, run `pnpm precommit`; before posting a PR or issue body, run `node tools/check.ts --pr-body <file>`.
+
+## Orchestration
+
+- Implement: Follow [the commit-subject policy](rules/process/commit-subject-policy.md); rebase onto the base without merge commits.
+- PR: Follow [the commit-subject policy](rules/process/commit-subject-policy.md); rebase onto the base without merge commits.
+- Merge-queue: on
+- Land: Use `orch.py land-check` with the GitHub adapter to submit the reviewed head to the merge queue.
+- High risk: .github/workflows/**; tools/release-**; tools/gates**; package.json; packages/**/package.json
+- Retro lanes: {".github/workflows/**": "reviewed-pr", "tools/release-**": "reviewed-pr", "docs/**": "direct", "**/*.md": "direct", "default": "reviewed-pr"}
+- Retro land: `pnpm precommit`
+- Owner-language: es
