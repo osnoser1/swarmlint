@@ -2,7 +2,11 @@ import { presetIncludes } from "./presets.ts";
 import type { CatalogEntry, readCatalog } from "./schema.ts";
 
 type Presets = Awaited<ReturnType<typeof readCatalog>>["presets"];
-const rulesUrl = "https://github.com/swarm-ax/swarmready/blob/main/";
+const rulesUrlBase = "https://github.com/swarm-ax/swarmready/blob/";
+
+function rulesUrl(version: string): string {
+  return `${rulesUrlBase}v${version}/`;
+}
 
 function cell(value: string): string {
   return value
@@ -24,8 +28,8 @@ function summary(value: string): string {
   return `${first.slice(0, 156).replace(/\s+\S*$/u, "")}…`;
 }
 
-function application(entry: CatalogEntry, presets: Presets): string {
-  const link = `[see entry](${rulesUrl}${entry.pathname}#configuration)`;
+function application(entry: CatalogEntry, presets: Presets, baseUrl: string): string {
+  const link = `[see entry](${baseUrl}${entry.pathname}#configuration)`;
   if (entry.kind !== "lint" || entry.verdict !== "adopt" || entry.status === "planned") return link;
   const preset = presets.find(({ id }) => id === entry.id)?.preset;
   if (preset === undefined) return `Local configuration; ${link}`;
@@ -37,7 +41,8 @@ function application(entry: CatalogEntry, presets: Presets): string {
   return `Local configuration; ${link}`;
 }
 
-export function renderCatalog(entries: CatalogEntry[], presets: Presets): string {
+export function renderCatalog(entries: CatalogEntry[], presets: Presets, version: string): string {
+  const baseUrl = rulesUrl(version);
   const lines = [
     "# Guardrail catalog",
     "",
@@ -60,7 +65,7 @@ export function renderCatalog(entries: CatalogEntry[], presets: Presets): string
       const verdict =
         entry.status === undefined ? entry.verdict : `${entry.verdict} (${entry.status})`;
       lines.push(
-        `| [${entry.id}](${rulesUrl}${entry.pathname}) | ${cell(verdict)} | ${cell(entry.blocking)} | ${cell(entry.appliesTo)} | ${summary(entry.summary)} | ${application(entry, presets)} |`,
+        `| [${entry.id}](${baseUrl}${entry.pathname}) | ${cell(verdict)} | ${cell(entry.blocking)} | ${cell(entry.appliesTo)} | ${summary(entry.summary)} | ${application(entry, presets, baseUrl)} |`,
       );
     }
     lines.push("");

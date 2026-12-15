@@ -26,7 +26,7 @@ await test("catalog sorts entries, limits summaries, and describes application",
     { id: "x/z", preset: { scopes: ["node"], fragment: { rule: "error" } } },
     { id: "x/a", preset: { scopes: ["typescript"], fragment: { rule: "error" } } },
   ] as Parameters<typeof renderCatalog>[1];
-  const output = renderCatalog(entries, presets);
+  const output = renderCatalog(entries, presets, "0.6.0");
   assert.ok(output.indexOf("[x/a]") < output.indexOf("[x/z]"));
   assert.match(output, /First sentence\./u);
   assert.doesNotMatch(output, /Second sentence/u);
@@ -35,12 +35,18 @@ await test("catalog sorts entries, limits summaries, and describes application",
   assert.match(output, /Local configuration; \[see entry\]/u);
   assert.match(
     output,
-    /\[see entry\]\(https:\/\/github\.com\/swarm-ax\/swarmready\/blob\/main\/rules\/ci\/own-tool\.md#configuration\)/u,
+    /\[see entry\]\(https:\/\/github\.com\/swarm-ax\/swarmready\/blob\/v0\.6\.0\/rules\/ci\/own-tool\.md#configuration\)/u,
   );
+  assert.match(
+    output,
+    /\[x\/a\]\(https:\/\/github\.com\/swarm-ax\/swarmready\/blob\/v0\.6\.0\/rules\/x\/a\.md\)/u,
+  );
+  assert.doesNotMatch(output, /\/blob\/main\//u);
   assert.doesNotMatch(output, /node tools\//u);
   const long = renderCatalog(
     [{ ...entry("x/long", "check"), summary: `${"word ".repeat(50)}End.` }],
     [],
+    "0.6.0",
   );
   assert.ok(
     (long

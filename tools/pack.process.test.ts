@@ -352,11 +352,22 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
           path.join(cwd, "node_modules", packageName, "catalog.md"),
           "utf8",
         );
+        const pkgManifest = JSON.parse(
+          await readFile(path.join(cwd, "node_modules", packageName, "package.json"), "utf8"),
+        ) as { version: string };
         const { entries, errors } = await readCatalog(repositoryRoot());
         assert.deepEqual(errors, []);
         const ids = [...catalog.matchAll(/^\| \[([^\]]+)\]\(/gmu)].map((match) => match[1]);
         assert.equal(ids.length, entries.length);
         assert.deepEqual(new Set(ids), new Set(entries.map(({ id }) => id)));
+        assert.match(
+          catalog,
+          new RegExp(
+            `https://github\\.com/swarm-ax/swarmready/blob/v${pkgManifest.version.replaceAll(".", "\\.")}/rules/`,
+            "u",
+          ),
+        );
+        assert.doesNotMatch(catalog, /\/blob\/main\//u);
         verifyPackedAgentGuard(cwd);
         await verifyPackedHotspots(cwd);
         await verifyPresets(cwd, manager);
