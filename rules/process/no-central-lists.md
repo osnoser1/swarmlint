@@ -14,6 +14,8 @@ Agents add independent rules or exemptions and repeatedly conflict while registe
 
 Store each independently edited item in its own file beside its owner. Discover by path convention and generate indexes when a consumer needs one. Use the [hotspot check](split-hot-edit-points.md) to find registries that agents edit frequently.
 
+See [instructions to tooling](instructions-to-tooling.md) for adoption conditions and evidence limits.
+
 ## Message contract
 
 Name the shared registry and item. Put the item in the owner's convention-discovered directory without adding a manual registry entry.

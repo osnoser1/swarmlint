@@ -14,6 +14,8 @@ An agent pushes a change before running a cheap check and waits for CI to identi
 
 Run cheap local gates before pushing. In this repository, `pnpm --silent gates` runs formatting, lint (including compiler diagnostics), and repository checks first. It runs unit tests only after those checks pass. Each gate has a ten-minute timeout by default. Set `SWARMREADY_GATE_TIMEOUT_MS` to override it in milliseconds. On POSIX systems, a timeout kills the gate process group and exits 2. The individual commands are also available.
 
+See [instructions to tooling](instructions-to-tooling.md) for adoption conditions and evidence limits.
+
 ## Message contract
 
 Print one summary line on success. On failure, show up to 40 lines from the end of each failed gate, prioritizing the Node test failure summary. Print the full log path when truncated, a notice if tests were skipped, and a final `Next:` line for ordinary failures. For a timeout, print one diagnostic naming the gate, the limit, and the reproduction command.
