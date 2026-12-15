@@ -43,7 +43,7 @@ Enabling it in a sibling repo (PR #9) reported 9 `reject(request.error)` calls i
 
 ## Cost
 
-The first report recorded 3 tool calls and 3 turns across 3 sites with measurable cost; the second reported no measured cost. The first report sums verified calls and turns; shared edits can contribute to more than one site.
+The macOS trace report recorded 3 tool calls and 3 turns across 3 sites with measurable cost; the independent Linux replication reported no measured cost. The macOS report sums verified calls and turns; shared edits can contribute to more than one site.
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 

@@ -152,6 +152,7 @@ export function validateFields(
       if (
         field?.value === undefined ||
         field.value === "" ||
+        /^<.*>$/u.test(field.value) ||
         (key === "tracking-issue" &&
           !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(field.value))
       ) {
@@ -163,6 +164,22 @@ export function validateFields(
             key === "tracking-issue"
               ? "Add tracking-issue: with a GitHub issue URL."
               : "Add promote-when: with a measurable promotion criterion.",
+          ),
+        );
+      }
+    }
+  }
+  const verdict = fields.get("verdict")?.value;
+  if (verdict !== "strict" && verdict !== "adopt") {
+    for (const key of ["promote-when", "tracking-issue"]) {
+      const field = fields.get(key);
+      if (field !== undefined) {
+        errors.push(
+          diagnostic(
+            { pathname, line: field.line },
+            "schema",
+            `${key} only applies to strict entries`,
+            `Remove ${key}: or set verdict: strict.`,
           ),
         );
       }

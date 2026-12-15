@@ -40,7 +40,7 @@ Enabling it in a sibling repo (PR #42) changed 1 numeric comparison without a be
 
 ## Cost
 
-The first report recorded 53 tool calls and 9 turns across 9 sites with measurable cost. The second reported a median of 2 turns for 1 site and 1 call for 2 sites. The first report sums verified calls and turns; shared edits can contribute to more than one site.
+The macOS trace report recorded 53 tool calls and 9 turns across 9 sites with measurable cost. The independent Linux replication reported a median of 2 turns for 1 site and 1 call for 2 sites. The macOS report sums verified calls and turns; shared edits can contribute to more than one site.
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 

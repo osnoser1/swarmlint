@@ -48,7 +48,7 @@ Enabling it in a sibling repo (PR #213) reported 14 async event handlers. The fi
 
 ## Cost
 
-The first report recorded 2 tool calls and 2 turns across 2 sites with measurable cost. The second reported a median of 1 turn for 1 site and 2 calls for 2 sites. The first report sums verified calls and turns; shared edits can contribute to more than one site.
+The macOS trace report recorded 2 tool calls and 2 turns across 2 sites with measurable cost. The independent Linux replication reported a median of 1 turn for 1 site and 2 calls for 2 sites. The macOS report sums verified calls and turns; shared edits can contribute to more than one site.
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 

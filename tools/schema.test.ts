@@ -369,6 +369,15 @@ await test("strict requires a promotion criterion and tracking issue", () => {
     "verdict: strict\npromote-when: a reproduced defect\ntracking-issue: https://github.com/swarm-ax/swarmready/issues/332",
   );
   assert.deepEqual(validateRule(complete, "rules/typescript/no-console.md").errors, []);
+  const placeholder = complete.replace("a reproduced defect", "<measurable criterion>");
+  assert.match(
+    validateRule(placeholder, "rules/typescript/no-console.md").errors[0] ?? "",
+    /promote-when/u,
+  );
+  const discouraged = complete.replace("verdict: strict", "verdict: discourage");
+  const stray = validateRule(discouraged, "rules/typescript/no-console.md").errors;
+  assert.equal(stray.length, 2);
+  assert.match(stray[0] ?? "", /only applies to strict entries/u);
 });
 
 await test("promotion moves a strict rule to base by changing verdict and blocking", async (t) => {
