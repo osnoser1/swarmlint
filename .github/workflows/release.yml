@@ -27,22 +27,33 @@ jobs:
           version=$(node -p "require('./packages/swarmready/package.json').version")
           test "$GITHUB_REF_NAME" = "v$version"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm format:check
-      - run: pnpm lint
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-      - run: pnpm test
-      - name: Check catalog, presets, and privacy
+      - uses: ./.github/actions/validate
+        with:
+          command: format
+      - uses: ./.github/actions/validate
+        with:
+          command: lint
+      - uses: ./.github/actions/validate
+        with:
+          command: test
+      - name: Prepare private terms
         env:
           SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
         run: |
           if [ -n "$SWARMREADY_PRIVATE_TERMS" ]; then
             terms_file=$(mktemp)
-            trap 'rm -f "$terms_file"' EXIT
             printf '%s' "$SWARMREADY_PRIVATE_TERMS" > "$terms_file"
-            export SWARMREADY_PRIVATE_TERMS_FILE="$terms_file"
+            echo "SWARMREADY_PRIVATE_TERMS_FILE=$terms_file" >> "$GITHUB_ENV"
           fi
-          pnpm check
+      - uses: ./.github/actions/validate
+        with:
+          command: check
+      - name: Remove private terms file
+        if: always()
+        run: |
+          if [ -n "${SWARMREADY_PRIVATE_TERMS_FILE:-}" ]; then
+            rm -f "$SWARMREADY_PRIVATE_TERMS_FILE"
+          fi
       - name: Build and test npm tarball
         id: pack
         run: |

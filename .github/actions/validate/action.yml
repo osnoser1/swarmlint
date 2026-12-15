@@ -1,0 +1,29 @@
+name: Shared validation
+description: Run a validation command with its CI environment
+inputs:
+  command:
+    description: Validation command to run
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check formatting
+      if: inputs.command == 'format'
+      shell: bash
+      run: pnpm format:check
+    - name: Check schema and tracked-file privacy
+      if: inputs.command == 'check'
+      shell: bash
+      run: pnpm check
+    - name: Lint
+      if: inputs.command == 'lint'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: pnpm lint
+    - name: Test
+      if: inputs.command == 'test'
+      shell: bash
+      env:
+        SWARMREADY_ACTIONLINT_IT: "1"
+      run: pnpm test

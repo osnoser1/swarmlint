@@ -33,7 +33,9 @@ jobs:
       - name: Check pull request changelog fragments
         if: github.event_name == 'pull_request'
         run: node tools/release-fragments.ts --base HEAD^1
-      - run: pnpm format:check
+      - uses: ./.github/actions/validate
+        with:
+          command: format
       - name: Prepare private terms
         env:
           SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
@@ -49,8 +51,9 @@ jobs:
           else
             echo "Private-term scan skipped: secret is empty."
           fi
-      - name: Check schema and tracked-file privacy
-        run: pnpm check
+      - uses: ./.github/actions/validate
+        with:
+          command: check
       - name: Check pull request sections and privacy
         if: github.event_name == 'pull_request'
         env:
@@ -79,9 +82,9 @@ jobs:
         with:
           path: ~/.cache/swarmready-actionlint/*.tar.gz
           key: actionlint-${{ hashFiles('tools/lint-checks/actionlint.ts') }}-${{ runner.os }}-${{ runner.arch }}
-      - run: pnpm lint
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - uses: ./.github/actions/validate
+        with:
+          command: lint
       - name: Find validation for the merged commit
         id: prior-validation
         if: github.event_name == 'push'
@@ -95,10 +98,10 @@ jobs:
             echo "Reusing successful merge queue validation from run $run_id."
             echo "verified=true" >> "$GITHUB_OUTPUT"
           fi
-      - run: pnpm test
+      - uses: ./.github/actions/validate
         if: steps.prior-validation.outputs.verified != 'true'
-        env:
-          SWARMREADY_ACTIONLINT_IT: "1"
+        with:
+          command: test
       - name: Check pack inputs changed
         id: pack-inputs
         if: github.event_name == 'pull_request'
