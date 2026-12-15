@@ -224,7 +224,10 @@ async function verifyPackedCiRecovery(cwd: string): Promise<void> {
   assert.match(template, /workflow_run:/u);
   assert.match(template, /head_repository\.full_name == github\.repository/u);
   const sample = path.join(cwd, "job.log");
-  await writeFile(sample, "npm error code ECONNRESET\n");
+  await writeFile(
+    sample,
+    "##[group]Run npm ci\n##[endgroup]\nnpm error code ECONNRESET\n##[error]Process completed with exit code 1.\n",
+  );
   const classifier = path.join(cwd, "node_modules", ".bin", "swarmready-ci-classify");
   const classified = runCommand(classifier, ["--complete", sample], cwd);
   assertSuccess(classified);
