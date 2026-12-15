@@ -17,6 +17,12 @@ pull request mergeable.
 
 ## Configuration
 
+Decision order: Is the rule deterministic and does the failure recur? If not,
+keep judgment or low-failure guidance in prose (see Exceptions). For a repeated
+multi-step workflow, consider a Capability. For a deterministic failure, choose
+a Guard at an effective enforcement point. Audit bypasses and coverage, then
+select a form only if its cost and maintenance budget are acceptable.
+
 Convert a recurring deterministic rule or repeated multi-step workflow from
 prose to tooling **only** when it satisfies five conditions: (1) a clear
 enforcement or invocation point, (2) audited coverage and escape paths across
@@ -63,20 +69,39 @@ alternative or exact repair command (for example:
 ## Evidence
 
 The [study summary](../../research/instructions-to-tooling-agent-evidence.md)
-reports observational comparisons and their limits. In a sibling repo #166,
-non-release edits to a shared manifest fell from 75/88 PRs to 2/259 after
-per-change fragments were introduced. This measures edits, not avoided
-conflicts. In sibling repo #1248, late commit-type rejections fell from 13/441
-to 1/258 PRs; two earlier cases rest on disputed diagnostic evidence and the
-post-change case carried a pre-hook commit. Verified queue ejections alone were
-11/441 versus 1/258. These observations are not randomized.
+reports observational comparisons and their limits; none is randomized.
 
-In [T3 Code](https://github.com/pingdotgg/t3code), a replay found no
-unsuppressed hits for several timing rules one week after rollout; fixture
-migrations accompanied the rules, so the replay does not isolate their effect.
-A separate context-budget workflow failed CI but was not a required merge
-check. These cases support narrow enforcement with verified coverage rather
-than indiscriminate conversion.
+- **Capabilities:** in sibling repo #1, PR #533's landing CLI coincided with
+  raw merge commands in 13/16 versus 0/253 sessions. PR #1072's Android QA
+  tooling coincided with manual boot-wait commands in 10/71 versus 0/30
+  threads. Worktree setup sessions had errors in 7/431 versus 48/674 using raw
+  worktree add. These are selected sessions or threads, not randomized or
+  interchangeable opportunities. In sibling repo #3, PR #166's release
+  fragments coincided with non-release edits to a shared manifest falling from
+  75/88 to 2/259 PRs: this measures edits, not avoided conflicts.
+- **Harness hooks:** in the same post-cut window and with the same model,
+  sibling repo #1 with hooks recorded 0/67,007 process-signal command matches
+  and 0/31,661 polling matches unblocked versus 17/24,720 and 26/5,523 in
+  unhooked sibling repo #2. Detected attempts are not proof of external
+  effects; different repositories and undetected commands limit attribution.
+- **Git hooks:** in sibling repo #1, PR #1248's commit-time check coincided
+  with late commit-type rejections falling from 13/441 to 1/258 PRs. Two
+  earlier cases have disputed diagnostic attribution and the post-change case
+  carried a pre-hook commit. Verified queue ejections alone were 11/441 versus
+  1/258 (p = 0.065, not statistically significant).
+- **Lint:** in sibling repo #1, custom rules intercepted over 550 diagnostics
+  across 26,850 live lint runs; 188/194 resolved hits were fixed without
+  suppression. This selected subset does not measure false-positive rates. In
+  [T3 Code](https://github.com/pingdotgg/t3code), a replay found no
+  unsuppressed hits for several timing rules one week after rollout, alongside
+  fixture migrations; it does not isolate the rules' effect.
+- **Required CI and local wrapper:** a required PR-section check in sibling
+  repo #1 had 0/529 non-compliant PRs versus 69/109 under an exit-zero advisory
+  in Swarmready. These are different repositories. Before Swarmready PR #273's
+  wrapper, 11/250 CI runs failed fast checks omitted from the documented
+  command, while 0/250 failed `pnpm check`; all 11 observed failures were in
+  omitted checks. A separate T3 Code context-budget workflow failed CI but was
+  not required for merge.
 
 ## Cost
 
@@ -84,8 +109,12 @@ A paired Oxlint 1.97.0 benchmark of the Swarmready syntax-only preset on 135
 files measured median single-thread runtime of 248.1 ms without custom rules
 and 447.9 ms with them: **+199.8 ms**, over five interleaved runs per arm.
 Type checking was disabled in both arms. A separate T3 Code replay measured
-+3.641 s on 1,617 test files. Costs depend on scope and implementation; budget
-maintenance and false positives as well as runtime before adoption.
++3.641 s on 1,617 test files. The study reports narrow-rule maintenance in
+0.8–1.1% of PRs, while stateful CLI gates in sibling repo #3 had 83/353 (23.5%)
+merged PRs for gate/tool fixes and 22/433 (5.1%) manual overrides. These are
+observational project-specific measures, not general rates. The 188/194 clean
+fixes above do not establish how many findings were false positives; measure
+false positives and maintenance locally as well as runtime.
 
 ## Exceptions
 
@@ -96,13 +125,16 @@ skill) in four cases:
    prioritization that cannot be decided deterministically without high
    false-positive rates.
 2. **Low-failure generic conventions and concise CLI defaults:** purely generic
-   pretraining-aligned syntax with no repo-specific restriction (`<1%`
-   pre-merge failures and cheap reversal) or a one-line default flag on an
-   already-adopted CLI.
+   pretraining-aligned syntax with no repo-specific restriction and cheap
+   reversal, or a concise default flag on an already-adopted CLI. In one
+   prose-only window, 0/480 titles failed generic syntax; this does not set a
+   universal failure threshold.
 3. **Non-blocking advisories (`exit 0`) and non-required CI jobs:** use only as
-   time-boxed shadow rollouts with a planned cutover to required enforcement.
+   time-boxed shadow rollouts with a planned cutover to required enforcement;
+   see the 69/109 advisory result above.
 4. **Stateful multi-step CLI workflow gates** that reconstruct distributed
-   state across threads and rebases without an explicit net-cost budget.
+   state across threads and rebases without an explicit net-cost budget; see the
+   gate-fix and override costs above.
 
 ## Bypass
 
