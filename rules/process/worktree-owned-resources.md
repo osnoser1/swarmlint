@@ -17,13 +17,27 @@ Record a stable worktree owner on every created resource, including volumes,
 with ownership labels or a durable registry entry. Retain the record until
 cleanup completes, including when a checkout or container is already gone.
 
-Run a host-timer reconciler. For a merged or closed PR, retire its worktree only
-after verifying that it is clean and pushed; invoke the repository's
-[retire command](worktree-retire-command.md), never raw checkout deletion.
-Separately remove registered resources whose owner is gone after a configurable
-grace period. Resolve uncertain ownership conservatively and leave the resource
-for inspection. Recheck eligibility before destructive actions and make runs
-idempotent so concurrent agents and retries do not lose live resources.
+Retire a PR's worktree when it merges. Where the repository runs its landing
+queue as a local service on the same host as the agent worktrees, let the queue
+do it: after a PR merges, find the linked worktrees on its head branch and
+invoke the repository's [retire command](worktree-retire-command.md), never raw
+checkout deletion. Retire only a worktree that is clean, pushed, not in use, and
+holds no unexported evidence; otherwise keep it and emit one line with the exact
+retire command. Offer a per-PR opt-out label and a global switch. This works
+with fire-and-forget landing because the queue, not the agent, observes the
+merge.
+
+Back it with a periodic report-only check that lists leftover worktrees, PRs
+closed without merging, and registered resources whose owner is gone. The check
+deletes nothing; each line names the retire or inspection command. Resolve
+uncertain ownership conservatively and leave the resource for inspection.
+
+For a repository without a local queue service, a host-timer reconciler is the
+fallback: for a merged or closed PR it invokes the same retire command after the
+same eligibility checks, and it removes registered resources whose owner is gone
+only after a configurable grace period. Recheck eligibility before destructive
+actions and make runs idempotent so concurrent agents and retries do not lose
+live resources.
 
 ## Message contract
 
@@ -39,7 +53,10 @@ and issue #280 record 14 orphaned database projects after raw harness removal, v
 observed in a sibling repo with registered resources. Different environments
 prevent causal attribution. A reaper and bridge reclaimed space together; no
 false positives were observed in the recorded run. The exact proposed
-reconciler and all its eligibility checks have not been evaluated together.
+reconciler and all its eligibility checks have not been evaluated together. A
+raw-delete cleanup outside the retire command leaked the resources above; the
+merge-time trigger replaces a periodic deleter with the event that ends the
+worktree's purpose, but it has not been measured in a consumer yet.
 
 ## Cost
 
@@ -55,8 +72,10 @@ A preserve request retains both volumes and their ownership records.
 
 ## Bypass
 
-Test merged and closed clean worktrees, dirty and unpushed worktrees, orphaned
+Test merged and closed clean worktrees, dirty, unpushed, busy and
+evidence-holding worktrees, the opt-out label and global switch, orphaned
 resources inside and outside the grace period, preserved volumes, concurrent
 runs and missing owner records. Verify retire is invoked for eligible checkouts,
+the report-only check deletes nothing,
 no live resource is removed, and failures name the next command. Direct removal
 of a checkout or unregistered resources fails the probe.

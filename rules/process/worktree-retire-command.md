@@ -15,8 +15,9 @@ ignored evidence. An optional command alone does not ensure cleanup.
 
 Provide one repository retire command that releases all checkout-owned
 resources, including volumes, then removes the checkout. Stop or pause keeps
-volumes; retire removes them unless an explicit preserve flag is passed. Pair
-it with the [host reconciler](worktree-owned-resources.md).
+volumes; retire removes them unless an explicit preserve flag is passed. Have the
+landing queue call it when a PR merges, as described in
+[worktree-owned-resources](worktree-owned-resources.md).
 
 Declare ignored path classes with generic defaults: disposable files are
 removed; local configuration copied from the primary checkout, such as
