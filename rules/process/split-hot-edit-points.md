@@ -18,7 +18,7 @@ Use `--ref <local-ref>`, `--limit <commits>`, `--interval-hours <hours>`, and `-
 
 ## Message contract
 
-Print one line per surviving path with the peak touch count and an admissible repair. Rank likely shared-entry files first, including files named as registries or baselines, indexes with re-export syntax, and JSON arrays or top-level YAML sequences. Treat GitHub Actions workflows as ordinary files. Rank test suites after shared-entry files. Within a group, sort by count descending, then by path. Print nothing when no path qualifies.
+Print one line per surviving path with the peak touch count and an admissible repair. Sort by peak touch count descending. Break ties by putting likely shared-entry files first, then test suites, then other files; sort paths alphabetically within each class. Shared entries include baselines, indexes with re-export syntax, and YAML or JSON list entries with an id or path. Treat GitHub Actions workflows as ordinary files. Exclude lockfiles and files marked `linguist-generated` at the selected ref. Print nothing when no path qualifies.
 
 Give each independently edited entry its own file beside its owner. Split hot suites by responsibility and keep one fragment per source file for unavoidable baselines. Import directly from owners within a package and keep its supported public entrypoints.
 

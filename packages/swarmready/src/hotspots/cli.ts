@@ -26,9 +26,10 @@ function positiveInteger(value: string, option: string, scale = 1): number {
   return number * scale;
 }
 
-function git(args: string[], allowMissing = false): string {
+function git(args: string[], allowMissing = false, input?: string): string {
   const result = spawnSync("git", args, {
     encoding: "utf8",
+    input,
     maxBuffer: 128 * 1024 * 1024,
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
   });
@@ -139,7 +140,7 @@ function peakTouches(timestamps: number[], interval: number): number {
 }
 
 function sharedEntryPaths(commit: string): Set<string> {
-  const pattern = String.raw`^([[:blank:]]*\[|-[[:blank:]]|[[:blank:]]*export[[:blank:]]+(\*|.*[[:blank:]]from[[:blank:]]))`;
+  const pattern = String.raw`^[[:blank:]]*(export[[:blank:]]+(\*|.*[[:blank:]]from[[:blank:]])|-[[:blank:]]+(id|path)[[:blank:]]*:|\{[[:blank:]]*"(id|path)"[[:blank:]]*:)`;
   const paths = git(
     [
       "grep",
@@ -182,7 +183,7 @@ function repair(path: string, sharedEntries: Set<string>): { rank: number; messa
     return { rank: 1, message: "Split the suite by responsibility beside the code it tests." };
   }
   if (
-    /registr(?:y|ies)/u.test(name) ||
+    (/registr(?:y|ies)/u.test(name) && !/\.(?:json|ya?ml)$/u.test(name)) ||
     (/\.(?:json|ya?ml)$/u.test(name) && sharedEntries.has(path))
   ) {
     return {
@@ -219,10 +220,30 @@ function main(): void {
       git(["ls-tree", "--full-tree", "-r", "-z", "--name-only", commit]).split("\0"),
     );
     const sharedEntries = sharedEntryPaths(commit);
-    const active = matches
-      .filter(({ path }) => currentPaths.has(path))
+    const candidates = matches.filter(({ path }) => currentPaths.has(path));
+    // Query all attributes in one Git process and use the selected tree, not the working tree.
+    const attributes = git(
+      ["check-attr", `--source=${commit}`, "-z", "--stdin", "linguist-generated"],
+      false,
+      candidates.map(({ path }) => `${path}\0`).join(""),
+    ).split("\0");
+    const generated = new Set<string>();
+    for (let index = 0; index + 2 < attributes.length; index += 3) {
+      if (["set", "true"].includes(attributes[index + 2] ?? ""))
+        generated.add(attributes[index] ?? "");
+    }
+    const active = candidates
+      .filter(({ path }) => {
+        const name = path.split("/").at(-1) ?? path;
+        return (
+          !generated.has(path) &&
+          !/^(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock.*|Cargo\.lock|go\.sum)$/u.test(
+            name,
+          )
+        );
+      })
       .map((match) => ({ ...match, ...repair(match.path, sharedEntries) }));
-    active.sort((a, b) => a.rank - b.rank || b.count - a.count || (a.path < b.path ? -1 : 1));
+    active.sort((a, b) => b.count - a.count || a.rank - b.rank || (a.path < b.path ? -1 : 1));
     for (const { path, count, message } of active) {
       console.log(
         `${JSON.stringify(path)}: ${count} commits within ${interval / secondsPerHour}h. ${message}`,
