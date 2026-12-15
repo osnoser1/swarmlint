@@ -24,5 +24,5 @@ This repository is maintained by agents, for agents. It is public.
 - Retro lanes: {"docs/**": "direct", "default": "reviewed-pr"}
 - Review-options: {"cross_family_high_risk": true}
 - Review-signal: none
-- Retro land: `sha=$(git rev-parse HEAD) && test "$(gh api "repos/swarm-ax/swarmready/commits/$sha/check-runs?check_name=validate" --jq 'if any(.check_runs[]; .status != "completed") then "pending" else ([.check_runs[]] | sort_by(.completed_at) | last | .conclusion // "missing") end' 2>/dev/null)" = success || { echo "Retro land: validate has not succeeded on $sha; wait for CI or fix the failure, then rerun." >&2; exit 1; }`
+- Retro land: `sha=$(git rev-parse HEAD) && r=$(gh api "repos/swarm-ax/swarmready/actions/workflows/validate.yml/runs?head_sha=$sha&event=pull_request&per_page=100" --jq 'if .total_count > 100 then "partial" elif any(.workflow_runs[]; .status != "completed") then "pending" else ([.workflow_runs[]] | sort_by(.id) | last | .conclusion // "missing") end' 2>/dev/null) || { echo "Retro land: cannot read CI runs for $sha; check gh auth status, then rerun." >&2; exit 1; }; [ "$r" = success ] || { echo "Retro land: the latest pull_request validate run on $sha is $r; push the PR head if missing, wait if pending, or fix the failure, then rerun." >&2; exit 1; }`
 - Owner-language: es
