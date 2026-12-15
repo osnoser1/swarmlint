@@ -18,6 +18,8 @@ Swarmready ports the agent-orchestration design to TypeScript. Use `pnpm changes
 
 At the workspace root, Swarmready excludes known lint, formatting, test, and check scripts and pinned development dependencies. The lockfile check retains package and build dependencies, including shared transitive resolutions and optional platform packages, plus pnpm bootstrap and installation settings. Unrecognized dependency resolutions keep the whole lock document guarded.
 
+See [instructions to tooling](instructions-to-tooling.md) for adoption conditions and evidence limits.
+
 ## Message contract
 
 Report a single line naming the affected path. Tell the author which command creates a missing fragment, stages an unstaged fragment, restores a pending fragment, or regenerates the changelog.

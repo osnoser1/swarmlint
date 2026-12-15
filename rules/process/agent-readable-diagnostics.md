@@ -14,6 +14,8 @@ An agent gets a check failure with no source location or repair path and has to 
 
 Print one line per custom finding as `file:line: tool(rule): <what fails>. <admissible alternative or exact command>`. Use `oxlint --format=agent` in agent loops. Use a shared tool prefix and end failed runs with a `Next:` line naming the admissible alternative or exact command. Keep successful checks silent, except for a one-line aggregate summary when useful. Cap long lists and provide a full-output option or log path. Offer `--json` for automation. For native tool consumers, use a documented structured format as in [agent-session output parity](agent-session-output-parity.md). Exit 0 for advisory findings and 1 for blocking findings.
 
+See [instructions to tooling](instructions-to-tooling.md) for adoption conditions and evidence limits.
+
 ## Message contract
 
 Show the observed value and limit when applicable. Example output: `src/parser.ts:40: oxlint(complexity): Modified complexity is 23 (limit 20). Extract the token validation paths into a named helper.`

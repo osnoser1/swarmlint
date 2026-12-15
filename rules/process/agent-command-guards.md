@@ -18,6 +18,8 @@ Install `@swarm-ax/swarmready` and follow the
 [Claude Code or Codex setup](../../docs/agent-command-guard.md).
 Both harnesses use the same `swarmready-agent-guard` CLI.
 
+See [instructions to tooling](instructions-to-tooling.md) for adoption conditions and evidence limits.
+
 ## Message contract
 
 On a block, identify the shared resource at risk and emit one stderr line.
