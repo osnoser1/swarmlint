@@ -33,7 +33,7 @@ so these comparisons do not isolate the tools' causal effects. In the same
 post-cut window with the same model, the hooked repo had 0/67,007 unblocked
 process-signal command matches and 0/31,661 polling matches versus 17/24,720
 and 26/5,523 in unhooked sibling repo #2. These are command matches, not
-confirmed external effects, and repository differences remain.
+confirmed external effects, and repository differences remain. These landing-CLI and hook figures come from the study's executed-command recount; an independent verification with wider detectors found 4/9 versus 1/112 sessions for the landing CLI and one residual, unconfirmed match per hook.
 
 In sibling repo #1, over 550 custom lint diagnostics appeared in 26,850 live
 runs; 188/194 resolved hits were fixed without suppression. This selected set

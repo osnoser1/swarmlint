@@ -84,6 +84,10 @@ reports observational comparisons and their limits; none is randomized.
   and 0/31,661 polling matches unblocked versus 17/24,720 and 26/5,523 in
   unhooked sibling repo #2. Detected attempts are not proof of external
   effects; different repositories and undetected commands limit attribution.
+  The study's executed-command recount is the source of the landing-CLI and
+  hook figures; an independent verification with wider detectors found 4/9
+  versus 1/112 sessions for the landing CLI and one residual, unconfirmed
+  match per hook.
 - **Git hooks:** in sibling repo #1, PR #1248's commit-time check coincided
   with late commit-type rejections falling from 13/441 to 1/258 PRs. Two
   earlier cases have disputed diagnostic attribution and the post-change case
