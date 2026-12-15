@@ -16,7 +16,7 @@ Run `pnpm exec swarmready-config-ratchet --base <target-ref>` against a committe
 
 ## Message contract
 
-Exit 0 silently on success. Exit 1 with one line per reported change, including the config path, repair, destination directory, and complete JSON to copy into a new exception fragment. Exit 2 for setup errors with one line naming the repair. Fetch the target's Git history when the base is unavailable.
+Exit 0 on success, silent unless the PR adds exception fragments that the check applies: then print one stdout line per applied fragment with its path, change, and reason, so reviewers see each exception the PR grants itself. Exit 1 with one line per reported change, including the config path, repair, destination directory, and complete JSON to copy into a new exception fragment. Exit 2 for setup errors with one line naming the repair. Fetch the target's Git history when the base is unavailable.
 
 ## Evidence
 
@@ -24,11 +24,11 @@ Exit 0 silently on success. Exit 1 with one line per reported change, including 
 
 ## Cost
 
-On this repository with Node 26.15.0 and Oxlint 1.97.0, the compiled CLI took a median 49.2 ms with unchanged configuration and 55.4 ms with a config change and its approved fragments over 11 warm runs per case. Both cases emitted zero bytes. Oxlint `--print-config` took 101.4 ms for one snapshot. Paired `oxlint --threads=2 --debug=timings .` runs measured a +15.5 ms wall-time delta over main, including linting the new source and tests. Reading Git blobs avoids loading JavaScript plugins or building their entry points for both revisions.
+On this repository with Node 26.15.0 and Oxlint 1.97.0, the compiled CLI took a median 49.2 ms with unchanged configuration and 55.4 ms with a config change and its approved fragments over 11 warm runs per case. The unchanged case emitted zero bytes. The approved-fragment case was measured before applied fragments were reported; it now also prints one stdout line per applied fragment, 227 bytes for the fragment in the adoption guide example, and the change added a 4.2 ms median in a separate measurement. Oxlint `--print-config` took 101.4 ms for one snapshot. Paired `oxlint --threads=2 --debug=timings .` runs measured a +15.5 ms wall-time delta over main, including linting the new source and tests. Reading Git blobs avoids loading JavaScript plugins or building their entry points for both revisions.
 
 ## Exceptions
 
-Put intended weakenings in reviewed configuration with one new exact-match fragment per change. An existing fragment grants no permission to a later PR.
+Put intended weakenings in reviewed configuration with one new exact-match fragment per change. An existing fragment grants no permission to a later PR. The check reports each fragment it applies, so an exception added in the same PR as the weakening is visible in the CI output.
 
 ## Bypass
 

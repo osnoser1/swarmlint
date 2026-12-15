@@ -172,7 +172,13 @@ For an intentional exception, put the config change up for review with one new `
 }
 ```
 
-The exception applies to that exact change when the fragment is added. Protect the config, CI invocation, and exception directory with the same review requirements.
+The exception applies to that exact change when the fragment is added. The check prints one line with the path, change, and reason for each new fragment it applies; unused fragments and fragments present at the base produce no such output. Protect the config, CI invocation, and exception directory with the same review requirements. For example, add this entry to `CODEOWNERS` to require review from your policy owners when the exception directory changes (replace the team with your own):
+
+```text
+/.swarmready/config-ratchet/ @your-org/policy-owners
+```
+
+Enable required code owner reviews in branch protection or a ruleset for the entry to enforce review.
 
 ## Measure and migrate
 
