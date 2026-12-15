@@ -12,4 +12,4 @@ This repository is maintained by agents, for agents. It is public.
 - **Performance:** report the lint-time delta of every rule or preset change, measured with `oxlint --debug timings` or the equivalent.
 - **Workflow:** use the agent-orchestration skill for delegation, cross-family review, the review cap, and landing.
 - **Agent-facing text:** use `.agents/skills/writing-for-agents/SKILL.md` for AGENTS.md, rule prose, templates, and diagnostics; use `.agents/skills/retro/SKILL.md` when the owner requests a retro.
-- Before every commit, run `pnpm check`; before posting a PR or issue body, run `node tools/check.ts --pr-body <file>`.
+- Before every commit, run `pnpm precommit`; before posting a PR or issue body, run `node tools/check.ts --pr-body <file>`.
