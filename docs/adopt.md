@@ -8,7 +8,7 @@ Before replacing a separate compiler check, compare the files and diagnostics in
 
 Tag-triggered releases include provenance (verify with `npm audit signatures`). The workflow uses OIDC trusted publishing, a protected `npm-release` environment, and an admin-only `v*` tag ruleset. See [the release workflow and setup](../RELEASING.md). Keep your package manager's release-age gate, such as pnpm's `minimumReleaseAge` or Bun's `minimumReleaseAge`, for swarmready as for any other dependency. A new release installs once it clears that gate.
 
-Install the plugin with an exact version and use [grouped Dependabot updates](#keep-the-lint-toolchain-together) to bump the pin automatically.
+Install the plugin with an exact version and use [Dependabot updates](#keep-the-lint-toolchain-together) to bump the pin automatically.
 
 ```sh
 pnpm add -DE @swarm-ax/swarmready@0.6.0 oxlint@~1.97.0 @oxlint/plugins@~1.97.0 tsrs@7.1.0-rc.3
@@ -126,6 +126,17 @@ The preset enables `swarmready/no-real-time-sleeps` for test and spec files. Opt
 
 Use this suffix only for helpers owned by unit tests. Keep helpers shared with process or integration suites outside this scope, such as `*.process-support.ts`. The preset's `*.process.test.ts` and `*.integration.test.ts` files retain their runtime exceptions; a helper's name does not inherit an exception from its callers.
 
+## Install agent skills
+
+Install the skills referenced by the [agent instructions template](../templates/AGENTS.template.md) once for your repository:
+
+```sh
+npx skills add mattpocock/skills --skill writing-for-agents -y
+npx skills add swarm-ax/agent-orchestration --skill agent-orchestration -y
+```
+
+The generated `skills-lock.json` records each installed skill’s pinned commit.
+
 ## Beyond lint
 
 After installation, `node_modules/@swarm-ax/swarmready/catalog.md` lists checks, templates, and CI practices alongside lint rules, including discouraged entries. Follow the Configuration links for adoption guidance, or browse [`rules/`](https://github.com/swarm-ax/swarmready/tree/main/rules) on GitHub.
@@ -175,7 +186,7 @@ With the default preset, `// eslint-disable-next-line eqeqeq` stops suppressing 
 
 ## Keep the lint toolchain together
 
-In `.github/dependabot.yml`, put all three packages in the same npm update group and apply the same cooldown to each. Use a cooldown at least as long as your package manager's release-age gate, so version update pull requests propose only versions that the gate accepts. [Dependabot security updates ignore cooldown](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#cooldown-), so they can propose a newer version; wait for the release-age gate or explicitly exempt it. The preset's Oxlint peer range is `~1.97.0`. When a swarmready release raises that range, check that the proposed Oxlint versions satisfy it before merging. Grouping does not guarantee that compatible releases appear together.
+In `.github/dependabot.yml`, group Oxlint and its plugins together, give swarmready its own group, and apply the same cooldown to all three packages. A separate swarmready group avoids a half-grouped PR when a peer-range raise arrives before its compatible Oxlint update. Use a cooldown at least as long as your package manager's release-age gate, so version update pull requests propose only versions that the gate accepts. [Dependabot security updates ignore cooldown](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#cooldown-), so they can propose a newer version; wait for the release-age gate or explicitly exempt it. The preset's Oxlint peer range is `~1.97.0`. When a swarmready release raises that range, check that the proposed Oxlint versions satisfy it before merging. Grouping does not guarantee that compatible releases appear together.
 
 ```yaml
 version: 2
@@ -191,6 +202,8 @@ updates:
         patterns:
           - oxlint
           - "@oxlint/plugins"
+      swarmready:
+        patterns:
           - "@swarm-ax/swarmready"
 ```
 

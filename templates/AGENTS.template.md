@@ -22,5 +22,5 @@ Keep repository-wide invariants here and task-specific procedures in their ownin
 
 ## Skills
 
-- When editing agent-facing text, use [writing-for-agents](https://github.com/mattpocock/skills/tree/main/skills/productivity/writing-for-agents); install it with `npx skills add mattpocock/skills --skill writing-for-agents -y`.
-- For delegation, review, and landing, use [agent-orchestration](https://github.com/swarm-ax/agent-orchestration); install it with `npx skills add swarm-ax/agent-orchestration --skill agent-orchestration -y`.
+- When editing agent-facing text, use [writing-for-agents](https://github.com/mattpocock/skills/tree/main/skills/productivity/writing-for-agents).
+- For delegation, review, and landing, use [agent-orchestration](https://github.com/swarm-ax/agent-orchestration).

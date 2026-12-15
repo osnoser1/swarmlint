@@ -8,7 +8,7 @@ blocking: false
 
 ## Agent failure it prevents
 
-A rigid limit of 400 code lines can force agents to split cohesive code without removing a shared edit point. Split by cohesion or at measured hot edit points using [split-hot-edit-points](../process/split-hot-edit-points.md) and `swarmready-hotspots`.
+A rigid limit of 400 code lines can force agents to split cohesive code without removing a shared edit point. Split by cohesion or at measured hot edit points using [split-hot-edit-points](../process/split-hot-edit-points.md) and `swarmready-hotspots`; keep independently edited entries out of [central lists](../process/no-central-lists.md).
 
 ## Configuration
 
@@ -29,7 +29,7 @@ The following is the previous opt-in setting. Copy its rule value under `rules` 
 
 ## Message contract
 
-When enabled, name the location, observed value and limit. Recommend a cohesive extraction that preserves behavior, or a focused review of the changed code.
+With the configuration above, the observed value and limit count code lines, excluding blank and comment-only lines. Oxlint supplies the diagnostic and does not label its limit as code lines. When presenting the finding, name the location, observed value and limit, and recommend a cohesive extraction that preserves behavior or a focused review of the changed code.
 
 ## Evidence
 
@@ -43,7 +43,7 @@ Five paired, alternating Oxlint 1.97.0 runs over 7,752 t3code files measured an 
 
 Oxlint 1.97.0 reported 0 diagnostics at 400 lines at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
-On this repository, five interleaved single-threaded Oxlint 1.97.0 runs over 130 files in `tools` and `packages`, with only this rule enabled, found 0 → 0 diagnostics when changing the counting options. Median wall time including `pnpm exec` was 235.2 → 229.5 ms (−5.7 ms); the samples varied and do not establish a speedup. The test override was not included in this comparison.
+On this repository, five interleaved single-threaded Oxlint 1.97.0 runs over 130 files in `tools` and `packages`, with only this rule enabled, found 0 → 0 diagnostics when changing the counting options. Median wall time including `pnpm exec` was 235.2 → 229.5 ms (−5.7 ms); the samples varied and do not establish a speedup. The test override was not included in this comparison. To repeat the comparison, create two temporary configs containing only `{"categories":{"correctness":"off"},"rules":{"eslint/max-lines":["error",{"max":400,"skipBlankLines":true,"skipComments":true}]}}` and the same config with both skip options set to `false`. For each config run `/usr/bin/time pnpm exec oxlint --threads 1 --disable-nested-config --debug timings --config /tmp/max-lines.json tools packages`, substituting its path, and alternate five runs.
 
 The engine overlay did not isolate this rule. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 
