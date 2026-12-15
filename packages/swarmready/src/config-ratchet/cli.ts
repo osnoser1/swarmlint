@@ -24,7 +24,9 @@ function exceptions(
         `${JSON.stringify(file)} must contain a change array and provide a nonempty reason. Update or remove this exception fragment.`,
       );
     }
-    changes.delete(canonicalJson(change));
+    if (changes.delete(canonicalJson(change))) {
+      console.log(`${name}: applied ${JSON.stringify(file)}: ${canonicalJson({ change, reason })}`);
+    }
   }
 }
 

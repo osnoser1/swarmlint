@@ -54,6 +54,14 @@ function check(cwd: string, ...args: string[]) {
   return runCommand(process.execPath, [cli, "--base", "main", ...args], cwd);
 }
 
+function applied(file: string, change: unknown[], reason: string) {
+  return {
+    status: 0,
+    stdout: `swarmready-config-ratchet: applied ${JSON.stringify(file)}: ${JSON.stringify({ change, reason })}\n`,
+    stderr: "",
+  };
+}
+
 void test("protects type-aware options and accepts exact exceptions", async (t) => {
   for (const setting of ["typeAware", "typeCheck"]) {
     await t.test(setting, async (t) => {
@@ -72,7 +80,14 @@ void test("protects type-aware options and accepts exact exceptions", async (t) 
           reason: "Retire the type-aware policy.",
         },
       });
-      assert.deepEqual(check(cwd), quiet);
+      assert.deepEqual(
+        check(cwd),
+        applied(
+          `${allowlist}/${setting.toLowerCase()}.json`,
+          ["setting", setting],
+          "Retire the type-aware policy.",
+        ),
+      );
     });
     await t.test(`${setting} can be enabled`, async (t) => {
       const cwd = await repository(t, { [config]: { options: { [setting]: false } } });
@@ -195,18 +210,41 @@ void test("an added exception fragment approves one exact change", async (t) => 
     [`${allowlist}/old.json`]: { change: ["rule", protectedRule, "warn"], reason: "Old approval." },
   });
   await commit(cwd, { [config]: { rules: { [protectedRule]: "warn" } } });
-  assert.equal(check(cwd).status, 1);
+  const oldOnly = check(cwd);
+  assert.equal(oldOnly.status, 1);
+  assert.equal(oldOnly.stdout, "");
   await commit(cwd, {
     [`${allowlist}/legacy-api.json`]: {
       change: ["rule", protectedRule, "warn"],
       reason: "Keep the published callback signature during migration.",
     },
   });
-  assert.deepEqual(check(cwd), quiet);
+  assert.deepEqual(
+    check(cwd),
+    applied(
+      `${allowlist}/legacy-api.json`,
+      ["rule", protectedRule, "warn"],
+      "Keep the published callback signature during migration.",
+    ),
+  );
   await commit(cwd, { [config]: { rules: { [protectedRule]: "off" } } });
   const result = check(cwd);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /\["rule","eslint\/max-params","off"\]/u);
+});
+
+void test("only reports applied fragments and escapes multiline reasons", async (t) => {
+  const cwd = await repository(t, { [config]: { rules: { [protectedRule]: "error" } } });
+  const change = ["rule", protectedRule, "warn"];
+  const reason = "Temporary exception.\nRemove after migration.";
+  await commit(cwd, {
+    [`${allowlist}/a.json`]: { change, reason },
+    [`${allowlist}/b.json`]: { change, reason: "Duplicate." },
+    [`${allowlist}/unused.json`]: { change: ["plugin", "import"], reason: "Unused." },
+  });
+  assert.deepEqual(check(cwd), quiet);
+  await commit(cwd, { [config]: { rules: { [protectedRule]: "warn" } } });
+  assert.deepEqual(check(cwd), applied(`${allowlist}/a.json`, change, reason));
 });
 
 void test("reports removal of an explicit built-in plugin and accepts its exception", async (t) => {
@@ -224,7 +262,10 @@ void test("reports removal of an explicit built-in plugin and accepts its except
   await commit(cwd, {
     [`${allowlist}/import.json`]: { change: ["plugin", "import"], reason: "Retire this check." },
   });
-  assert.deepEqual(check(cwd), quiet);
+  assert.deepEqual(
+    check(cwd),
+    applied(`${allowlist}/import.json`, ["plugin", "import"], "Retire this check."),
+  );
 });
 
 void test("reports omission of a default plugin from an explicit list", async (t) => {
@@ -319,7 +360,10 @@ void test("disabling a protected rule with options needs only the severity excep
     await commit(cwd, {
       [`${allowlist}/${change[0]}.json`]: { change, reason: "Allow the published signature." },
     });
-    assert.deepEqual(check(cwd), quiet);
+    assert.deepEqual(
+      check(cwd),
+      applied(`${allowlist}/${change[0]}.json`, [...change], "Allow the published signature."),
+    );
   }
 });
 
@@ -364,7 +408,14 @@ void test("an ignore exception approves only the exact before and after sequence
             reason: "Exclude generated source files.",
           },
         });
-        assert.deepEqual(check(cwd), quiet);
+        assert.deepEqual(
+          check(cwd),
+          applied(
+            `${allowlist}/ignores.json`,
+            ["ignore-order", base, head],
+            "Exclude generated source files.",
+          ),
+        );
       }
     });
   }
@@ -392,7 +443,14 @@ void test("prints a complete copyable fragment and its destination on one line",
   await commit(cwd, {
     [`${allowlist}/callback.json`]: json.replace('"..."', '"Preserve the published signature."'),
   });
-  assert.deepEqual(check(cwd), quiet);
+  assert.deepEqual(
+    check(cwd),
+    applied(
+      `${allowlist}/callback.json`,
+      ["rule", protectedRule, "warn"],
+      "Preserve the published signature.",
+    ),
+  );
 });
 
 void test("a shallow checkout without its base prints a fetch command", async (t) => {
