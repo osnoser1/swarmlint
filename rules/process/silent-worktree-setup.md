@@ -26,6 +26,8 @@ printf '%s\n' 'worktree dependencies are stale. Run pnpm install --frozen-lockfi
 exit 1
 ```
 
+For teardown, see [worktree retirement](worktree-retire-command.md).
+
 Keep the dependency tree in that worktree. Let pnpm manage the shared package
 store. Both attempts use the committed lockfile.
 
