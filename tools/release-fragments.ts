@@ -40,7 +40,7 @@ function git(root: string, args: string[]): string {
   if (result.status !== 0 && (args[0] === "rm" || args[0] === "add")) {
     const detail = result.stderr.trim().split("\n")[0] ?? "";
     throw new Error(
-      `git ${args[0]} failed${detail === "" ? "" : ` (${detail})`}. Fix the cause, run git restore --staged --worktree -- ${changelog} ${manifest} ${directory}, and retry ${usage}.`,
+      `git ${args[0]} failed${detail === "" ? "" : ` (${detail})`}. Fix the cause, run git restore --staged --worktree -- :/${changelog} :/${manifest} :/${directory}, and retry ${usage}.`,
     );
   }
   if (result.status !== 0)
