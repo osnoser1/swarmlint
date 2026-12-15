@@ -16,11 +16,12 @@ This repository is maintained by agents, for agents. It is public.
 
 ## Orchestration
 
-- Implement: Follow [the commit-subject policy](rules/process/commit-subject-policy.md); rebase onto the base without merge commits.
-- PR: Follow [the commit-subject policy](rules/process/commit-subject-policy.md); rebase onto the base without merge commits.
+- Implement: Follow [the commit-subject policy](rules/process/commit-subject-policy.md): no merge commits and no `fixup!`, `squash!`, or `amend!` subjects; rebase onto the base and check with `node tools/commit-subject.ts --commit-range <base>..HEAD`.
+- PR: Follow [the commit-subject policy](rules/process/commit-subject-policy.md): no merge commits and no `fixup!`, `squash!`, or `amend!` subjects; rebase onto the base and check with `node tools/commit-subject.ts --commit-range <base>..HEAD`.
 - Merge-queue: on
-- Land: Use `orch.py land-check` with the GitHub adapter to submit the reviewed head to the merge queue.
-- High risk: .github/workflows/**; tools/release-**; tools/gates**; package.json; packages/**/package.json
-- Retro lanes: {".github/workflows/**": "reviewed-pr", "tools/release-**": "reviewed-pr", "docs/**": "direct", "**/*.md": "direct", "default": "reviewed-pr"}
-- Retro land: `pnpm precommit`
+- Land: Use `orch.py land-check` with the GitHub adapter to submit the PR head to the merge queue.
+- High risk: class:auto-activating; .github/**; tools/release-**; tools/gates**; tools/check.ts; tools/lint**; tools/presets.ts; tools/catalog-index.ts; tools/package-assets.ts; tools/commit-subject.ts; tools/privacy.ts; tools/schema/**; templates/**; packages/**; package.json; pnpm-lock.yaml; pnpm-workspace.yaml; tsconfig.json
+- Retro lanes: {"docs/**": "direct", "default": "reviewed-pr"}
+- Review-options: {"cross_family_high_risk": true}
+- Retro land: `git fetch origin main && pnpm precommit`
 - Owner-language: es
