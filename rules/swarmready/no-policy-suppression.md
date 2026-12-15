@@ -32,9 +32,11 @@ the suppressed policy rule and its admissible repair. Remove the disable and app
 
 A sibling repo protects boundary and file-size rules this way (PR #1115). The engine lists the port in [its guardrail backlog](https://github.com/swarm-ax/agent-orchestration/issues/599).
 
+A history scan of six repositories counted inline `oxlint-disable` and `eslint-disable` directives that target policy rules: the default protected list plus each repository's own boundary, size, and test-timing rules. Across 22,596 merged landings, 132 such directives were added. 114 of them (86%) arrived in the same landing that introduced or tightened the rule, to exempt existing violations; all carried a reason. 17 later directives bypassed a rule already in force: 11 in [t3code](https://github.com/pingdotgg/t3code) (`no-restricted-imports` and timing rules), 2 `max-lines` disables in one sibling repo, 2 test-timing disables in another, and 2 module-boundary disables without a reason in a third, later removed. That is 0.075 bypasses per 100 landings; 15 of the 17 gave a reason. None targeted `complexity`, `max-statements`, `max-depth`, `max-params`, parent-relative imports, or barrels.
+
 ## Cost
 
-A scan of the reference engine at `92b121a` found 0 existing disables of protected rules. Oxlint 1.97 measured 1.350 ms across 46 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.60 s over five runs each.
+A scan of the reference engine at `92b121a` found 0 existing disables of protected rules. When they landed, the sibling guard (PR #1115) and [agent-orchestration PR #867](https://github.com/swarm-ax/agent-orchestration/pull/867) each found 0 protected directives and forced 0 removals. At their current heads, two sibling repos hold 29 and 38 reasoned policy suppressions, and t3code holds 14. Because most policy suppressions exempt existing violations when a rule is introduced, adopters move those exemptions into path-specific configuration instead. Median callback time was 1.08 ms over 270 calls in this repository, across seven one-thread Oxlint 1.97.0 runs; see the [callback timing procedure](../../research/rule-callback-timings.md). Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.60 s over five runs each.
 
 ## Exceptions
 

@@ -31,11 +31,13 @@ Identify the affected return. Use `return await operation()` where the local err
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/return-await).
 
-A sibling repo enables the type-aware rule at error severity. The in-try-catch option protects the local rejection handler.
+In a sibling repo, PR #213 enabled the rule and found 14 unawaited `return handler(...)` calls inside `try`/`catch` in serverless entry points. Typed authentication and not-found rejections skipped the `catch` that builds and logs the error response. The code had shipped about six weeks earlier; no user-facing failure was recorded. The in-try-catch option reports exactly this shape. See the [incident search](../../research/lint-incident-evidence.md).
 
 ## Cost
 
 Oxlint 1.97.0 reported 0 diagnostics with the default in-try-catch option at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
+
+Enabling it in that sibling repo reported 21 diagnostics: the 14 defects and 7 style findings. Another sibling repo that does not enable the rule reports 178.
 
 Isolated runtime for this rule was not measured. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 

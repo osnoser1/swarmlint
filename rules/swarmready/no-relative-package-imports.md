@@ -28,9 +28,7 @@ In a sibling repo, PR #1115 found 37 relative imports crossing package boundarie
 
 ## Cost
 
-Enabling the rule over all 82 files in this repository found 3 cross-package imports, all in root research tooling. Median callback time was 20.02 ms over seven measured Oxlint 1.97.0 runs with one thread and `--debug timings`. The replay emitted one agent-format line of 187 characters (roughly 47 tokens). The opt-in policy needs no shared baseline or serial coordination.
-
-On 101 source and tool files, three one-thread Oxlint 1.97.0 runs measured a median callback time of 30.749 ms before bounded glob walking and 31.067 ms after it, a 0.318 ms increase. The two revisions have slightly different source files and callback counts.
+Enabling the rule over all 82 files in this repository found 3 cross-package imports, all in root research tooling. Median callback time was 35.10 ms over 8,211 calls in this repository, across seven one-thread Oxlint 1.97.0 runs; see the [callback timing procedure](../../research/rule-callback-timings.md). The replay emitted one agent-format line of 187 characters (roughly 47 tokens). The opt-in policy needs no shared baseline or serial coordination.
 
 Seven alternating one-thread runs over 44 files with `oxlint --debug timings` measured median wall time of 154.09 ms before skipped-manifest warnings and 168.82 ms after, a 14.73 ms increase including process startup.
 
