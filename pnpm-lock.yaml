@@ -242,6 +242,9 @@ importers:
 
   packages/swarmready:
     dependencies:
+      jsonc-parser:
+        specifier: 3.3.1
+        version: 3.3.1
       oxlint:
         specifier: ~1.97.0
         version: 1.97.0
@@ -686,6 +689,9 @@ packages:
     resolution: {integrity: sha512-V4Uc238rhQOdQlc+Gz7JG6SGBtrWnWL8d/6RyiBeCMcNKMhF6DZ0KkAVHJSyNV5r4lA0PmIpZ6iRpTVoz4qjoA==}
     engines: {node: '>=12.17.0'}
 
+  jsonc-parser@3.3.1:
+    resolution: {integrity: sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ==}
+
   node@runtime:26.15.0:
     resolution:
       type: variations
@@ -1079,6 +1085,8 @@ snapshots:
   fast-check@4.11.0:
     dependencies:
       pure-rand: 8.4.2
+
+  jsonc-parser@3.3.1: {}
 
   node@runtime:26.15.0: {}
 

@@ -119,7 +119,7 @@ async function verifySuppressionGuards(cwd: string, t: TestContext): Promise<voi
   }
 }
 
-async function verifyPackedHotspots(cwd: string): Promise<void> {
+async function verifyPackedGitChecks(cwd: string): Promise<void> {
   const repo = await mkdtemp(path.join(cwd, "hotspots-"));
   assertSuccess(runCommand("git", ["init", "-q", "-b", "main"], repo));
   for (const items of [[1], [1, 2]]) {
@@ -154,6 +154,33 @@ async function verifyPackedHotspots(cwd: string): Promise<void> {
     status: 0,
     stdout:
       '"items.json": 2 commits within 48h. Move independently edited entries into separate files beside their owners.\n',
+    stderr: "",
+  });
+  await configure(repo, "base");
+  assertSuccess(runCommand("git", ["add", ".oxlintrc.json"], repo));
+  assertSuccess(
+    runCommand(
+      "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=noreply@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=.git/no-hooks",
+        "commit",
+        "-qm",
+        "Adopt Oxlint preset",
+      ],
+      repo,
+    ),
+  );
+  const ratchet = path.join(cwd, "node_modules", ".bin", "swarmready-config-ratchet");
+  assert.deepEqual(runCommand(ratchet, ["--base", "HEAD"], repo), {
+    status: 0,
+    stdout: "",
     stderr: "",
   });
 }
@@ -406,7 +433,7 @@ if (process.env.SWARMREADY_PACK_IT === "1") {
         assert.doesNotMatch(catalog, /\/blob\/main\//u);
         verifyPackedAgentGuard(cwd);
         await verifyPackedCiRecovery(cwd);
-        await verifyPackedHotspots(cwd);
+        await verifyPackedGitChecks(cwd);
         await verifyPresets(cwd, manager);
         await configure(cwd, "base");
         for (const extension of ["vue", "svelte", "astro"]) {

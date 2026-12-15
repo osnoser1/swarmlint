@@ -145,6 +145,31 @@ After installation, `node_modules/@swarm-ax/swarmready/catalog.md` lists checks,
 
 Run `pnpm exec swarmready-hotspots` to find files touched by at least four commits within 48 hours across the last 100 first-parent commits of the local default branch. Review shared registries, internal indexes, lists, baselines, and test suites before splitting work by owner. Results are ordered by peak touches, with shared entries and test suites breaking ties. Lockfiles and files marked `linguist-generated` are excluded. The check runs offline and is advisory by default. Use `--help` to see the window, ref, threshold, and blocking options. See [the hotspot check](../rules/process/split-hot-edit-points.md) for how to interpret the results.
 
+## Keep Oxlint policy from weakening
+
+Add this command to your CI check step alongside the normal Oxlint run:
+
+```sh
+pnpm exec swarmready-config-ratchet --base origin/main
+```
+
+In pull request CI, give `--base` the target branch commit and check out the PR head with enough history to find their merge base. For example, use `fetch-depth: 0` with GitHub's checkout action. The check reads committed configs at the merge base and `HEAD`. A config first introduced at `HEAD` passes silently. The default is `.oxlintrc.json`; for a different repository-relative JSON config, pass `--config path/to/.oxlintrc.json`. Run once per config used by lint.
+
+The check uses the same default protected rules as `swarmready/no-policy-suppression`. To customize the list, set `rules["swarmready/no-policy-suppression"]` to a tuple such as `["error", {"rules": ["eslint/max-params", "eslint/complexity"]}]`. This replaces the default selection and keeps the two suppression guards protected. The check compares both revisions' selections, so removing a rule from the list requires review.
+
+The check reports a protected rule falling below error severity, a new override disabling a protected rule, each added `ignorePatterns` entry, and each removal from the protected list. It accepts Oxlint's severity aliases and JSON comments and follows tracked JSON `extends` in Oxlint's precedence order. For an extension under `node_modules/@swarm-ax/swarmready/presets/`, both snapshots use the CLI's bundled copy of that preset. Review package upgrades for preset changes, or commit the preset JSON to compare its changes across revisions. See [the check's scope and limits](../rules/process/oxlint-config-ratchet.md).
+
+For an intentional exception, put the config change up for review with one new JSON fragment per reported change. Under `.swarmready/config-ratchet/<config-path>/`, add a uniquely named file such as `.swarmready/config-ratchet/.oxlintrc.json/legacy-callback.json`. Copy the JSON array after `Change` from the diagnostic and give a concrete reason:
+
+```json
+{
+  "change": ["rule", "eslint/max-params", "warn"],
+  "reason": "Keep the published callback signature until the next major release."
+}
+```
+
+The exception applies to that exact change when the fragment is added. Protect the config, CI invocation, and exception directory with the same review requirements.
+
 ## Measure and migrate
 
 1. Run the installed binary from the directory containing the config and record the diagnostic counts and elapsed time. Repeat with the current configuration for comparison. The report contains diagnostics even when lint exits with failures. Run the counting command separately after lint completes.
