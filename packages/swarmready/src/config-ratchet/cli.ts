@@ -1,10 +1,19 @@
 #!/usr/bin/env node
 
+import { posix } from "node:path";
 import { parseArgs } from "node:util";
 
 import { describe, regressions } from "./compare.ts";
 import { canonicalJson, loadConfig, parseObject, repositoryPath, type Config } from "./config.ts";
-import { addedFragments, nestedConfigs, readBlob, repositoryRoot, revisions } from "./git.ts";
+import {
+  addedFragments,
+  configPathsChanged,
+  emptyTree,
+  nestedConfigs,
+  readBlob,
+  repositoryRoot,
+  revisions,
+} from "./git.ts";
 
 const name = "swarmready-config-ratchet";
 const usage = `Usage: ${name} --base <target-ref> [--config <repo-relative-json-path>]`;
@@ -44,9 +53,52 @@ function checkConfig(config: string, before: Config, after: Config, base: string
   if (changes.size > 0) process.exitCode = 1;
 }
 
-function snapshot(commit: string, config: string): Config | undefined {
-  const source = readBlob(commit, config);
-  return source === undefined ? undefined : loadConfig(commit, config, source);
+function snapshot(commit: string) {
+  const cache = new Map<string, Config>();
+  return (file: string): Config | undefined => {
+    const cached = cache.get(file);
+    if (cached !== undefined) return cached;
+    const source = readBlob(commit, file);
+    return source === undefined ? undefined : loadConfig(commit, file, source, cache);
+  };
+}
+
+type Nested = Map<string, { file: string; config: Config }>;
+
+function loadNested(paths: string[], load: ReturnType<typeof snapshot>, tolerateInvalid: boolean) {
+  const files = new Map<string, string | undefined>();
+  for (const file of paths) {
+    const directory = posix.dirname(file);
+    if (files.has(directory)) {
+      if (!tolerateInvalid) {
+        throw new Error(
+          `Both ${JSON.stringify(`${directory}/.oxlintrc.json`)} and ${JSON.stringify(`${directory}/.oxlintrc.jsonc`)} exist at HEAD. Keep one config file per directory.`,
+        );
+      }
+      files.set(directory, undefined);
+    } else {
+      files.set(directory, file);
+    }
+  }
+  const configs: Nested = new Map();
+  for (const [directory, file] of files) {
+    if (file === undefined) continue;
+    try {
+      const config = load(file);
+      if (config !== undefined) configs.set(directory, { file, config });
+    } catch (error) {
+      if (!tolerateInvalid) throw error;
+    }
+  }
+  return configs;
+}
+
+function applicableConfig(configs: Nested, directory: string, root: Config): Config {
+  for (let path = directory; path !== "."; path = posix.dirname(path)) {
+    const entry = configs.get(path);
+    if (entry !== undefined) return entry.config;
+  }
+  return root;
 }
 
 function main(): void {
@@ -65,34 +117,28 @@ function main(): void {
   const config = repositoryPath(values.config);
   process.chdir(repositoryRoot());
   const { base, head } = revisions(values.base);
-  const oldRoot = snapshot(base, config);
-  const newRoot = snapshot(head, config);
+  const loadHead = snapshot(head);
+  const newRoot = loadHead(config);
   if (newRoot === undefined) {
     throw new Error(
       `${JSON.stringify(config)} is missing at HEAD. Restore the tracked Oxlint config or correct --config.`,
     );
   }
-  if (oldRoot !== undefined) checkConfig(config, oldRoot, newRoot, base, head);
+  const empty = emptyTree();
+  const after = loadNested(nestedConfigs(empty, head), loadHead, false);
+  // With no changes to configs, extends targets, or fragments, validating HEAD is sufficient.
+  if (!configPathsChanged(base, head)) return;
 
-  const headPaths = nestedConfigs(head);
-  const basePaths = new Set(base === head ? headPaths : nestedConfigs(base));
-  const after = new Map([[config, newRoot]]);
-  for (const path of headPaths) {
-    if (path === config) continue;
-    const current = snapshot(head, path);
-    if (current !== undefined) after.set(path, current);
-  }
-  for (const path of [...new Set([...basePaths, ...headPaths])].sort()) {
-    if (path === config) continue;
-    const previous = (basePaths.has(path) ? snapshot(base, path) : undefined) ?? oldRoot ?? newRoot;
-    // A removed config exposes its subtree to the nearest surviving config.
-    let current = after.get(path);
-    for (let slash = path.lastIndexOf("/"); current === undefined && slash > 0;) {
-      const parent = path.slice(0, slash);
-      current = after.get(`${parent}/.oxlintrc.json`);
-      slash = parent.lastIndexOf("/");
-    }
-    checkConfig(path, previous, current ?? newRoot, base, head);
+  const loadBase = snapshot(base);
+  const oldRoot = loadBase(config);
+  const before = loadNested(nestedConfigs(empty, base), loadBase, true);
+  if (oldRoot !== undefined) checkConfig(config, oldRoot, newRoot, base, head);
+  for (const directory of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const file = after.get(directory)?.file ?? before.get(directory)?.file;
+    if (file === undefined || file === config) continue;
+    const previous = applicableConfig(before, directory, oldRoot ?? newRoot);
+    const current = applicableConfig(after, directory, newRoot);
+    checkConfig(file, previous, current, base, head);
   }
 }
 

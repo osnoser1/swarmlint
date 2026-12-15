@@ -64,10 +64,10 @@ export function repositoryPath(file: string): string {
     file.includes("\\") ||
     path === ".." ||
     path.startsWith("../") ||
-    !path.endsWith(".json")
+    (!path.endsWith(".json") && !path.endsWith(".jsonc"))
   ) {
     throw new Error(
-      `${JSON.stringify(file)} must be a repository-relative .json path. Use a tracked JSON config inside the checkout.`,
+      `${JSON.stringify(file)} must be a repository-relative .json or .jsonc path. Use a tracked config inside the checkout.`,
     );
   }
   return path;
@@ -161,9 +161,13 @@ function bundledPreset(file: string): string | undefined {
     : readFileSync(new URL(`../../presets/${match[1]}.json`, import.meta.url), "utf8");
 }
 
-export function loadConfig(commit: string, root: string, source: string): Config {
+export function loadConfig(
+  commit: string,
+  root: string,
+  source: string,
+  cache: Map<string, Config>,
+): Config {
   const active = new Set<string>();
-  const cache = new Map<string, Config>();
 
   function load(file: string, contents?: string): Config {
     const cached = cache.get(file);
