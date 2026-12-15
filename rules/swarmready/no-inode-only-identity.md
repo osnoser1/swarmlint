@@ -24,7 +24,7 @@ In a sibling repo's PR #1364, a replacement reused the same inode on the same de
 
 ## Cost
 
-An unscoped scan of this repository found 0 violations. Median callback time was 4.93 ms over seven measured Oxlint 1.97.0 runs with one thread and `--debug timings`. The replay emitted one agent-format line of 220 characters (roughly 55 tokens). Consumer timing has yet to be measured. A path-specific opt-in requires no shared baseline.
+An unscoped scan of this repository found 0 violations. Median callback time was 11.06 ms over 9,639 calls in this repository, across seven one-thread Oxlint 1.97.0 runs; see the [callback timing procedure](../../research/rule-callback-timings.md). The replay emitted one agent-format line of 220 characters (roughly 55 tokens). Consumer timing has yet to be measured. A path-specific opt-in requires no shared baseline.
 
 ## Exceptions
 

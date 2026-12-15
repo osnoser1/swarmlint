@@ -1,16 +1,20 @@
 ---
 id: typescript/prefer-promise-reject-errors
 kind: lint
-verdict: adopt
+verdict: discourage
 applies-to: [typescript]
-blocking: true
+blocking: false
 ---
 
 ## Agent failure it prevents
 
 An agent rejects with a string and leaves a neighboring caller without a stack or a conventional error object.
 
+No measured incident shows this failure, so the catalog does not block on it.
+
 ## Configuration
+
+The following is the previous opt-in setting. Copy its rule value under `rules` in `.oxlintrc.json` if a local measurement justifies it.
 
 ```json oxlint
 {
@@ -21,7 +25,7 @@ An agent rejects with a string and leaves a neighboring caller without a stack o
 }
 ```
 
-Set `"typescript/prefer-promise-reject-errors": "error"` under `rules` in `.oxlintrc.json`. Enable `options.typeAware` with the project TypeScript configuration.
+Enable `options.typeAware` with the project TypeScript configuration.
 
 ## Message contract
 
@@ -31,7 +35,7 @@ Name the rejected value. Reject with `new Error(message)` or an existing `Error`
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/prefer-promise-reject-errors).
 
-A sibling repo enables this check at error severity to keep rejection reasons in the error contract.
+Enabling it in a sibling repo (PR #9) reported 9 `reject(request.error)` calls in IndexedDB wrappers, each inside the request's own `error` listener. `request.error` is typed `DOMException | null`, but the [IndexedDB specification](https://w3c.github.io/IndexedDB/#asynchronously-execute-a-request) sets it before it fires that event, and a `DOMException` is already an `Error`. The reports were type-level, not defects; the fix wrapped each value in an `Error` with `cause`. The [incident search](../../research/lint-incident-evidence.md) found no defect this rule caught or would have caught in three sibling repos.
 
 ## Cost
 
@@ -39,9 +43,11 @@ Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the r
 
 Isolated runtime for this rule was not measured. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 
+Oxlint 1.97.0 reported 28 diagnostics in another sibling repo.
+
 ## Exceptions
 
-Use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
+If opting in, use the reported repair. If a verified false positive needs a suppression, name this rule, scope it to the affected line, and give the reason.
 
 ## Bypass
 

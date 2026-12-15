@@ -32,7 +32,7 @@ A sibling repo centralized recovery-lock ownership in PR #431 (commit `7859c1636
 
 ## Cost
 
-The sibling incident replay reports 6 diagnostics across 18 fixtures. The original guard reported 5. This rule also flags a whole `lstatSync` result captured immediately after acquisition. A scan with Oxlint 1.97.0 found 0 diagnostics in the agent-orchestration engine at `cc772276` (35 files) and 0 in the t3code application and tooling scan at `9742513fc9` (6,605 files). The rule took 0.918 ms over 260 callbacks in this repository's `oxlint --debug=timings` run.
+The sibling incident replay reports 6 diagnostics across 18 fixtures. The original guard reported 5. This rule also flags a whole `lstatSync` result captured immediately after acquisition. A scan with Oxlint 1.97.0 found 0 diagnostics in the agent-orchestration engine at `cc772276` (35 files) and 0 in the t3code application and tooling scan at `9742513fc9` (6,605 files). Median callback time was 2.46 ms over 1,145 calls in this repository, across seven one-thread Oxlint 1.97.0 runs; see the [callback timing procedure](../../research/rule-callback-timings.md).
 
 ## Exceptions
 

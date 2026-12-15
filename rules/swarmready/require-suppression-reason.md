@@ -35,7 +35,7 @@ suppress the report. For `@ts-expect-error`, point at the comment. Append `-- <r
 
 ## Cost
 
-[t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) added reasons to 104 suppressions and removed 71 unused ones. Oxlint 1.97 measured 1.102 ms across 46 JS rule calls in this repository. Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.60 s over five runs each.
+[t3code's cleanup](https://github.com/pingdotgg/t3code/pull/53486) added reasons to 104 suppressions and removed 71 unused ones. Median callback time was 0.95 ms over 270 calls in this repository, across seven one-thread Oxlint 1.97.0 runs; see the [callback timing procedure](../../research/rule-callback-timings.md). Enabling both suppression rules and adding their source and fixtures changed median `pnpm lint` wall time from 0.49 s to 0.60 s over five runs each.
 
 ## Exceptions
 

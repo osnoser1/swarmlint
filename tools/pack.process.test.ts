@@ -303,7 +303,7 @@ async function verifyPresets(cwd: string, manager: Manager): Promise<void> {
     path.join(cwd, "bad.ts"),
     [
       "// eslint-disable-next-line no-alert",
-      "export const bad = 1 == Number(1);",
+      "export const bad: any = Number(1);",
       "process.kill(-1);",
       "",
     ].join("\n"),
@@ -333,7 +333,7 @@ async function verifyPresets(cwd: string, manager: Manager): Promise<void> {
       "timer.test.ts",
     ]);
     assertDiagnostic(diagnostics, "bad.ts", "swarmready(require-suppression-reason)");
-    assertDiagnostic(diagnostics, "bad.ts", "eslint(eqeqeq)");
+    assertDiagnostic(diagnostics, "bad.ts", "typescript(no-explicit-any)");
     const signal = "swarmready(no-direct-process-group-signals)";
     assert.equal(
       diagnostics.some(({ code }) => code === signal),
