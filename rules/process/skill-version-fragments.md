@@ -24,7 +24,7 @@ Name the mutable version and direct the author to add a release fragment instead
 
 ## Cost
 
-Twenty of the 22 prior conflicts involved only the version line. After the change, 289 PRs with fragments had zero feature-PR fragment conflicts. Release preparation and fragment storage remain necessary; its runtime in a Swarmready fixture was 0.055 seconds.
+Twenty of the 22 prior conflicts involved only the version line. After the change, 289 commits touched fragments; no concurrent fragment pairs were evaluable, so this does not establish a measured conflict rate. Release preparation and fragment storage remain necessary; its runtime in a Swarmready fixture was 0.055 seconds.
 
 ## Exceptions
 

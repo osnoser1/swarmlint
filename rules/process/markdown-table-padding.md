@@ -1,7 +1,7 @@
 ---
 id: process/markdown-table-padding
 kind: template
-verdict: adopt
+verdict: discourage
 applies-to: [markdown]
 blocking: false
 ---
@@ -12,7 +12,7 @@ Adding one cell to a shared Markdown table can reformat unrelated rows and creat
 
 ## Configuration
 
-Prefer independent fragments and generated indexes for shared registries. Where a shared table is necessary, configure the Markdown formatter to avoid padding columns to equal widths; preserve valid table delimiters. Verify the formatter's behavior on a sample table before applying it.
+Prefer independent fragments and generated indexes for shared registries. Where a shared table is necessary, consider unaligned columns and preserve valid table delimiters. The [dprint Markdown plugin](https://dprint.dev/plugins/markdown/config/#table-cellpadding) supports `"table.cellPadding": "space"` or `"none"`. This repository uses oxfmt, which pads tables; with such a formatter, preserve compact rows manually only where the formatter permits excluding the table or file. Verify the result on a sample and account for the cost of exclusions.
 
 ## Message contract
 
@@ -24,7 +24,7 @@ In a sibling repo's shared document (PR #1126), a [counterfactual replay](../../
 
 ## Cost
 
-The same document had 15 conflicts in the observed replay. Unpadded tables trade source alignment for smaller diffs; the replay did not measure formatter runtime. A one-time reformat can itself conflict with concurrent edits.
+The same document had 15 conflicts in the observed replay. This is one document, not a measured general adoption cost. Unpadded tables trade source alignment for smaller diffs; the replay did not measure formatter runtime. A one-time reformat can itself conflict with concurrent edits.
 
 ## Exceptions
 

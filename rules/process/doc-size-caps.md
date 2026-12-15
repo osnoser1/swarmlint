@@ -20,7 +20,7 @@ Name the measured hot path and suggest the relevant owner or task branch to revi
 
 ## Evidence
 
-[The replay](../../research/docs-skills-agent-evidence.md) found no positive association of document length with conflict after stratifying by churn. One sentence per line resolved 8 of 163 Markdown conflicts. [mattpocock/skills #1605](https://github.com/mattpocock/skills/pull/1605) removed a word cap that truncated review findings.
+[The replay](../../research/docs-skills-agent-evidence.md) found no positive association of document length with conflict after stratifying by churn. One sentence per line resolved 8 of 163 Markdown conflicts. [mattpocock/skills #1605](https://github.com/mattpocock/skills/pull/1605) removed a 400-word cap on subagent review reports, which could truncate findings; it was an output cap, not a document-size cap.
 
 ## Cost
 
