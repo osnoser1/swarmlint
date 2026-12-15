@@ -8,16 +8,20 @@ function fixture(name: string): string {
   return readFileSync(new URL(`../test/fixtures/ci-recovery/${name}.log`, import.meta.url), "utf8");
 }
 
+function failedStep(output: string): string {
+  return `##[group]Run example-command\n##[endgroup]\n${output}\nProcess completed with exit code 1.\n`;
+}
+
 const cases = [
   ["registry-connection", "infrastructure", fixture("infrastructure")],
   [
     "runner-communication",
     "infrastructure",
-    "The hosted runner lost communication with the server.",
+    failedStep("The hosted runner lost communication with the server."),
   ],
-  ["npm-connection", "infrastructure", "npm error code ECONNRESET"],
+  ["npm-connection", "infrastructure", failedStep("npm error code ECONNRESET")],
   ["disk-full", "environment", fixture("environment")],
-  ["runner-oom", "environment", "The container terminated with reason OOMKilled"],
+  ["runner-oom", "environment", failedStep("The container terminated with reason OOMKilled")],
   ["confirmed-test-retry", "intermittent-test", fixture("intermittent-test")],
   [null, "functional-defect", fixture("functional-defect")],
 ] as const;
@@ -30,8 +34,8 @@ for (const [signature, classification, log] of cases) {
   });
 }
 
-await test("infrastructure and environment take precedence over test evidence across jobs", () => {
-  const logs = [fixture("intermittent-test"), fixture("functional-defect"), fixture("environment")];
+await test("infrastructure and environment retain precedence when every job is transient", () => {
+  const logs = [fixture("intermittent-test"), fixture("environment")];
   assert.deepEqual(classifyFailure({ complete: true, logs }).testIds, []);
   assert.equal(classifyFailure({ complete: true, logs }).classification, "environment");
   logs.push(fixture("infrastructure"));
@@ -39,6 +43,27 @@ await test("infrastructure and environment take precedence over test evidence ac
   assert.equal(result.classification, "infrastructure");
   assert.deepEqual(result.testIds, []);
   assert.deepEqual(result, classifyFailure({ complete: true, logs: logs.reverse() }));
+});
+
+await test("functional jobs and undelimitable logs veto transient evidence", () => {
+  for (const logs of [
+    [fixture("infrastructure"), fixture("functional-defect")],
+    [fixture("recovered-network")],
+    [fixture("undelimited")],
+    [fixture("functional-defect") + fixture("infrastructure")],
+  ]) {
+    const result = classifyFailure({ complete: true, logs });
+    assert.equal(result.classification, "functional-defect");
+    assert.deepEqual(result.signatures, []);
+  }
+});
+
+await test("detail groups within a failing step are not step boundaries", () => {
+  const result = classifyFailure({
+    complete: true,
+    logs: [failedStep("npm error code ECONNRESET\n##[group]Diagnostics\n##[endgroup]")],
+  });
+  assert.equal(result.classification, "infrastructure");
 });
 
 await test("missing, blank, and explicitly partial samples fail closed", () => {
@@ -59,16 +84,21 @@ await test("missing, blank, and explicitly partial samples fail closed", () => {
 await test("test IDs are validated, deduplicated and sorted", () => {
   const logs = [
     fixture("intermittent-test"),
-    "SWARMREADY_INTERMITTENT_TEST a/test.js::opens",
-    "SWARMREADY_INTERMITTENT_TEST a/test.js::opens\nSWARMREADY_INTERMITTENT_TEST @invalid-id",
+    "##[group]Run passing-test\n##[endgroup]\n##[error]SWARMREADY_INTERMITTENT_TEST ignored.test.js\nPassed after retry\n" +
+      failedStep("SWARMREADY_INTERMITTENT_TEST a/test.js::opens"),
+    failedStep(
+      "SWARMREADY_INTERMITTENT_TEST a/test.js::opens\nSWARMREADY_INTERMITTENT_TEST @invalid-id",
+    ),
   ];
   assert.deepEqual(classifyFailure({ complete: true, logs }).testIds, [
     "a/test.js::opens",
     "checkout.test.ts::loads-cart",
   ]);
   assert.equal(
-    classifyFailure({ complete: true, logs: ["SWARMREADY_INTERMITTENT_TEST @invalid-id"] })
-      .classification,
+    classifyFailure({
+      complete: true,
+      logs: [failedStep("SWARMREADY_INTERMITTENT_TEST @invalid-id")],
+    }).classification,
     "functional-defect",
   );
 });
@@ -82,7 +112,7 @@ await test("consumer signatures extend the defaults and require valid records", 
     },
   ]);
   const result = classifyFailure(
-    { complete: true, logs: ["worker image boot interrupted"] },
+    { complete: true, logs: [failedStep("worker image boot interrupted")] },
     signatures,
   );
   assert.equal(result.classification, "environment");

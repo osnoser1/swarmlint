@@ -61,8 +61,43 @@ const signatures: readonly FailureSignature[] = [
   },
 ];
 
-const logPrefix = /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z )?(?:##\[error\])?/u;
+const timestamp = /^\uFEFF?(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z )?/u;
+const errorPrefix = "##[error]";
+const nonzeroExit = /^Process completed with exit code -?[1-9]\d*\.?\s*$/u;
 const stableTestId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/u;
+
+function failingSteps(log: string): string[][] {
+  const failed: string[][] = [];
+  let output: string[] | undefined;
+  let headerOpen = false;
+  let sawNonzeroExit = false;
+  let endedWithError = false;
+  for (const raw of log.split(/\r?\n/u)) {
+    const line = raw.replace(timestamp, "");
+    const startsStep = line.startsWith("##[group]Run ");
+    if (startsStep || line === "Post job cleanup." || line === "Cleaning up orphan processes") {
+      if (headerOpen) return [];
+      if ((sawNonzeroExit || endedWithError) && output !== undefined) failed.push(output);
+      output = startsStep ? [] : undefined;
+      headerOpen = startsStep;
+      sawNonzeroExit = false;
+      endedWithError = false;
+    } else if (headerOpen) {
+      headerOpen = line !== "##[endgroup]";
+    } else if (line.trim() !== "" && !line.startsWith("##[group]") && line !== "##[endgroup]") {
+      const isError = line.startsWith(errorPrefix);
+      const message = isError ? line.slice(errorPrefix.length) : line;
+      const isExit = nonzeroExit.test(message);
+      if ((isError || isExit) && output === undefined) return [];
+      sawNonzeroExit ||= isExit;
+      endedWithError = isError;
+      output?.push(message);
+    }
+  }
+  if (headerOpen) return [];
+  if ((sawNonzeroExit || endedWithError) && output !== undefined) failed.push(output);
+  return failed;
+}
 
 function resultFor(
   classification: FailureClass,
@@ -112,6 +147,28 @@ export function parseSignatures(input: unknown): FailureSignature[] {
   });
 }
 
+function classifyStep(lines: readonly string[], table: readonly FailureSignature[]) {
+  const matched = new Map<FailureClass, Set<string>>();
+  const testIds = new Set<string>();
+  for (const line of lines) {
+    for (const { id, classification, pattern } of table) {
+      const match = pattern.exec(line);
+      if (match === null) continue;
+      if (classification === "intermittent-test") {
+        const testId = match.groups?.testId;
+        if (testId === undefined || !stableTestId.test(testId)) continue;
+        testIds.add(testId);
+      }
+      const ids = matched.get(classification) ?? new Set<string>();
+      ids.add(id);
+      matched.set(classification, ids);
+    }
+  }
+  const classification =
+    precedence.find((candidate) => matched.has(candidate)) ?? "functional-defect";
+  return { classification, ids: matched.get(classification) ?? [], testIds };
+}
+
 export function classifyFailure(
   sample: FailureSample,
   extraSignatures: readonly FailureSignature[] = [],
@@ -124,33 +181,31 @@ export function classifyFailure(
     return resultFor("functional-defect", false, [], []);
   }
 
-  const matched = new Map<FailureClass, Set<string>>();
-  const testIds = new Set<string>();
   const table = [...signatures, ...extraSignatures].map(({ id, classification, pattern }) => ({
     id,
     classification,
     pattern: new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/gu, "")),
   }));
+  const matched = new Map<FailureClass, Set<string>>();
+  const testIds = new Set<string>();
+  let undelimited = false;
   for (const log of sample.logs) {
-    for (const raw of (log ?? "").split(/\r?\n/u)) {
-      const line = raw.replace(logPrefix, "");
-      for (const { id, classification, pattern } of table) {
-        const match = pattern.exec(line);
-        if (match === null) continue;
-        if (classification === "intermittent-test") {
-          const testId = match.groups?.testId;
-          if (testId === undefined || !stableTestId.test(testId)) continue;
-          testIds.add(testId);
-        }
-        const ids = matched.get(classification) ?? new Set<string>();
-        ids.add(id);
-        matched.set(classification, ids);
+    const steps = failingSteps(log ?? "");
+    undelimited ||= steps.length === 0;
+    for (const lines of steps) {
+      const step = classifyStep(lines, table);
+      const ids = matched.get(step.classification) ?? new Set<string>();
+      for (const id of step.ids) ids.add(id);
+      matched.set(step.classification, ids);
+      if (step.classification === "intermittent-test") {
+        for (const id of step.testIds) testIds.add(id);
       }
     }
   }
-
   const classification =
-    precedence.find((candidate) => matched.has(candidate)) ?? "functional-defect";
+    undelimited || matched.has("functional-defect")
+      ? "functional-defect"
+      : (precedence.find((candidate) => matched.has(candidate)) ?? "functional-defect");
   return resultFor(
     classification,
     true,

@@ -7,13 +7,18 @@ import { recover } from "./github.ts";
 
 const run = {
   id: 42,
+  workflow_id: 7,
+  run_number: 12,
+  created_at: "2026-01-01T00:00:00Z",
   run_attempt: 1,
   status: "completed",
   conclusion: "failure",
   path: ".github/workflows/ci.yml",
   event: "push",
   head_branch: "main",
+  head_sha: "a".repeat(40),
   head_repository: { full_name: "example/sample" },
+  pull_requests: [{ number: 5 }],
 };
 
 const options = {
@@ -31,6 +36,8 @@ interface Scenario {
   readonly run?: Partial<typeof run>;
   readonly current?: Partial<typeof run>;
   readonly count?: number;
+  readonly headSha?: string;
+  readonly newerRun?: boolean;
   readonly issues?: readonly object[];
   readonly retryClasses?: (typeof options & Parameters<typeof recover>[0])["retryClasses"];
 }
@@ -63,6 +70,28 @@ async function simulate(logs: readonly (Buffer | null)[], scenario: Scenario = {
           }),
         );
       }
+      const sha = scenario.headSha ?? run.head_sha;
+      if (path === "/branches/main") {
+        return Promise.resolve(Response.json({ commit: { sha } }));
+      }
+      if (path === "/pulls/5") {
+        return Promise.resolve(
+          Response.json({
+            state: "open",
+            head: { sha, ref: "main", repo: run.head_repository },
+          }),
+        );
+      }
+      if (path.startsWith("/actions/workflows/7/runs?")) {
+        const query = new URLSearchParams(path.split("?")[1]);
+        assert.equal(query.get("branch"), "main");
+        assert.equal(query.get("created"), `>=${run.created_at}`);
+        const runs =
+          scenario.newerRun === true
+            ? [{ ...run, id: 43, run_number: 13, status: "queued", conclusion: null }, run]
+            : [run];
+        return Promise.resolve(Response.json({ total_count: runs.length, workflow_runs: runs }));
+      }
       assert.match(path, /^\/issues\?state=open&per_page=100&page=\d+$/u);
       return Promise.resolve(Response.json(path.endsWith("page=1") ? (scenario.issues ?? []) : []));
     },
@@ -86,6 +115,44 @@ await test("mixed infrastructure and test failures retry once without issue repo
   assert.ok(reads.every((path) => !path.startsWith("/issues")));
 });
 
+await test("skips a pull request run whose head moved", async () => {
+  const headSha = "b".repeat(40);
+  const { writes, summaries } = await simulate([log("infrastructure")], {
+    run: { event: "pull_request" },
+    headSha,
+  });
+  assert.deepEqual(writes, []);
+  assert.equal(summaries.length, 1);
+  assert.match(summaries[0] ?? "", new RegExp(`PR #5.*${headSha}`, "u"));
+});
+
+await test("skips a newer workflow run on the same branch even at the same head", async () => {
+  const { writes, summaries } = await simulate([log("infrastructure")], { newerRun: true });
+  assert.deepEqual(writes, []);
+  assert.equal(summaries.length, 1);
+  assert.match(summaries[0] ?? "", /newer.*run 43/u);
+});
+
+await test("skips a push run whose branch moved", async () => {
+  const headSha = "b".repeat(40);
+  const { writes, summaries } = await simulate([log("infrastructure")], { headSha });
+  assert.deepEqual(writes, []);
+  assert.equal(summaries.length, 1);
+  assert.match(summaries[0] ?? "", new RegExp(`branch.*${headSha}`, "u"));
+});
+
+await test("retries a run only after checking its current head and workflow runs", async () => {
+  const { reads, writes } = await simulate([log("infrastructure")]);
+  assert.deepEqual(reads.slice(0, 4), [
+    "/actions/runs/42",
+    "/actions/runs/42/attempts/1/jobs?per_page=100&page=1",
+    "/actions/runs/42",
+    "/branches/main",
+  ]);
+  assert.match(reads[4] ?? "", /^\/actions\/workflows\/7\/runs\?/u);
+  assert.deepEqual(writes, [{ path: "/actions/runs/42/rerun-failed-jobs", data: {} }]);
+});
+
 await test("only complete samples from selected first failures may retry", async () => {
   const infra = log("infrastructure");
   const cases: readonly [readonly (Buffer | null)[], Scenario][] = [
@@ -96,6 +163,8 @@ await test("only complete samples from selected first failures may retry", async
     [[infra], { run: { head_repository: { full_name: "fork/sample" } } }],
     [[infra], { current: { head_repository: { full_name: "fork/sample" } } }],
     [[infra], { current: { run_attempt: 2 } }],
+    [[infra], { run: { event: "pull_request", pull_requests: [] } }],
+    [[infra, log("functional-defect")], {}],
     [[log("functional-defect")], {}],
     [[log("environment")], { retryClasses: ["infrastructure"] }],
   ];

@@ -6,13 +6,27 @@ import type { FailureClass, FailureSignature } from "./classifier.ts";
 
 interface Run {
   readonly id: number;
+  readonly workflow_id: number;
+  readonly run_number: number;
+  readonly created_at: string;
   readonly run_attempt: number;
   readonly status: string;
   readonly conclusion: string | null;
   readonly path: string;
   readonly event: string;
   readonly head_branch: string | null;
+  readonly head_sha: string;
   readonly head_repository: { readonly full_name: string } | null;
+  readonly pull_requests?: readonly { readonly number: number }[];
+}
+
+interface PullRequest {
+  readonly state: string;
+  readonly head: {
+    readonly ref: string;
+    readonly sha: string;
+    readonly repo: { readonly full_name: string } | null;
+  };
 }
 
 interface Job {
@@ -136,6 +150,89 @@ function isFirstFailure(run: Run, options: RecoveryOptions): boolean {
   );
 }
 
+const commitSha = /^[0-9a-f]{40}$/u;
+
+async function headSkipReason(run: Run, branch: string, request: Request): Promise<string | null> {
+  if (run.event === "pull_request") {
+    const pr = run.pull_requests?.length === 1 ? run.pull_requests[0]?.number : undefined;
+    if (pr === undefined || !Number.isSafeInteger(pr) || pr < 1) {
+      return "the run has no unique pull request association";
+    }
+    const { state, head } = await readJson<PullRequest>(request, `/pulls/${pr}`);
+    if (state !== "open") return `PR #${pr} is closed`;
+    if (
+      head.ref !== branch ||
+      head.repo?.full_name !== run.head_repository?.full_name ||
+      !commitSha.test(head.sha)
+    ) {
+      return `the head of PR #${pr} could not be verified`;
+    }
+    return head.sha === run.head_sha ? null : `PR #${pr} now has head ${head.sha}`;
+  }
+  if (run.event === "push") {
+    const { commit } = await readJson<{ commit: { sha: string } }>(
+      request,
+      `/branches/${encodeURIComponent(branch)}`,
+    );
+    if (!commitSha.test(commit.sha)) return "the current branch head could not be verified";
+    return commit.sha === run.head_sha ? null : `the branch now has head ${commit.sha}`;
+  }
+  return "the run was triggered by an unsupported event";
+}
+
+async function freshnessSkipReason(run: Run, request: Request): Promise<string | null> {
+  const branch = run.head_branch;
+  if (
+    typeof branch !== "string" ||
+    branch === "" ||
+    !commitSha.test(run.head_sha) ||
+    !Number.isSafeInteger(run.workflow_id) ||
+    run.workflow_id < 1 ||
+    !Number.isSafeInteger(run.run_number) ||
+    run.run_number < 1 ||
+    !Number.isFinite(Date.parse(run.created_at))
+  ) {
+    return "the run has incomplete head or workflow metadata";
+  }
+  try {
+    const headReason = await headSkipReason(run, branch, request);
+    if (headReason !== null) return headReason;
+
+    // Include runs created in the same second and use the workflow's monotonic run number.
+    const query = new URLSearchParams({
+      branch,
+      created: `>=${run.created_at}`,
+      per_page: String(pageSize),
+    });
+    let sawCurrent = false;
+    // GitHub caps filtered workflow run listings at 1,000 results.
+    for (let page = 1; page <= 10; page++) {
+      const { workflow_runs: batch, total_count: totalCount } = await readJson<{
+        workflow_runs: Run[];
+        total_count: number;
+      }>(request, `/actions/workflows/${run.workflow_id}/runs?${query}&page=${page}`);
+      for (const candidate of batch) {
+        if (
+          candidate.head_branch !== branch ||
+          candidate.head_repository?.full_name !== run.head_repository?.full_name
+        )
+          continue;
+        if (candidate.id === run.id) sawCurrent = true;
+        if (candidate.run_number > run.run_number && Number.isSafeInteger(candidate.id)) {
+          return `newer workflow run ${candidate.id} exists on the same head branch`;
+        }
+      }
+      if (batch.length + (page - 1) * pageSize === totalCount && totalCount < 1000 && sawCurrent) {
+        return null;
+      }
+      if (batch.length < pageSize) break;
+    }
+  } catch {
+    return "the current head or newer workflow runs could not be verified";
+  }
+  return "the workflow run listing was incomplete";
+}
+
 export async function recover(
   options: RecoveryOptions,
   request: Request,
@@ -148,15 +245,25 @@ export async function recover(
 
   const logs = await collectLogs(request, path, download);
   const result = classifyFailure({ complete: logs !== null, logs: logs ?? [] }, options.signatures);
-  summarize(result.summary);
   if (
     result.classification === "functional-defect" ||
     !(options.retryClasses ?? transientClasses).includes(result.classification)
-  )
+  ) {
+    summarize(result.summary);
     return;
+  }
 
   const current = await readJson<Run>(request, path);
-  if (!isFirstFailure(current, options)) return;
+  if (!isFirstFailure(current, options)) {
+    summarize(result.summary);
+    return;
+  }
+  const skipReason = await freshnessSkipReason(current, request);
+  if (skipReason !== null) {
+    summarize(`Skipped CI recovery for run ${current.id}: ${skipReason}.`);
+    return;
+  }
+  summarize(result.summary);
   await request(`${path}/rerun-failed-jobs`, {});
   if (
     result.classification === "intermittent-test" &&
