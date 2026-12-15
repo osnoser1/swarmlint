@@ -1,7 +1,9 @@
 ---
 id: typescript/ban-ts-comment
 kind: lint
-verdict: discourage
+verdict: strict
+promote-when: a flagged ts-ignore hid a real type error, shown by removing it
+tracking-issue: https://github.com/swarm-ax/swarmready/issues/338
 applies-to: [typescript]
 blocking: false
 ---
@@ -10,11 +12,11 @@ blocking: false
 
 An agent hides a compiler error with a directive whose justification cannot be evaluated by the next editor.
 
-No measured incident shows this failure, so the catalog does not block on it.
+This rule is enabled according to its catalog verdict.
 
 ## Configuration
 
-The following is the previous opt-in setting. Copy its rule value under `rules` in `.oxlintrc.json` if a local measurement justifies it.
+The generated preset for this verdict uses this setting.
 
 ```json oxlint
 {
@@ -36,11 +38,15 @@ Name the directive. Fix the type error or, for an intentional negative type test
 
 ## Evidence
 
+The [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) found 3 ts-ignore sites in agent sessions, with agent authorship verified in 0 of 3; the silent defect class was not observable in the study.
+
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/ban-ts-comment). [t3code's suppression reason rule](https://github.com/pingdotgg/t3code/blob/main/oxlint-plugin-t3code/rules/require-suppression-reason.ts) provides a cross-directive reference.
 
 Enabling it reported 3 directives in each of two sibling repos. No fix exposed a hidden bug. The [incident search](../../research/lint-incident-evidence.md) found no defect this rule caught or would have caught in three sibling repos.
 
 ## Cost
+
+The macOS trace report recorded 1,671 tool calls and 0 turns for 1 site with measurable cost, an outlier; the independent Linux replication reported no measured cost. The macOS report sums verified calls and turns; shared edits can contribute to more than one site.
 
 Oxlint 1.97.0 reported 0 diagnostics with default options at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json). The stricter description minimum was recommended after the default-options probe.
 

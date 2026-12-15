@@ -327,6 +327,19 @@ async function verifyPresets(cwd: string, manager: Manager): Promise<void> {
   await writeFile(path.join(cwd, "timer.test.ts"), timer);
   await writeFile(path.join(cwd, "timer.ts"), timer);
 
+  await writeFile(path.join(cwd, "strict.ts"), "export const strict = 1 == Number(1);\n");
+  await writeFile(
+    path.join(cwd, ".oxlintrc.json"),
+    JSON.stringify({
+      extends: [
+        `./node_modules/${packageName}/presets/base.json`,
+        `./node_modules/${packageName}/presets/strict.json`,
+      ],
+    }),
+  );
+  assertSuccess(lintFiles(cwd, manager, ["clean.ts"]));
+  assertDiagnostic(lintFailures(cwd, manager, ["strict.ts"]), "strict.ts", "eslint(eqeqeq)");
+
   for (const preset of ["base", "node-cli"]) {
     await configure(cwd, preset);
     const diagnostics = lintFailures(cwd, manager, [

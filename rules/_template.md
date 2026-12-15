@@ -1,7 +1,9 @@
 ---
 id: <tool>/<rule-name> # e.g. typescript/no-explicit-any, or swarmready/require-suppression-reason
 kind: lint | check | ci | template # the kind of consumer-repo guardrail
-verdict: adopt | discourage | avoid
+verdict: adopt | strict | discourage | avoid
+promote-when: <measurable criterion> # required for strict
+tracking-issue: <GitHub issue URL> # required for strict
 applies-to: [typescript] # languages or frameworks
 blocking: true | false # fails CI (exit 1) or advises
 ---
@@ -19,6 +21,8 @@ The exact consumer config or check command. For adopted, implemented Oxlint rule
   "rule": "error"
 }
 ```
+
+Remove `promote-when` and `tracking-issue` for entries that do not need them. Strict rules are opt-in through the generated strict preset. Promoting a strict lint rule to adopt requires changing `verdict` to `adopt` and `blocking` to `true`, then regenerating presets.
 
 The TypeScript presets select rules tagged `typescript`. The Node preset also includes those tagged `node`. Use `tests` to describe test-only rules and `files` to define their scope. Add `project-specific` to `applies-to` when enabling a rule requires the consumer's own paths or boundaries. Document its local setup in prose. Run `pnpm presets:generate` after changing preset configuration.
 

@@ -33,6 +33,7 @@
         "props": false
       }
     ],
+    "import/no-commonjs": "error",
     "swarmready/no-policy-suppression": "error",
     "swarmready/require-suppression-reason": "error",
     "typescript/explicit-module-boundary-types": "error",

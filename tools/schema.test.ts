@@ -357,3 +357,58 @@ await test("preserves baseline plugins even with an empty catalog", async (t) =>
     }
   }
 });
+
+await test("strict requires a promotion criterion and tracking issue", () => {
+  const rule = validRule.replace("verdict: adopt", "verdict: strict");
+  const errors = validateRule(rule, "rules/typescript/no-console.md").errors;
+  assert.equal(errors.length, 2);
+  assert.match(errors[0] ?? "", /promote-when/u);
+  assert.match(errors[1] ?? "", /tracking-issue/u);
+  const complete = rule.replace(
+    "verdict: strict",
+    "verdict: strict\npromote-when: a reproduced defect\ntracking-issue: https://github.com/swarm-ax/swarmready/issues/332",
+  );
+  assert.deepEqual(validateRule(complete, "rules/typescript/no-console.md").errors, []);
+  const placeholder = complete.replace("a reproduced defect", "<measurable criterion>");
+  assert.match(
+    validateRule(placeholder, "rules/typescript/no-console.md").errors[0] ?? "",
+    /promote-when/u,
+  );
+  const discouraged = complete.replace("verdict: strict", "verdict: discourage");
+  const stray = validateRule(discouraged, "rules/typescript/no-console.md").errors;
+  assert.equal(stray.length, 2);
+  assert.match(stray[0] ?? "", /only applies to strict entries/u);
+});
+
+await test("promotion moves a strict rule to base by changing verdict and blocking", async (t) => {
+  const root = await tempDir(t);
+  const rulePath = path.join(root, "rules/typescript/no-console.md");
+  await mkdir(path.dirname(rulePath), { recursive: true });
+  const strict = validRule.replace(
+    "verdict: adopt",
+    "verdict: strict\npromote-when: a reproduced defect\ntracking-issue: https://github.com/swarm-ax/swarmready/issues/332",
+  );
+  const nonblocking = strict.replace("blocking: true", "blocking: false");
+  const verdictOnly = nonblocking.replace("verdict: strict", "verdict: adopt");
+  const errors = validateRule(verdictOnly, "rules/typescript/no-console.md").errors;
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /Set blocking: true\./u);
+  for (const [rule, expected] of [
+    [nonblocking, "strict"],
+    [verdictOnly.replace("blocking: false", "blocking: true"), "base"],
+  ] as const) {
+    await writeFile(rulePath, rule);
+    const catalog = await readCatalog(root);
+    assert.deepEqual(catalog.errors, []);
+    await syncPresets(root, catalog.presets, true);
+    for (const preset of ["base", "strict"]) {
+      const contents = JSON.parse(
+        await readFile(path.join(root, `packages/swarmready/presets/${preset}.json`), "utf8"),
+      ) as { rules: Record<string, unknown> };
+      assert.equal(
+        contents.rules["typescript/no-console"],
+        preset === expected ? "error" : undefined,
+      );
+    }
+  }
+});

@@ -30,9 +30,13 @@ function summary(value: string): string {
 
 function application(entry: CatalogEntry, presets: Presets, baseUrl: string): string {
   const link = `[see entry](${baseUrl}${entry.pathname}#configuration)`;
-  if (entry.kind !== "lint" || entry.verdict !== "adopt" || entry.status === "planned") return link;
+  if (entry.kind !== "lint" || entry.status === "planned") return link;
+  if (entry.verdict !== "adopt" && entry.verdict !== "strict") return link;
   const preset = presets.find(({ id }) => id === entry.id)?.preset;
   if (preset === undefined) return `Local configuration; ${link}`;
+  if (entry.verdict === "strict") {
+    return presetIncludes(preset.scopes, false) ? "strict preset" : `Local configuration; ${link}`;
+  }
   const base = presetIncludes(preset.scopes, false);
   const node = presetIncludes(preset.scopes, true);
   if (base && node) return "base and node-cli presets";

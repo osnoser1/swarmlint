@@ -29,6 +29,7 @@
     "dist/",
     "catalog.md",
     "presets/base.json",
+    "presets/strict.json",
     "presets/node-cli.json"
   ],
   "type": "module",
@@ -36,6 +37,7 @@
     "./ci-recovery": "./dist/ci-recovery/classifier.js",
     ".": "./dist/index.js",
     "./presets/base.json": "./presets/base.json",
+    "./presets/strict.json": "./presets/strict.json",
     "./presets/node-cli.json": "./presets/node-cli.json",
     "./package.json": "./package.json"
   },

@@ -74,6 +74,22 @@ With `noUnusedLocals: true`, an unused local can produce both `eslint/no-unused-
 
 In both modes, the suppression guards inspect `oxlint-disable` and `eslint-disable` directives. Oxlint 1.97 can suppress the underlying rule's diagnostic when it honors a directive. The guards report disallowed directives at the end of the file, outside the disable ranges, and include each directive's line and column in the message.
 
+## Opt into strict rules
+
+The generated strict preset adds rules for observed agent failure shapes that need more evidence before promotion to base. Extend it after base or node-cli:
+
+```json
+{
+  "extends": [
+    "./node_modules/@swarm-ax/swarmready/presets/base.json",
+    "./node_modules/@swarm-ax/swarmready/presets/strict.json"
+  ],
+  "ignorePatterns": ["**/node_modules/**"]
+}
+```
+
+Each strict catalog entry links its tracking issue and promotion criterion. To promote a strict lint rule to adopt, change its verdict to `adopt` and set `blocking: true`, then regenerate the presets. The preset enables type-aware lint and may report additional violations; configure project-specific exceptions where justified.
+
 ## pnpm workspaces
 
 Install the tooling at the workspace root:
