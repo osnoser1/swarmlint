@@ -41,23 +41,19 @@ jobs:
         with:
           command: test
       - name: Prepare private terms
-        env:
-          SWARMREADY_PRIVATE_TERMS: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
-        run: |
-          if [ -n "$SWARMREADY_PRIVATE_TERMS" ]; then
-            terms_file=$(mktemp)
-            printf '%s' "$SWARMREADY_PRIVATE_TERMS" > "$terms_file"
-            echo "SWARMREADY_PRIVATE_TERMS_FILE=$terms_file" >> "$GITHUB_ENV"
-          fi
+        uses: ./.github/actions/private-terms
+        with:
+          command: prepare
+          private-terms: ${{ secrets.SWARMREADY_PRIVATE_TERMS }}
+          required: "true"
       - uses: ./.github/actions/validate
         with:
           command: check
       - name: Remove private terms file
         if: always()
-        run: |
-          if [ -n "${SWARMREADY_PRIVATE_TERMS_FILE:-}" ]; then
-            rm -f "$SWARMREADY_PRIVATE_TERMS_FILE"
-          fi
+        uses: ./.github/actions/private-terms
+        with:
+          command: cleanup
       - name: Build and test npm tarball
         id: pack
         run: |
