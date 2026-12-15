@@ -50,22 +50,6 @@ export default defineConfig({
 
 Oxlint's TypeScript config `extends` accepts config objects, not paths. The preset's `../dist/index.js` plugin path is relative to the JSON file; after importing the object, replace it with the resolved package entry point as shown. The double assertion is needed because TypeScript widens JSON rule tuples; it bypasses static validation of the imported preset, so keep the package pin and validate with Oxlint. Later configs take precedence; check the resolved configuration when shared rules overlap.
 
-## Opt into strict rules
-
-The generated strict preset adds rules for observed agent failure shapes that need more evidence before promotion to base. Extend it after base or node-cli:
-
-```json
-{
-  "extends": [
-    "./node_modules/@swarm-ax/swarmready/presets/base.json",
-    "./node_modules/@swarm-ax/swarmready/presets/strict.json"
-  ],
-  "ignorePatterns": ["**/node_modules/**"]
-}
-```
-
-Each strict catalog entry links its tracking issue and promotion criterion. The preset enables type-aware lint and may report additional violations; configure project-specific exceptions where justified.
-
 For a Node.js CLI or library, use `node-cli` to include the Node-specific rules:
 
 ```json
@@ -89,6 +73,22 @@ Both presets load the swarmready plugin and change four options project-wide. Se
 With `noUnusedLocals: true`, an unused local can produce both `eslint/no-unused-vars` and TS6133. To avoid duplicate reports while retaining the catalog recommendation for `noUnusedLocals`, turn off `eslint/no-unused-vars` for TypeScript files in an Oxlint override. Compare their coverage before changing either check.
 
 In both modes, the suppression guards inspect `oxlint-disable` and `eslint-disable` directives. Oxlint 1.97 can suppress the underlying rule's diagnostic when it honors a directive. The guards report disallowed directives at the end of the file, outside the disable ranges, and include each directive's line and column in the message.
+
+## Opt into strict rules
+
+The generated strict preset adds rules for observed agent failure shapes that need more evidence before promotion to base. Extend it after base or node-cli:
+
+```json
+{
+  "extends": [
+    "./node_modules/@swarm-ax/swarmready/presets/base.json",
+    "./node_modules/@swarm-ax/swarmready/presets/strict.json"
+  ],
+  "ignorePatterns": ["**/node_modules/**"]
+}
+```
+
+Each strict catalog entry links its tracking issue and promotion criterion. To promote a strict lint rule to adopt, change its verdict to `adopt` and set `blocking: true`, then regenerate the presets. The preset enables type-aware lint and may report additional violations; configure project-specific exceptions where justified.
 
 ## pnpm workspaces
 

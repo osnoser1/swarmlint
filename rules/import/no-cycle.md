@@ -12,11 +12,11 @@ blocking: false
 
 Agents working on related modules add edges in both directions. Runtime initialization then depends on import order.
 
-The strict preset enables this rule as an opt-in while promotion evidence is collected.
+This rule is enabled according to its catalog verdict.
 
 ## Configuration
 
-The generated strict preset uses this setting.
+The generated preset for this verdict uses this setting.
 
 ```json oxlint
 {

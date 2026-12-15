@@ -12,11 +12,11 @@ blocking: false
 
 An agent adds a union member and leaves a switch in a different module without behavior for it.
 
-The strict preset enables this rule as an opt-in while promotion evidence is collected.
+This rule is enabled according to its catalog verdict.
 
 ## Configuration
 
-The generated strict preset uses this setting.
+The generated preset for this verdict uses this setting.
 
 ```json oxlint
 {
@@ -47,7 +47,7 @@ Enabling it in a sibling repo (PR #213) replaced 1 `default` branch with explici
 
 ## Cost
 
-The study did not report a per-rule agent cost per report for this rule.
+The first report recorded 6 tool calls and 1 turn for 1 site with measurable cost. The second reported a median of 6.5 turns for 2 sites and 4 calls for 3 sites. The first report sums verified calls and turns; shared edits can contribute to more than one site.
 
 Oxlint 1.97.0 reported 0 diagnostics with default options at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 

@@ -168,6 +168,21 @@ export function validateFields(
       }
     }
   }
+  const blocking = fields.get("blocking");
+  if (
+    fields.get("kind")?.value === "lint" &&
+    fields.get("verdict")?.value === "adopt" &&
+    blocking?.value === "false"
+  ) {
+    errors.push(
+      diagnostic(
+        { pathname, line: blocking.line },
+        "schema",
+        "adopt lint entries must be blocking",
+        "Set blocking: true.",
+      ),
+    );
+  }
   const id = fields.get("id");
   if (expectedId !== undefined && id?.value !== expectedId) {
     errors.push(

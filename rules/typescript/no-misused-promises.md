@@ -12,11 +12,11 @@ blocking: false
 
 An agent uses a promise directly as a condition, so the branch does not reflect its resolved value.
 
-The strict preset enables this rule as an opt-in while promotion evidence is collected.
+This rule is enabled according to its catalog verdict.
 
 ## Configuration
 
-The generated strict preset uses this setting.
+The generated preset for this verdict uses this setting.
 
 ```json oxlint
 {
@@ -48,7 +48,7 @@ Enabling it in a sibling repo (PR #213) reported 14 async event handlers. The fi
 
 ## Cost
 
-The study did not report a per-rule agent cost per report for this rule.
+The first report recorded 2 tool calls and 2 turns across 2 sites with measurable cost. The second reported a median of 1 turn for 1 site and 2 calls for 2 sites. The first report sums verified calls and turns; shared edits can contribute to more than one site.
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
@@ -62,4 +62,4 @@ If opting in, use the reported repair. If a verified false positive needs a supp
 
 ## Bypass
 
-Force the callback promise to reject and assert that the owning operation exposes or handles the failure. Also verify that the callback still performs its work.
+Make the promise resolve to a falsy value and assert that the branch is not taken. A cast or boolean conversion that tests the promise itself must fail this test.

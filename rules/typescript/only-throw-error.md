@@ -12,11 +12,11 @@ blocking: false
 
 An agent throws a string or arbitrary payload, so callers lose stack information and cannot rely on an error contract.
 
-The strict preset enables this rule as an opt-in while promotion evidence is collected.
+This rule is enabled according to its catalog verdict.
 
 ## Configuration
 
-The generated strict preset uses this setting.
+The generated preset for this verdict uses this setting.
 
 ```json oxlint
 {
@@ -43,7 +43,7 @@ Enabling it in a sibling repo (PR #213) reported 3 plain-object throws in tests.
 
 ## Cost
 
-The study did not report a per-rule agent cost per report for this rule.
+The first report recorded 4 tool calls and 2 turns across 2 sites with measurable cost; the second reported no measured cost. The first report sums verified calls and turns; shared edits can contribute to more than one site.
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 

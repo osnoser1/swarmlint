@@ -55,3 +55,36 @@ await test("catalog sorts entries, limits summaries, and describes application",
       ?.split(" | ")[4]?.length ?? 999) <= 160,
   );
 });
+
+await test("strict application reflects generated preset membership", () => {
+  const entry: CatalogEntry = {
+    id: "x/strict",
+    pathname: "rules/x/strict.md",
+    kind: "lint",
+    verdict: "strict",
+    blocking: "false",
+    appliesTo: "[node]",
+    status: undefined,
+    summary: "Example.",
+  };
+  for (const scopes of [
+    ["node"],
+    ["javascript"],
+    ["typescript", "project-specific"],
+    ["typescript"],
+    ["any"],
+  ]) {
+    const presets = (
+      scopes.includes("project-specific")
+        ? []
+        : [{ id: entry.id, preset: { scopes, fragment: { rule: "error" } } }]
+    ) as Parameters<typeof renderCatalog>[1];
+    const result = renderCatalog([entry], presets, "0.6.0");
+    if (
+      (scopes.includes("typescript") && !scopes.includes("project-specific")) ||
+      scopes.includes("any")
+    )
+      assert.match(result, /strict preset/u);
+    else assert.match(result, /Local configuration; \[see entry\]/u);
+  }
+});

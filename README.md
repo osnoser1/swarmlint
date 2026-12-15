@@ -37,6 +37,7 @@ Early. The lint catalog comes first. Repo checks, test determinism, CI and landi
 
 - `rules/`: the catalog of lint rules and other consumer-repo checks, one file per guardrail. Each file states its kind and verdict:
   - `adopt`: use it;
+  - `strict`: opt in while evidence for promotion is collected;
   - `discourage`: costs agent turns without catching bugs;
   - `avoid`: actively harmful in multi-agent work.
 
@@ -61,7 +62,7 @@ Install `@swarm-ax/swarmready`, `oxlint@~1.97.0`, `@oxlint/plugins@~1.97.0`, and
 }
 ```
 
-Use `node-cli.json` for Node.js CLIs and libraries. Both presets load the Swarmready plugin and set three global Oxlint options. Override any of them under `options` in your own `.oxlintrc.json`:
+Use `node-cli.json` for Node.js CLIs and libraries. Extend `strict.json` after either preset to opt into strict rules; see the [adoption guide](docs/adopt.md#opt-into-strict-rules). Both presets load the Swarmready plugin and set three global Oxlint options. Override any of them under `options` in your own `.oxlintrc.json`:
 
 | Preset option                            | Behavior                                                                               | Opt out                                                                                                    |
 | ---------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |

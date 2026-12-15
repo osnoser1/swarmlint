@@ -371,7 +371,7 @@ await test("strict requires a promotion criterion and tracking issue", () => {
   assert.deepEqual(validateRule(complete, "rules/typescript/no-console.md").errors, []);
 });
 
-await test("promotion moves a strict rule to base by changing the verdict", async (t) => {
+await test("promotion moves a strict rule to base by changing verdict and blocking", async (t) => {
   const root = await tempDir(t);
   const rulePath = path.join(root, "rules/typescript/no-console.md");
   await mkdir(path.dirname(rulePath), { recursive: true });
@@ -379,9 +379,14 @@ await test("promotion moves a strict rule to base by changing the verdict", asyn
     "verdict: adopt",
     "verdict: strict\npromote-when: a reproduced defect\ntracking-issue: https://github.com/swarm-ax/swarmready/issues/332",
   );
+  const nonblocking = strict.replace("blocking: true", "blocking: false");
+  const verdictOnly = nonblocking.replace("verdict: strict", "verdict: adopt");
+  const errors = validateRule(verdictOnly, "rules/typescript/no-console.md").errors;
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /Set blocking: true\./u);
   for (const [rule, expected] of [
-    [strict, "strict"],
-    [strict.replace("verdict: strict", "verdict: adopt"), "base"],
+    [nonblocking, "strict"],
+    [verdictOnly.replace("blocking: false", "blocking: true"), "base"],
   ] as const) {
     await writeFile(rulePath, rule);
     const catalog = await readCatalog(root);
