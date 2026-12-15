@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+### Fixed
+
+- Use GitHub step conclusions to recover current CI failures safely, including merge queue, scheduled, and manually dispatched runs.
+- Retry transient CI failures only when each failed job has transient evidence in its failing steps and the workflow run is still current.
+
 ## 0.7.0
 
 ### Added
