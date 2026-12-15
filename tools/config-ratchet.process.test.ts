@@ -83,12 +83,12 @@ void test("reports weakening in inherited rules, overrides, ignores and the prot
   assert.equal(status, 1, stderr);
   assert.equal(stdout, "");
   const lines = stderr.trimEnd().split("\n");
-  assert.equal(lines.length, 8);
+  assert.equal(lines.length, 7, stderr);
   for (const [kind, detail] of [
     ["rule", '"eslint/max-params","warn"'],
     ["rule", '"eslint/complexity","unset"'],
     ["override", '"eslint/max-params","off"'],
-    ["ignore", '"src/new/**"'],
+    ["ignore-order", '"src/new/**"'],
     ["protected", '"eslint/complexity"'],
   ] as const) {
     assert.equal(
@@ -252,14 +252,85 @@ void test("compares all protected rule options by value at the root and in overr
   assert.match(check(cwd).stderr, /\["options","eslint\/max-params"/u);
 });
 
-void test("reports removal of an ignore negation", async (t) => {
+void test("disabling a protected rule with options needs only the severity exception", async (t) => {
+  const entry = { files: ["src/**"] };
+  const enabled = { [protectedRule]: ["error", { max: 3 }] };
+  const disabled = { [protectedRule]: "off" };
+  const cwd = await repository(t, { [config]: { rules: enabled } });
+  for (const [next, change] of [
+    [{ rules: disabled }, ["rule", protectedRule, "off"]],
+    [
+      { rules: enabled, overrides: [{ ...entry, rules: disabled }] },
+      ["override", protectedRule, "off", entry.files, []],
+    ],
+  ] as const) {
+    await commit(cwd, { [config]: next });
+    const result = check(cwd);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stderr.trimEnd().split("\n").length, 1, result.stderr);
+    assert.ok(result.stderr.includes(JSON.stringify(change)));
+    await commit(cwd, {
+      [`${allowlist}/${change[0]}.json`]: { change, reason: "Allow the published signature." },
+    });
+    assert.deepEqual(check(cwd), quiet);
+  }
+});
+
+void test("a single empty rule options object is equivalent to omitting options", async (t) => {
+  const [plain, empty] = ["error", ["error", {}]];
   const cwd = await repository(t, {
-    [config]: { ignorePatterns: ["src/**", "!src/new/**"] },
+    [config]: {
+      rules: { [protectedRule]: plain },
+      overrides: [{ files: ["src/**"], rules: { [protectedRule]: empty } }],
+    },
   });
-  await commit(cwd, { [config]: { ignorePatterns: ["src/**"] } });
-  const result = check(cwd);
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /\["ignore","!src\/new\/\*\*","removed"\]/u);
+  await commit(cwd, {
+    [config]: {
+      rules: { [protectedRule]: empty },
+      overrides: [{ files: ["src/**"], rules: { [protectedRule]: plain } }],
+    },
+  });
+  assert.deepEqual(check(cwd), quiet);
+});
+
+void test("an ignore exception approves only the exact before and after sequences", async (t) => {
+  const base = ["src/**", "!src/keep.ts"];
+  const reordered = ["!src/keep.ts", "src/**"];
+  const duplicated = [...base, "src/**"];
+  const cwd = await repository(t, { [config]: { ignorePatterns: base } });
+  for (const [edit, head] of [
+    ["reorders a negation", reordered],
+    ["duplicates a pattern after a negation", duplicated],
+    ["removes a negation", ["src/**"]],
+    ["adds a new pattern", [...base, "dist/**"]],
+  ] as const) {
+    await t.test(edit, async () => {
+      await commit(cwd, { [config]: { ignorePatterns: head } });
+      const result = check(cwd);
+      assert.equal(result.status, 1, result.stderr);
+      const json = result.stderr.slice(result.stderr.indexOf('{"change":')).trimEnd();
+      assert.deepEqual(JSON.parse(json), { change: ["ignore-order", base, head], reason: "..." });
+      if (head === reordered) {
+        await commit(cwd, {
+          [`${allowlist}/ignores.json`]: {
+            change: ["ignore-order", base, head],
+            reason: "Exclude generated source files.",
+          },
+        });
+        assert.deepEqual(check(cwd), quiet);
+      }
+    });
+  }
+});
+
+void test("allows only removing non-negated ignores while preserving order", async (t) => {
+  const cwd = await repository(t, {
+    [config]: { ignorePatterns: ["dist/**", "src/**", "!src/keep.ts", "src/tmp/**", "src/**"] },
+  });
+  await commit(cwd, { [config]: { ignorePatterns: ["src/**", "!src/keep.ts", "src/**"] } });
+  assert.deepEqual(check(cwd), quiet);
+  await commit(cwd, { [config]: { ignorePatterns: ["!src/keep.ts", "src/**"] } });
+  assert.deepEqual(check(cwd), quiet);
 });
 
 void test("prints a complete copyable fragment and its destination on one line", async (t) => {

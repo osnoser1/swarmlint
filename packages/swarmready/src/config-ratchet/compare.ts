@@ -26,7 +26,7 @@ type Change =
   | ["override", rule: string, head: Outcome, ...Scope]
   | ["options", rule: string, base: unknown[], head: unknown[], ...scope: [] | Scope]
   | ["plugin", plugin: string, ...scope: [] | Scope]
-  | ["ignore", pattern: string, ...action: [] | ["removed"]]
+  | ["ignore-order", base: string[], head: string[]]
   | ["protected", rule: string, ...scope: [] | Scope];
 
 function scopeOf({ files, excludeFiles }: Override): Scope {
@@ -59,6 +59,20 @@ function disables(config: Config, protectedIds: Set<string>): Map<string, Change
   return result;
 }
 
+function onlyRemovesIgnores(base: string[], head: string[]): boolean {
+  let next = 0;
+  for (const pattern of base) {
+    if (pattern === head[next]) next++;
+    else if (pattern.startsWith("!")) return false;
+  }
+  return next === head.length;
+}
+
+function comparableOptions(options: unknown[]): unknown[] {
+  const [first] = options;
+  return options.length === 1 && object(first) && Object.keys(first).length === 0 ? [] : options;
+}
+
 export function regressions(base: Config, head: Config): Map<string, Change> {
   const oldPolicy = policy(base.rules);
   const newPolicy = policy(head.rules);
@@ -74,8 +88,10 @@ export function regressions(base: Config, head: Config): Map<string, Change> {
   const output = new Map<string, Change>();
   const add = (change: Change) => output.set(canonicalJson(change), change);
   function compareOptions(rule: string, old: unknown[], current: unknown[], ...scope: [] | Scope) {
-    if (canonicalJson(old) !== canonicalJson(current))
-      add(["options", rule, old, current, ...scope]);
+    const previous = comparableOptions(old);
+    const next = comparableOptions(current);
+    if (canonicalJson(previous) !== canonicalJson(next))
+      add(["options", rule, previous, next, ...scope]);
   }
 
   for (const plugin of base.plugins) {
@@ -89,7 +105,7 @@ export function regressions(base: Config, head: Config): Map<string, Change> {
     const current = head.rules.get(rule);
     const severity = current?.severity ?? "unset";
     if (old?.severity === "error" && severity !== "error") add(["rule", rule, severity]);
-    compareOptions(rule, old?.options ?? [], current?.options ?? []);
+    if (severity !== "off") compareOptions(rule, old?.options ?? [], current?.options ?? []);
   }
 
   const oldDisables = disables(base, ids);
@@ -117,7 +133,9 @@ export function regressions(base: Config, head: Config): Map<string, Change> {
       if (oldRule?.severity === "error" && severity !== "error") {
         add(["override", rule, severity, ...scopeOf(entry)]);
       }
-      compareOptions(rule, oldRule?.options ?? [], newRule?.options ?? [], ...scopeOf(entry));
+      if (severity !== "off") {
+        compareOptions(rule, oldRule?.options ?? [], newRule?.options ?? [], ...scopeOf(entry));
+      }
     }
 
     if (!old.has(policyRule) && !current.has(policyRule)) continue;
@@ -128,13 +146,8 @@ export function regressions(base: Config, head: Config): Map<string, Change> {
     }
   }
 
-  const oldIgnores = new Set(base.ignorePatterns);
-  const newIgnores = new Set(head.ignorePatterns);
-  for (const pattern of newIgnores) {
-    if (!oldIgnores.has(pattern)) add(["ignore", pattern]);
-  }
-  for (const pattern of oldIgnores) {
-    if (pattern.startsWith("!") && !newIgnores.has(pattern)) add(["ignore", pattern, "removed"]);
+  if (!onlyRemovesIgnores(base.ignorePatterns, head.ignorePatterns)) {
+    add(["ignore-order", base.ignorePatterns, head.ignorePatterns]);
   }
   return output;
 }
@@ -151,8 +164,8 @@ export function describe(change: Change): string {
       return `rules[${JSON.stringify(change[1])}] changed from error to ${change[2]}`;
     case "override":
       return `overrides sets ${JSON.stringify(change[1])} to ${change[2]} for files ${JSON.stringify(change[3])} excluding ${JSON.stringify(change[4])}`;
-    case "ignore":
-      return `ignorePatterns ${change[2] ?? "added"} ${JSON.stringify(change[1])}`;
+    case "ignore-order":
+      return "ignorePatterns changed beyond removing non-negated patterns in place";
     case "options": {
       const [, rule, , , ...scope] = change;
       return `rule options changed for ${JSON.stringify(rule)}${describeScope(scope)}`;

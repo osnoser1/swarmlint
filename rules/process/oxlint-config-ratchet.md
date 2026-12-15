@@ -20,7 +20,7 @@ Exit 0 silently on success. Exit 1 with one line per reported change, including 
 
 ## Evidence
 
-[Swarmready #277](https://github.com/swarm-ax/swarmready/issues/277) reproduced three configuration changes that passed ordinary lint and the rule probes: a new disabling override, an added ignore pattern, and a removed protected rule. The Git process fixtures also exercise error-severity drops, built-in plugin removals, option edits, ignore negation removals, and exact-match approvals.
+[Swarmready #277](https://github.com/swarm-ax/swarmready/issues/277) reproduced three configuration changes that passed ordinary lint and the rule probes: a new disabling override, an added ignore pattern, and a removed protected rule. The Git process fixtures also exercise error-severity drops, built-in plugin removals, option edits, ignore pattern ordering, and exact-match approvals.
 
 ## Cost
 
@@ -32,6 +32,8 @@ Put intended weakenings in reviewed configuration with one new exact-match fragm
 
 ## Bypass
 
-The check compares explicit rule severities and options, protected-rule membership, built-in `plugins` that provide protected rules, and changes to `ignorePatterns` that add entries or remove negations. Each override is compared by its literal file glob and exclusion set.
+The check compares explicit rule severities, options for rules that remain enabled, protected-rule membership, and built-in `plugins` that provide protected rules. Each override is compared by its literal file glob and exclusion set.
 
-Review changes to glob overlap and ordering, JavaScript or TypeScript configs, separately discovered configs, categories, plugin configuration under `settings`, JavaScript plugin declarations under `jsPlugins`, inline directives, and external ignore files. Inspect affected paths with ordinary lint and inspect the resolved config with `oxlint --print-config` when reviewing those edits. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI. Compare installed preset upgrades separately, or track their configuration in Git.
+The last matching `ignorePatterns` entry takes precedence. Removing non-negated patterns is allowed when the remaining entries keep their order. Other changes, including adding duplicates, reordering entries, and removing negations, require an exception matching the full before and after lists.
+
+Review changes to override glob overlap and ordering, JavaScript or TypeScript configs, separately discovered configs, categories, plugin configuration under `settings`, JavaScript plugin declarations under `jsPlugins`, inline directives, and external ignore files. Inspect affected paths with ordinary lint and inspect the resolved config with `oxlint --print-config` when reviewing those edits. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI. Compare installed preset upgrades separately, or track their configuration in Git.
