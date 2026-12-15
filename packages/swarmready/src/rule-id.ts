@@ -31,15 +31,17 @@ const builtInPlugins = new Map([
   ["vue", "vue"],
 ]);
 
+export function normalizePluginName(name: string): string {
+  const plugin = name
+    .replace(/\/(?:eslint|oxlint)-plugin$/u, "")
+    .replace(/(^|\/)(?:eslint|oxlint)-plugin-/u, "$1");
+  return builtInPlugins.get(plugin) ?? builtInPlugins.get(plugin.replace(/^@/u, "")) ?? plugin;
+}
+
 export function normalizeRuleId(id: string): string {
   const slash = id.lastIndexOf("/");
   if (slash === -1) return id;
-  const plugin = id
-    .slice(0, slash)
-    .replace(/\/(?:eslint|oxlint)-plugin$/u, "")
-    .replace(/(^|\/)(?:eslint|oxlint)-plugin-/u, "$1");
-  const builtIn = builtInPlugins.get(plugin) ?? builtInPlugins.get(plugin.replace(/^@/u, ""));
-  return `${builtIn ?? plugin}${id.slice(slash)}`;
+  return `${normalizePluginName(id.slice(0, slash))}${id.slice(slash)}`;
 }
 
 export function disablesRule(ruleIds: string[], id: string): boolean {

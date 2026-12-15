@@ -16,15 +16,15 @@ Run `pnpm exec swarmready-config-ratchet --base <target-ref>` against a committe
 
 ## Message contract
 
-Exit 0 silently on success. Exit 1 with one line per weakening, including the config path, change, exact JSON array for the exception, and admissible repair. Exit 2 for setup errors with one line naming the repair. Fetch the target's Git history when the base is unavailable.
+Exit 0 silently on success. Exit 1 with one line per reported change, including the config path, repair, destination directory, and complete JSON to copy into a new exception fragment. Exit 2 for setup errors with one line naming the repair. Fetch the target's Git history when the base is unavailable.
 
 ## Evidence
 
-[Swarmready #277](https://github.com/swarm-ax/swarmready/issues/277) reproduced three configuration changes that passed ordinary lint and the rule probes: a new disabling override, an added ignore pattern, and a removed protected rule. The process fixtures exercise these cases, error-severity drops, and exact-match approvals against real Git commits.
+[Swarmready #277](https://github.com/swarm-ax/swarmready/issues/277) reproduced three configuration changes that passed ordinary lint and the rule probes: a new disabling override, an added ignore pattern, and a removed protected rule. The Git process fixtures also exercise error-severity drops, built-in plugin removals, option edits, ignore negation removals, and exact-match approvals.
 
 ## Cost
 
-On this repository with Node 26.15.0 and Oxlint 1.97.0, the compiled CLI ran in a median 60.3 ms over 11 warm runs and printed zero bytes. Oxlint `--print-config` took 105.1 ms for one snapshot. Reading Git blobs avoids loading JavaScript plugins or building their entry points for both revisions.
+On this repository with Node 26.15.0 and Oxlint 1.97.0, the compiled CLI took a median 49.2 ms with unchanged configuration and 55.4 ms with a config change and its approved fragments over 11 warm runs per case. Both cases emitted zero bytes. Oxlint `--print-config` took 101.4 ms for one snapshot. Paired `oxlint --threads=2 --debug=timings .` runs measured a +15.5 ms wall-time delta over main, including linting the new source and tests. Reading Git blobs avoids loading JavaScript plugins or building their entry points for both revisions.
 
 ## Exceptions
 
@@ -32,4 +32,6 @@ Put intended weakenings in reviewed configuration with one new exact-match fragm
 
 ## Bypass
 
-The check compares explicit rule severities and protected-rule membership in the selected JSON config and its extensions. Each override is compared by its literal file glob and exclusion set. It does not evaluate overlap between different globs, JavaScript or TypeScript configs, separately discovered configs, categories, plugin settings, inline directives, or external ignore files. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI and review changes to those other inputs. Compare installed preset upgrades separately, or track their configuration in Git.
+The check compares explicit rule severities and options, protected-rule membership, built-in `plugins` that provide protected rules, and changes to `ignorePatterns` that add entries or remove negations. Each override is compared by its literal file glob and exclusion set.
+
+Review changes to glob overlap and ordering, JavaScript or TypeScript configs, separately discovered configs, categories, plugin configuration under `settings`, JavaScript plugin declarations under `jsPlugins`, inline directives, and external ignore files. Inspect affected paths with ordinary lint and inspect the resolved config with `oxlint --print-config` when reviewing those edits. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI. Compare installed preset upgrades separately, or track their configuration in Git.

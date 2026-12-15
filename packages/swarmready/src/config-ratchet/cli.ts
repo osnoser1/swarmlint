@@ -3,7 +3,7 @@
 import { parseArgs } from "node:util";
 
 import { describe, regressions } from "./compare.ts";
-import { loadConfig, parseObject, repositoryPath } from "./config.ts";
+import { canonicalJson, loadConfig, parseObject, repositoryPath } from "./config.ts";
 import { addedFragments, readBlob, repositoryRoot, revisions } from "./git.ts";
 
 const name = "swarmready-config-ratchet";
@@ -24,7 +24,7 @@ function exceptions(
         `${JSON.stringify(file)} must contain a change array and provide a nonempty reason. Update or remove this exception fragment.`,
       );
     }
-    changes.delete(JSON.stringify(change));
+    changes.delete(canonicalJson(change));
   }
 }
 
@@ -60,7 +60,7 @@ function main(): void {
     const change = changes.get(key);
     if (change === undefined) continue;
     console.error(
-      `${JSON.stringify(config)}: ${name}: ${describe(change)}. Change ${key}. Restore the policy or put the exception in reviewed configuration with an explicit allowlist entry under ${JSON.stringify(directory)}.`,
+      `${JSON.stringify(config)}: ${name}: ${describe(change)}. Restore the policy or put the exception in reviewed configuration by adding a new .json file under ${JSON.stringify(directory)}. Replace "..." with your reason in ${canonicalJson({ change, reason: "..." })}`,
     );
   }
   if (changes.size > 0) process.exitCode = 1;

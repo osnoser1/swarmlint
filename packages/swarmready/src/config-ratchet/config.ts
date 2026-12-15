@@ -3,18 +3,42 @@ import { posix, win32 } from "node:path";
 
 import { parse, type ParseError } from "jsonc-parser";
 
-import { normalizeRuleId } from "../rule-id.ts";
+import { normalizePluginName, normalizeRuleId } from "../rule-id.ts";
 import { readBlob } from "./git.ts";
 
 type JsonObject = Record<string, unknown>;
 export type Severity = "off" | "warn" | "error";
-type Rule = { severity: Severity; options: unknown };
+type Rule = { severity: Severity; options: unknown[] };
 export type Rules = Map<string, Rule>;
-export type Override = { files: string[]; excludeFiles: string[]; rules: Rules };
-export type Config = { rules: Rules; overrides: Override[]; ignorePatterns: string[] };
+export type Override = {
+  files: string[];
+  excludeFiles: string[];
+  rules: Rules;
+  plugins: Set<string>;
+};
+export type Config = {
+  rules: Rules;
+  overrides: Override[];
+  ignorePatterns: string[];
+  plugins: Set<string>;
+};
+
+// Oxlint 1.97 always enables ESLint core, even with an explicit empty plugin list.
+const defaultPlugins = ["unicorn", "typescript", "oxc"];
 
 export function object(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key: string, entry: unknown) => {
+    if (!object(entry)) return entry;
+    return Object.fromEntries(
+      Object.keys(entry)
+        .sort()
+        .map((key) => [key, entry[key]]),
+    );
+  });
 }
 
 export function parseObject(source: string, location: string): JsonObject {
@@ -75,6 +99,11 @@ export function ruleId(name: string): string {
   return id.includes("/") ? id : `eslint/${id}`;
 }
 
+function plugins(value: unknown, field: string, defaults: string[] = []): Set<string> {
+  const names = value === undefined ? defaults : strings(value, field);
+  return new Set(names.map(normalizePluginName).filter((name) => name !== "eslint"));
+}
+
 function rules(value: unknown): Rules {
   if (value === undefined) return new Map();
   if (!object(value)) throw new Error("rules must be a JSON object.");
@@ -88,7 +117,7 @@ function rules(value: unknown): Rules {
       throw new Error(
         `rules contains multiple spellings of ${JSON.stringify(id)}. Keep one spelling.`,
       );
-    result.set(id, { severity, options: Array.isArray(entry) ? entry[1] : undefined });
+    result.set(id, { severity, options: Array.isArray(entry) ? entry.slice(1) : [] });
   }
   return result;
 }
@@ -99,7 +128,13 @@ function overrides(value: unknown): Override[] {
     const files = new Set(strings(entry.files, "overrides.files"));
     const excludeFiles = [...new Set(strings(entry.excludeFiles, "overrides.excludeFiles"))].sort();
     const scoped = rules(entry.rules);
-    return [...files].map((file) => ({ files: [file], excludeFiles, rules: scoped }));
+    const enabled = plugins(entry.plugins, "overrides.plugins");
+    return [...files].map((file) => ({
+      files: [file],
+      excludeFiles,
+      rules: scoped,
+      plugins: enabled,
+    }));
   });
 }
 
@@ -137,6 +172,7 @@ export function loadConfig(commit: string, root: string, source: string): Config
         rules: rules(value.rules),
         overrides: overrides(value.overrides),
         ignorePatterns: strings(value.ignorePatterns, "ignorePatterns"),
+        plugins: plugins(value.plugins, "plugins", defaultPlugins),
       };
       parents = strings(value.extends, "extends").map((parent) =>
         repositoryPath(
@@ -157,6 +193,7 @@ export function loadConfig(commit: string, root: string, source: string): Config
       rules: new Map(layers.flatMap((layer) => [...layer.rules])),
       overrides: layers.flatMap((layer) => layer.overrides),
       ignorePatterns: local.ignorePatterns,
+      plugins: new Set(layers.flatMap((layer) => [...layer.plugins])),
     };
     cache.set(file, merged);
     active.delete(file);

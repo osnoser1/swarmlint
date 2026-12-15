@@ -13,6 +13,7 @@ const cli = fileURLToPath(
 const config = ".oxlintrc.json";
 const allowlist = ".swarmready/config-ratchet/.oxlintrc.json";
 const protectedRule = "eslint/max-params";
+const importRule = "import/no-relative-parent-imports";
 const guard = "swarmready/no-policy-suppression";
 const quiet = { status: 0, stdout: "", stderr: "" };
 type Files = Record<string, string | object>;
@@ -82,7 +83,7 @@ void test("reports weakening in inherited rules, overrides, ignores and the prot
   assert.equal(status, 1, stderr);
   assert.equal(stdout, "");
   const lines = stderr.trimEnd().split("\n");
-  assert.equal(lines.length, 5);
+  assert.equal(lines.length, 8);
   for (const [kind, detail] of [
     ["rule", '"eslint/max-params","warn"'],
     ["rule", '"eslint/complexity","unset"'],
@@ -161,6 +162,121 @@ void test("an added exception fragment approves one exact change", async (t) => 
   assert.match(result.stderr, /\["rule","eslint\/max-params","off"\]/u);
 });
 
+void test("reports removal of an explicit built-in plugin and accepts its exception", async (t) => {
+  const rules = { [importRule]: "error" };
+  const cwd = await repository(t, {
+    [config]: { extends: ["policy.json"], rules },
+    "policy.json": { plugins: ["import-x", "eslint"] },
+  });
+  await commit(cwd, { "policy.json": { plugins: ["import", "eslint"] } });
+  assert.deepEqual(check(cwd), quiet);
+  await commit(cwd, { "policy.json": { plugins: ["eslint"] } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\["plugin","import"\]/u);
+  await commit(cwd, {
+    [`${allowlist}/import.json`]: { change: ["plugin", "import"], reason: "Retire this check." },
+  });
+  assert.deepEqual(check(cwd), quiet);
+});
+
+void test("reports omission of a default plugin from an explicit list", async (t) => {
+  const rules = { "oxc/no-barrel-file": "error", [protectedRule]: "error" };
+  const cwd = await repository(t, { [config]: { rules } });
+  await commit(cwd, { [config]: { plugins: ["unicorn", "typescript"], rules } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\["plugin","oxc"\]/u);
+  assert.equal(result.stderr.trimEnd().split("\n").length, 1);
+});
+
+void test("reports removal of an override's built-in plugin", async (t) => {
+  const entry = { files: ["src/**"], rules: { [importRule]: "error" } };
+  const cwd = await repository(t, {
+    [config]: { plugins: [], overrides: [{ ...entry, plugins: ["import"] }] },
+  });
+  await commit(cwd, { [config]: { plugins: [], overrides: [entry] } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(result.stderr.includes(JSON.stringify(["plugin", "import", ["src/**"], []])));
+});
+
+void test("compares all protected rule options by value at the root and in overrides", async (t) => {
+  const restricted = "eslint/no-restricted-imports";
+  const message = "Use the replacement.";
+  const paths = [{ name: "legacy", message }];
+  const root = { [protectedRule]: ["error", { max: 3 }] };
+  const entry = { files: ["src/**"], excludeFiles: ["src/test/**"] };
+  const cwd = await repository(t, {
+    [config]: {
+      rules: root,
+      overrides: [{ ...entry, rules: { [restricted]: ["error", { paths }] } }],
+    },
+  });
+  await commit(cwd, {
+    [config]: {
+      rules: root,
+      overrides: [
+        {
+          ...entry,
+          rules: { [restricted]: ["error", { paths: [{ message, name: "legacy" }] }] },
+        },
+      ],
+    },
+  });
+  assert.deepEqual(check(cwd), quiet);
+  await commit(cwd, {
+    [config]: {
+      rules: { [protectedRule]: ["error", { max: 100 }] },
+      overrides: [{ ...entry, rules: { [restricted]: ["error", { paths: [] }] } }],
+    },
+  });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\["options","eslint\/max-params"/u);
+  assert.match(
+    result.stderr,
+    /\["options","eslint\/no-restricted-imports".*\["src\/\*\*"\],\["src\/test\/\*\*"\]\]/u,
+  );
+  assert.equal(result.stderr.trimEnd().split("\n").length, 2);
+  await commit(cwd, {
+    [`${allowlist}/params.json`]: {
+      change: ["options", protectedRule, [{ max: 3 }], [{ max: 100 }]],
+      reason: "Allow the published signature during migration.",
+    },
+  });
+  assert.doesNotMatch(check(cwd).stderr, /max-params/u);
+  await commit(cwd, {
+    [config]: { rules: { [protectedRule]: ["error", { max: 101 }] } },
+  });
+  assert.match(check(cwd).stderr, /\["options","eslint\/max-params"/u);
+});
+
+void test("reports removal of an ignore negation", async (t) => {
+  const cwd = await repository(t, {
+    [config]: { ignorePatterns: ["src/**", "!src/new/**"] },
+  });
+  await commit(cwd, { [config]: { ignorePatterns: ["src/**"] } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\["ignore","!src\/new\/\*\*","removed"\]/u);
+});
+
+void test("prints a complete copyable fragment and its destination on one line", async (t) => {
+  const cwd = await repository(t, { [config]: { rules: { [protectedRule]: "error" } } });
+  await commit(cwd, { [config]: { rules: { [protectedRule]: "warn" } } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^.*new \.json file[^\n]+\n$/u);
+  assert.ok(result.stderr.includes(`"${allowlist}/"`));
+  const json = result.stderr.slice(result.stderr.indexOf('{"change":')).trimEnd();
+  assert.deepEqual(JSON.parse(json), { change: ["rule", protectedRule, "warn"], reason: "..." });
+  await commit(cwd, {
+    [`${allowlist}/callback.json`]: json.replace('"..."', '"Preserve the published signature."'),
+  });
+  assert.deepEqual(check(cwd), quiet);
+});
+
 void test("a shallow checkout without its base prints a fetch command", async (t) => {
   const cwd = await repository(t, { [config]: {} });
   await commit(cwd, { [config]: { ignorePatterns: ["generated/**"] } });
@@ -226,7 +342,7 @@ void test("reports removal of a scoped error and narrowing of scoped guard polic
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /\["override","eslint\/no-console","unset",\["src\/\*\*"\],\[\]\]/u);
   assert.match(result.stderr, /\["protected","eslint\/max-params",\["src\/\*\*"\],\[\]\]/u);
-  assert.equal(result.stderr.trimEnd().split("\n").length, 2);
+  assert.equal(result.stderr.trimEnd().split("\n").length, 3);
 });
 
 void test("unavailable extensions are actionable errors", async (t) => {
