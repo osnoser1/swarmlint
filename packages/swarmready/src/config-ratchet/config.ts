@@ -21,7 +21,9 @@ export type Config = {
   overrides: Override[];
   ignorePatterns: string[];
   plugins: Set<string>;
+  typeOptions: Partial<Record<TypeOption, boolean>>;
 };
+export type TypeOption = "typeAware" | "typeCheck";
 
 // Oxlint 1.97 always enables ESLint core, even with an explicit empty plugin list.
 const defaultPlugins = ["unicorn", "typescript", "oxc"];
@@ -122,6 +124,19 @@ function rules(value: unknown): Rules {
   return result;
 }
 
+function typeOptions(value: unknown): Config["typeOptions"] {
+  if (value === undefined) return {};
+  if (!object(value)) throw new Error("options must be a JSON object.");
+  const result: Config["typeOptions"] = {};
+  for (const key of ["typeAware", "typeCheck"] as const) {
+    const setting = value[key];
+    if (setting === undefined) continue;
+    if (typeof setting !== "boolean") throw new Error(`options.${key} must be a boolean.`);
+    result[key] = setting;
+  }
+  return result;
+}
+
 function overrides(value: unknown): Override[] {
   return list(value, "overrides").flatMap((entry) => {
     if (!object(entry)) throw new Error("overrides must contain only JSON objects.");
@@ -173,6 +188,7 @@ export function loadConfig(commit: string, root: string, source: string): Config
         overrides: overrides(value.overrides),
         ignorePatterns: strings(value.ignorePatterns, "ignorePatterns"),
         plugins: plugins(value.plugins, "plugins", defaultPlugins),
+        typeOptions: typeOptions(value.options),
       };
       parents = strings(value.extends, "extends").map((parent) =>
         repositoryPath(
@@ -194,6 +210,10 @@ export function loadConfig(commit: string, root: string, source: string): Config
       overrides: layers.flatMap((layer) => layer.overrides),
       ignorePatterns: local.ignorePatterns,
       plugins: new Set(layers.flatMap((layer) => [...layer.plugins])),
+      typeOptions: layers.reduce<Config["typeOptions"]>(
+        (options, layer) => ({ ...options, ...layer.typeOptions }),
+        {},
+      ),
     };
     cache.set(file, merged);
     active.delete(file);

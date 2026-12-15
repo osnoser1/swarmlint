@@ -8,6 +8,7 @@ import {
   type Override,
   type Rules,
   type Severity,
+  type TypeOption,
 } from "./config.ts";
 
 function policy(rules: Rules): Set<string> {
@@ -27,7 +28,8 @@ type Change =
   | ["options", rule: string, base: unknown[], head: unknown[], ...scope: [] | Scope]
   | ["plugin", plugin: string, ...scope: [] | Scope]
   | ["ignore-order", base: string[], head: string[]]
-  | ["protected", rule: string, ...scope: [] | Scope];
+  | ["protected", rule: string, ...scope: [] | Scope]
+  | ["setting", setting: TypeOption];
 
 function scopeOf({ files, excludeFiles }: Override): Scope {
   return [files, excludeFiles];
@@ -87,6 +89,11 @@ export function regressions(base: Config, head: Config): Map<string, Change> {
   const protectedPlugins = new Set([...ids].map((rule) => rule.slice(0, rule.lastIndexOf("/"))));
   const output = new Map<string, Change>();
   const add = (change: Change) => output.set(canonicalJson(change), change);
+  for (const setting of ["typeAware", "typeCheck"] as const) {
+    if (base.typeOptions[setting] === true && head.typeOptions[setting] !== true) {
+      add(["setting", setting]);
+    }
+  }
   function compareOptions(rule: string, old: unknown[], current: unknown[], ...scope: [] | Scope) {
     const previous = comparableOptions(old);
     const next = comparableOptions(current);
@@ -162,6 +169,8 @@ export function describe(change: Change): string {
   switch (change[0]) {
     case "rule":
       return `rules[${JSON.stringify(change[1])}] changed from error to ${change[2]}`;
+    case "setting":
+      return `options.${change[1]} disabled`;
     case "override":
       return `overrides sets ${JSON.stringify(change[1])} to ${change[2]} for files ${JSON.stringify(change[3])} excluding ${JSON.stringify(change[4])}`;
     case "ignore-order":

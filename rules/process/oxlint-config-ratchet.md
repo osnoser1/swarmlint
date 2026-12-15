@@ -32,7 +32,7 @@ Put intended weakenings in reviewed configuration with one new exact-match fragm
 
 ## Bypass
 
-The check compares explicit rule severities, options for rules that remain enabled, protected-rule membership, and built-in `plugins` that provide protected rules. Each override is compared by its literal file glob and exclusion set.
+The check compares explicit rule severities, options for rules that remain enabled, protected-rule membership, and built-in `plugins` that provide protected rules. It also protects the root `options.typeAware` and `options.typeCheck` settings from being disabled or removed. Each override is compared by its literal file glob and exclusion set; Oxlint does not support these type-aware settings in overrides.
 
 The last matching `ignorePatterns` entry takes precedence. Removing non-negated patterns is allowed when the remaining entries keep their order. Other changes, including adding duplicates, reordering entries, and removing negations, require an exception matching the full before and after lists.
 
