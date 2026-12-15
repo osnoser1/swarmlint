@@ -12,7 +12,7 @@ Adding one cell to a shared Markdown table can reformat unrelated rows and creat
 
 ## Configuration
 
-Prefer independent fragments and generated indexes for shared registries. Where a shared table is necessary, consider unaligned columns and preserve valid table delimiters. The [dprint Markdown plugin](https://dprint.dev/plugins/markdown/config/#table-cellpadding) supports `"table.cellPadding": "space"` or `"none"`. This repository uses oxfmt, which pads tables; with such a formatter, preserve compact rows manually only where the formatter permits excluding the table or file. Verify the result on a sample and account for the cost of exclusions.
+Prefer independent fragments and generated indexes for shared registries. Where a shared table is necessary, consider unaligned columns and preserve valid table delimiters. The [dprint Markdown plugin](https://dprint.dev/plugins/markdown/config/#table.cellPadding) supports `"table.cellPadding": "space"` or `"none"`. This repository uses oxfmt, which pads tables; with such a formatter, preserve compact rows manually only where the formatter permits excluding the table or file. Verify the result on a sample and account for the cost of exclusions.
 
 ## Message contract
 
