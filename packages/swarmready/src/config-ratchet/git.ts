@@ -54,6 +54,15 @@ export function readBlob(commit: string, file: string): string | undefined {
   return git(["cat-file", "blob", location], fix);
 }
 
+export function nestedConfigs(commit: string): string[] {
+  return git(
+    ["ls-tree", "-r", "--name-only", "-z", commit],
+    "Cannot list nested Oxlint configs. Restore the Git tree or fetch the target history, then rerun.",
+  )
+    .split("\0")
+    .filter((file) => file.endsWith("/.oxlintrc.json"));
+}
+
 export function addedFragments(base: string, head: string, directory: string): string[] {
   return git(
     [

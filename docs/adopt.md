@@ -153,7 +153,9 @@ Add this command to your CI check step alongside the normal Oxlint run:
 pnpm exec swarmready-config-ratchet --base origin/main
 ```
 
-In pull request CI, give `--base` the target branch commit and check out the PR head with enough history to find their merge base. For example, use `fetch-depth: 0` with GitHub's checkout action. The check reads committed configs at the merge base and `HEAD`. A config first introduced at `HEAD` passes silently. The default is `.oxlintrc.json`; for a different repository-relative JSON config, pass `--config path/to/.oxlintrc.json`. Run once per config used by lint.
+In pull request CI, give `--base` the target branch commit and check out the PR head with enough history to find their merge base. For example, use `fetch-depth: 0` with GitHub's checkout action. The check reads committed configs at the merge base and `HEAD`. Select the root policy with `--config path/to/config.json` when it differs from the default `.oxlintrc.json`. The first root config establishes the policy.
+
+The check also discovers committed `.oxlintrc.json` files in subdirectories. It compares an existing nested config across revisions, a new one against the root policy at the merge base (or at `HEAD` on first adoption), and a removed one against the nearest remaining config at `HEAD`. To keep root rules active in a new nested config, include the root config in its `extends`.
 
 The check uses the same default protected rules as `swarmready/no-policy-suppression`. To customize the list, set `rules["swarmready/no-policy-suppression"]` to a tuple such as `["error", {"rules": ["eslint/max-params", "eslint/complexity"]}]`. This replaces the default selection and keeps the two suppression guards protected. The check compares both revisions' selections, so removing a rule from the list requires review.
 

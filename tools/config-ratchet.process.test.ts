@@ -204,6 +204,67 @@ void test("allows a first config but fails when an existing config is removed", 
   assert.match(result.stderr, /^.*Restore[^\n]+\n$/u);
 });
 
+void test("compares new nested configs with root policy and existing configs with their base", async (t) => {
+  const nested = "packages/with space/.oxlintrc.json";
+  const nestedAllowlist = `.swarmready/config-ratchet/${nested}`;
+  const root = {
+    plugins: ["import"],
+    rules: {
+      "import/no-cycle": "error",
+      [guard]: ["error", { rules: ["import/no-cycle", "complexity"] }],
+    },
+  };
+  const compatible = {
+    extends: ["../../.oxlintrc.json"],
+    rules: { complexity: "warn", "import/no-cycle": "error" },
+  };
+  const cwd = await repository(t, { [config]: root });
+  await commit(cwd, { [nested]: { ...compatible, rules: { "import/no-cycle": "off" } } });
+  const added = check(cwd);
+  assert.equal(added.status, 1, added.stderr);
+  assert.match(added.stderr, /^"packages\/with space\/\.oxlintrc\.json":.*import\/no-cycle/u);
+  assert.ok(added.stderr.includes(`${nestedAllowlist}/`));
+  assert.equal(added.stderr.trimEnd().split("\n").length, 1);
+
+  await commit(cwd, { [nested]: compatible });
+  assert.deepEqual(check(cwd), quiet);
+  git(cwd, "branch", "-f", "main", "HEAD");
+  await commit(cwd, { [nested]: { ...compatible, rules: { complexity: "error" } } });
+  assert.deepEqual(check(cwd), quiet);
+
+  await commit(cwd, { [nested]: { ...compatible, rules: { "import/no-cycle": "warn" } } });
+  const changed = check(cwd);
+  assert.equal(changed.status, 1, changed.stderr);
+  assert.ok(changed.stderr.includes('["rule","import/no-cycle","warn"]'));
+  await commit(cwd, {
+    [`${nestedAllowlist}/cycle.json`]: {
+      change: ["rule", "import/no-cycle", "warn"],
+      reason: "Allow cycles during migration.",
+    },
+  });
+  assert.deepEqual(check(cwd), quiet);
+});
+
+void test("compares a removed nested config with its nearest surviving config", async (t) => {
+  const parent = "packages/.oxlintrc.json";
+  const nested = "packages/app/.oxlintrc.json";
+  const rules = { [protectedRule]: "error", complexity: "error" };
+  const cwd = await repository(t, {
+    [config]: {},
+    [parent]: { rules },
+    [nested]: { rules },
+  });
+  await rm(join(cwd, nested));
+  await commit(cwd, { README: "Remove a redundant config." });
+  assert.deepEqual(check(cwd), quiet);
+
+  await rm(join(cwd, parent));
+  await commit(cwd, { README: "Remove the parent config." });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /"packages\/app\/\.oxlintrc\.json":.*eslint\/max-params.*unset/u);
+});
+
 void test("an added exception fragment approves one exact change", async (t) => {
   const cwd = await repository(t, {
     [config]: { rules: { [protectedRule]: "error" } },

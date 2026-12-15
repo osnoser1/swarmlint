@@ -22,9 +22,13 @@ Exit 0 on success, silent unless the PR adds exception fragments that the check 
 
 [Swarmready #277](https://github.com/swarm-ax/swarmready/issues/277) reproduced three configuration changes that passed ordinary lint and the rule probes: a new disabling override, an added ignore pattern, and a removed protected rule. The Git process fixtures also exercise error-severity drops, built-in plugin removals, option edits, ignore pattern ordering, and exact-match approvals.
 
+[Swarmready #304](https://github.com/swarm-ax/swarmready/issues/304) reproduced disabling a protected rule through a nested config. The process fixtures cover additions, edits, removals, and path-specific exceptions for nested configs.
+
 ## Cost
 
 On this repository with Node 26.15.0 and Oxlint 1.97.0, the compiled CLI took a median 49.2 ms with unchanged configuration and 55.4 ms with a config change and its approved fragments over 11 warm runs per case. The unchanged case emitted zero bytes. The approved-fragment case was measured before applied fragments were reported; it now also prints one stdout line per applied fragment, 227 bytes for the fragment in the adoption guide example, and the change added a 4.2 ms median in a separate measurement. Oxlint `--print-config` took 101.4 ms for one snapshot. Paired `oxlint --threads=2 --debug=timings .` runs measured a +15.5 ms wall-time delta over main, including linting the new source and tests. Reading Git blobs avoids loading JavaScript plugins or building their entry points for both revisions.
+
+Nested config discovery added 2.77 ms median wall time (55.67 to 58.44 ms) over 21 paired warm runs of the compiled CLI on this repository with unchanged configs and no nested files. Both versions emitted zero bytes.
 
 ## Exceptions
 
@@ -36,4 +40,4 @@ The check compares explicit rule severities, options for rules that remain enabl
 
 The last matching `ignorePatterns` entry takes precedence. Removing non-negated patterns is allowed when the remaining entries keep their order. Other changes, including adding duplicates, reordering entries, and removing negations, require an exception matching the full before and after lists.
 
-Review changes to override glob overlap and ordering, JavaScript or TypeScript configs, separately discovered configs, categories, plugin configuration under `settings`, JavaScript plugin declarations under `jsPlugins`, inline directives, and external ignore files. Inspect affected paths with ordinary lint and inspect the resolved config with `oxlint --print-config` when reviewing those edits. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI. Compare installed preset upgrades separately, or track their configuration in Git.
+Review changes to override glob overlap and ordering, JavaScript or TypeScript configs, JSON configs outside the selected root and discovered `.oxlintrc.json` paths, categories, plugin configuration under `settings`, JavaScript plugin declarations under `jsPlugins`, inline directives, and external ignore files. Inspect affected paths with ordinary lint and inspect the resolved config with `oxlint --print-config` when reviewing those edits. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI. Compare installed preset upgrades separately, or track their configuration in Git.
