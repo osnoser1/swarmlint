@@ -27,7 +27,7 @@ runs:
         MISSING_MESSAGE: ${{ inputs.missing-message }}
       run: |
         if [ -n "$SWARMREADY_PRIVATE_TERMS" ]; then
-          terms_file=$(mktemp)
+          terms_file=$(mktemp -p "$RUNNER_TEMP")
           printf '%s' "$SWARMREADY_PRIVATE_TERMS" > "$terms_file"
           echo "SWARMREADY_PRIVATE_TERMS_FILE=$terms_file" >> "$GITHUB_ENV"
         elif [ "$REQUIRE_PRIVATE_TERMS" = "true" ]; then
@@ -43,3 +43,11 @@ runs:
         if [ -n "${SWARMREADY_PRIVATE_TERMS_FILE:-}" ]; then
           rm -f "$SWARMREADY_PRIVATE_TERMS_FILE"
         fi
+    - name: Reject unknown command
+      if: inputs.command != 'prepare' && inputs.command != 'cleanup'
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+      run: |
+        echo "::error::Unknown private-terms command \"$COMMAND\". Use prepare or cleanup."
+        exit 1
