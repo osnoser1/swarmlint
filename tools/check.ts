@@ -42,17 +42,12 @@ async function main(): Promise<void> {
   const root = repositoryRoot();
   const { errors, presets } = await readCatalog(root);
   const presetErrors = errors.length === 0 ? await syncPresets(root, presets, false) : [];
-  const { terms, skipped } = await termsFromEnvironment();
-  const trackedPaths = gitFiles(root);
-  const files = await Promise.all(trackedPaths.map((pathname) => readTracked(root, pathname)));
-  if (body !== undefined) files.push(body);
+  const { errors: privacyErrors, skipped } = await checkRepositoryPrivacy(
+    root,
+    body === undefined ? [] : [body],
+  );
   if (skipped)
     console.error("swarmready-check(privacy): private-term scan skipped (no terms file found).");
-
-  const privacyErrors = [
-    ...checkTrackedPaths(trackedPaths, terms),
-    ...checkPrivacyFiles(files, terms),
-  ];
   const manifest = JSON.parse(
     await readFile(path.join(root, "packages/swarmready/package.json"), "utf8"),
   ) as { version: string };
@@ -89,6 +84,22 @@ async function main(): Promise<void> {
     values.json === true,
   );
   process.exitCode = 1;
+}
+
+export async function checkRepositoryPrivacy(
+  root: string,
+  extraFiles: { pathname: string; contents: Buffer }[] = [],
+): Promise<{ errors: string[]; skipped: boolean }> {
+  const { terms, skipped } = await termsFromEnvironment();
+  const trackedPaths = gitFiles(root);
+  const files: { pathname: string; contents: Buffer }[] = [
+    ...(await Promise.all(trackedPaths.map((pathname) => readTracked(root, pathname)))),
+    ...extraFiles,
+  ];
+  return {
+    errors: [...checkTrackedPaths(trackedPaths, terms), ...checkPrivacyFiles(files, terms)],
+    skipped,
+  };
 }
 
 async function readTracked(root: string, pathname: string) {
