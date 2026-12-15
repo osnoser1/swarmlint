@@ -195,6 +195,7 @@ async function verifyPackedCiRecovery(cwd: string): Promise<void> {
   const packageRoot = path.join(cwd, "node_modules", packageName);
   const template = await readFile(path.join(packageRoot, "templates", "ci-recovery.yml"), "utf8");
   assert.match(template, /workflow_run:/u);
+  assert.match(template, /head_repository\.full_name == github\.repository/u);
   const sample = path.join(cwd, "job.log");
   await writeFile(sample, "npm error code ECONNRESET\n");
   const classifier = path.join(cwd, "node_modules", ".bin", "swarmready-ci-classify");

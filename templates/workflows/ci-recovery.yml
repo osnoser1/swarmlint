@@ -14,6 +14,7 @@ jobs:
     if: >-
       vars.SWARMREADY_CI_RECOVERY == 'true' &&
       github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.conclusion == 'failure'
     concurrency:
       group: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch && 'swarmready-ci-recovery-report' || format('swarmready-ci-recovery-{0}', github.event.workflow_run.id) }}

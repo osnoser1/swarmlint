@@ -130,6 +130,8 @@ function isFirstFailure(run: Run, options: RecoveryOptions): boolean {
     run.run_attempt === 1 &&
     run.status === "completed" &&
     run.conclusion === "failure" &&
+    // Runs from forks carry attacker-controlled logs; never spend write access on them.
+    run.head_repository?.full_name === options.repository &&
     options.workflowPaths.includes(run.path)
   );
 }

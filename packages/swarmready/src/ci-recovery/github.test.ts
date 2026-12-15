@@ -93,6 +93,8 @@ await test("only complete samples from selected first failures may retry", async
     [[infra], { count: 2 }],
     [[infra], { run: { path: ".github/workflows/other.yml" } }],
     [[infra], { run: { run_attempt: 2 } }],
+    [[infra], { run: { head_repository: { full_name: "fork/sample" } } }],
+    [[infra], { current: { head_repository: { full_name: "fork/sample" } } }],
     [[infra], { current: { run_attempt: 2 } }],
     [[log("functional-defect")], {}],
     [[log("environment")], { retryClasses: ["infrastructure"] }],
