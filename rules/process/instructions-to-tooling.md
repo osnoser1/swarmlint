@@ -86,8 +86,10 @@ reports observational comparisons and their limits; none is randomized.
   effects; different repositories and undetected commands limit attribution.
   The study's executed-command recount is the source of the landing-CLI and
   hook figures; an independent verification with wider detectors found 4/9
-  versus 1/112 sessions for the landing CLI and one residual, unconfirmed
-  match per hook.
+  versus 1/112 sessions for the landing CLI. For the process-signal hook it
+  found 1/78,146 post-cut matches, with no confirmed signal sent; for the
+  polling hook, 1/41,300 raw post-cut matches, a false positive from an
+  unrelated loop.
 - **Git hooks:** in sibling repo #1, PR #1248's commit-time check coincided
   with late commit-type rejections falling from 13/441 to 1/258 PRs. Two
   earlier cases have disputed diagnostic attribution and the post-change case
