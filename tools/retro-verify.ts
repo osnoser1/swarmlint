@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -65,97 +65,28 @@ async function run(command: string, args: string[], cwd = root): Promise<Result>
 function git(args: string[], cwd = root) {
   return run("git", ["-C", cwd, ...args]);
 }
+// Keep the failing lines, not the whole log: one line must stay readable.
+const failing = /(✖|not ok|error|fail|conflict|fatal)/iu;
 function detail(result: Result) {
-  return [result.stdout, result.stderr].join(" ").trim().replace(/\s+/g, " ");
+  const lines = `${result.stdout}\n${result.stderr}`
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const picked = lines.filter((line) => failing.test(line));
+  const text = (picked.length > 0 ? picked : lines).slice(-20).join(" | ");
+  return text.length > 2000 ? `…${text.slice(-2000)}` : text;
 }
 async function requireSuccess(result: Promise<Result>, fix: string) {
   const value = await result;
   if (value.status !== 0) throw new Error(`${fix}${detail(value) ? ` ${detail(value)}` : ""}`);
   return value.stdout.trim();
 }
-function alive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
 let failure = "";
 try {
   if (rootResult.status !== 0) throw new Error("Run pnpm retro:verify from a Git worktree.");
-  const common = await requireSuccess(
-    git(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-    "Resolve the Git repository and retry.",
-  );
-  // Each directory carries its owner and repository identity before a ref is created.
-  writeFileSync(
-    path.join(directory, "owner.json"),
-    JSON.stringify({ pid: process.pid, common, ref }),
-  );
-  const listed = await requireSuccess(
-    git(["worktree", "list", "--porcelain", "-z"]),
-    "List Git worktrees and retry.",
-  );
-  const active = new Set<string>([ref]);
-  for (const entry of listed.split("\0")) {
-    if (!entry.startsWith("worktree ")) continue;
-    const tree = entry.slice(9);
-    const parent = path.dirname(tree);
-    if (
-      path.dirname(parent) !== os.tmpdir() ||
-      !path.basename(parent).startsWith("swarmready-retro-") ||
-      path.basename(tree) !== "merge"
-    )
-      continue;
-    const marker = path.join(parent, "owner.json");
-    let owner: { pid: number; common: string; ref: string } | undefined;
-    try {
-      owner = JSON.parse(readFileSync(marker, "utf8")) as {
-        pid: number;
-        common: string;
-        ref: string;
-      };
-    } catch {
-      /* Legacy interrupted run. */
-    }
-    if (owner && (owner.common !== common || alive(owner.pid))) {
-      if (owner.common === common) active.add(owner.ref);
-      continue;
-    }
-    await requireSuccess(
-      git(["worktree", "remove", "--force", tree]),
-      `Remove stale worktree with git worktree remove --force ${tree}.`,
-    );
-    rmSync(parent, { recursive: true, force: true });
-  }
-  const refs = await requireSuccess(
-    git(["for-each-ref", "--format=%(refname)", namespace]),
-    "List temporary refs and retry.",
-  );
-  // Include owners that have created their marker but not yet registered a worktree.
-  const { readdirSync } = await import("node:fs");
-  for (const name of readdirSync(os.tmpdir())) {
-    if (!name.startsWith("swarmready-retro-")) continue;
-    try {
-      const owner = JSON.parse(
-        readFileSync(path.join(os.tmpdir(), name, "owner.json"), "utf8"),
-      ) as { pid: number; common: string; ref: string };
-      if (owner.common === common && alive(owner.pid)) active.add(owner.ref);
-      else if (owner.common === common && !existsSync(path.join(os.tmpdir(), name, "merge")))
-        rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true });
-    } catch {
-      /* Ignore unrelated or legacy directories. */
-    }
-  }
-  for (const old of refs.split("\n").filter(Boolean)) {
-    if (!active.has(old))
-      await requireSuccess(
-        git(["update-ref", "-d", old]),
-        `Remove stale ref with git update-ref -d ${old}.`,
-      );
-  }
+  // Concurrent runs never touch each other's worktrees or refs. Only drop
+  // registrations whose directory is already gone (for example after SIGKILL).
+  await git(["worktree", "prune"]);
   const head = await requireSuccess(
     git(["rev-parse", "--verify", "HEAD^{commit}"]),
     "Commit the PR changes and retry pnpm retro:verify.",
@@ -219,7 +150,7 @@ try {
       git(["reset", "--hard", commit], worktree),
       "Check out the test merge and retry.",
     );
-    const recipe = `Test merge with target failed; reproduce with git fetch ${target} main && git worktree add --detach /tmp/swarmready-repro FETCH_HEAD && git -C /tmp/swarmready-repro merge --no-ff ${head} && cd /tmp/swarmready-repro && pnpm install --frozen-lockfile, then`;
+    const recipe = `Test merge with target failed; reproduce with dir=$(mktemp -d) && git fetch ${target} main && git worktree add --detach "$dir" FETCH_HEAD && git -C "$dir" merge --no-ff ${head} && cd "$dir" && pnpm install --frozen-lockfile && (remove it afterwards with git worktree remove --force "$dir"), then run`;
     await requireSuccess(
       run("pnpm", ["install", "--frozen-lockfile"], worktree),
       `${recipe} pnpm install --frozen-lockfile.`,

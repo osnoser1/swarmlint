@@ -319,18 +319,37 @@ for (const [signal, code] of [
   });
 }
 
-await test("prunes an abandoned worktree and ref", (t) => {
-  const { git, write, commit, verify } = fixture(t);
+await test("leaves another run's worktree and ref alone", (t) => {
+  const { bin, git, write, commit, run } = fixture(t);
   git("switch", "-qc", "topic");
   write("docs/topic.md", "topic\n");
   commit();
-  const stale = mkdtempSync(path.join(os.tmpdir(), "swarmready-retro-"));
-  t.after(() => rmSync(stale, { recursive: true, force: true }));
-  git("update-ref", "refs/swarmready/retro-verify/dead", "HEAD");
-  git("worktree", "add", "--detach", path.join(stale, "merge"), "HEAD");
-  const result = verify();
+  const other = mkdtempSync(path.join(os.tmpdir(), "swarmready-retro-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  git("update-ref", "refs/swarmready/retro-verify/other", "HEAD");
+  git("worktree", "add", "--detach", path.join(other, "merge"), "HEAD");
+  const result = run("env", [`PATH=${bin}:${process.env.PATH}`, process.execPath, script]);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(path.join(other, "merge")), true);
+  assert.equal(git("worktree", "list", "--porcelain").split("worktree ").length, 3);
+  assert.notEqual(git("for-each-ref", "refs/swarmready/retro-verify/other"), "");
+});
+
+await test("keeps the failing lines of a long diagnostic", (t) => {
+  const { bin, git, write, commit, verify } = fixture(t);
+  git("switch", "-qc", "topic");
+  write("docs/topic.md", "topic\n");
+  commit();
+  writeFileSync(
+    path.join(bin, "pnpm"),
+    '#!/bin/sh\nif [ "$1" = test ]; then i=0; while [ $i -lt 3000 ]; do echo "ok $i passing"; i=$((i+1)); done; echo "not ok 7 specific failure" >&2; exit 1; fi\nexit 0\n',
+    { mode: 0o755 },
+  );
+  const result = verify();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /not ok 7 specific failure/);
+  assert.doesNotMatch(result.stderr, /ok 12 passing/);
+  assert.ok(result.stderr.length < 3000, `${result.stderr.length} bytes`);
 });
 
 await test("distinguishes shallow merge failures from conflicts", (t) => {
