@@ -14,18 +14,19 @@ function run(command: string, args: string[], status = 0) {
   return result;
 }
 async function holderPid(path: string, held: Promise<{ stderr: string }>) {
-  const exited = held.then((result) => {
-    throw new Error("The lock holder exited early: " + result.stderr);
-  });
-  exited.catch(() => undefined);
-  const ready = (async () => {
-    for (let waited = 0; !existsSync(path); waited += 10) {
-      if (waited > 30000) throw new Error("The lock holder never wrote " + path + ".");
-      await delay(10);
+  const deadline = performance.now() + 30000;
+  const exited = held.then((result) => result.stderr.trim().replace(/\s+/gu, " "));
+  while (performance.now() < deadline) {
+    // The holder creates the file before its write becomes visible.
+    if (existsSync(path)) {
+      const pid = readFileSync(path, "utf8").trim();
+      if (/^[1-9]\d*$/u.test(pid) && Number(pid) <= 2147483647) return pid;
     }
-    return readFileSync(path, "utf8");
-  })();
-  return Promise.race([ready, exited]);
+    const error = await Promise.race([delay(10), exited]);
+    if (error !== undefined)
+      throw new Error("Lock holder exited before writing a valid PID to " + path + ". " + error);
+  }
+  throw new Error("Timed out waiting for the lock holder to write a valid PID to " + path + ".");
 }
 
 try {
