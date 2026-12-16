@@ -496,3 +496,43 @@ await test("rejects a supersedes target that is not pending", (t) => {
     fails(/supersedes/u, "--base", "HEAD");
   }
 });
+
+await test("rejects skip amendments and supersedes loops", (t) => {
+  const { root, git, write, commit, ok, fails } = fixture(t);
+  const original = ok("--add", "minor", "Changed", "Original release wording here.");
+  commit();
+  fails(
+    /must be releasable/u,
+    "--add",
+    "--supersedes",
+    original,
+    "skip",
+    "Changed",
+    "Skip the original note.",
+  );
+  mkdirSync(path.join(root, "changes"), { recursive: true });
+  write(
+    "changes/a.md",
+    "---\nbump: minor\nsection: Changed\nsupersedes: changes/b.md\n---\n\n- First looping note here.\n",
+  );
+  write(
+    "changes/b.md",
+    "---\nbump: patch\nsection: Fixed\nsupersedes: changes/a.md\n---\n\n- Second looping note here.\n",
+  );
+  git("add", "--", "changes/a.md", "changes/b.md");
+  fails(/changes\/a\.md: supersedes chain loops/u, "--base", "HEAD");
+});
+
+await test("rejects an amendment whose target a release consumed first", (t) => {
+  const { git, commit, ok, fails } = fixture(t);
+  const original = ok("--add", "minor", "Changed", "Original release wording here.");
+  commit();
+  git("switch", "-qc", "amend");
+  ok("--add", "--supersedes", original, "minor", "Changed", "Corrected release wording here.");
+  commit();
+  git("switch", "main");
+  ok("--prepare");
+  commit();
+  git("merge", "--no-ff", "--no-edit", "amend");
+  fails(new RegExp(`supersedes ${original}, which is not pending`, "u"), "--base", "HEAD~1");
+});

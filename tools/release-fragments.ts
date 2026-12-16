@@ -182,8 +182,9 @@ function checkRelease(
       );
       if (mismatch === undefined) {
         if (refs.base === refs.tip && consumed.length === pending.length) return;
+        const left = pending.find((file) => !consumed.includes(file));
         throw new Error(
-          "The base advanced. Regenerate the release from current main with node tools/release-fragments.ts --prepare.",
+          `${left === undefined ? "The base advanced" : `${left}: not consumed; the base advanced or the release was edited`}. Regenerate the release from a clean checkout of current main with node tools/release-fragments.ts --prepare.`,
         );
       }
       throw new Error(
@@ -317,6 +318,11 @@ function check(root: string, ref: string, read: Read) {
       `${file}: pending fragment edited. Restore it with git restore --source=${base} --staged --worktree -- ${file}; to correct its wording, run ${amendCommand} for this PR.`,
     );
   }
+  if (added.size > 0)
+    effectiveFragments([
+      ...fragments([...basePending], (file) => git(root, ["show", `${base}:${file}`])),
+      ...fragments([...added], read),
+    ]);
   const unstagedFiles = untracked();
   if (changed.includes(configFile) && gitFiles(root, ["--", configFile]).includes(configFile))
     parseGuardedPaths(read(configFile));

@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || github.event_name == 'merge_group' && '2' || '1' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -33,6 +33,9 @@ jobs:
       - name: Check pull request changelog fragments
         if: github.event_name == 'pull_request'
         run: node tools/release-fragments.ts --base HEAD^1
+      - name: Check changelog fragments against the merge queue base
+        if: github.event_name == 'merge_group'
+        run: node tools/release-fragments.ts --base HEAD~1
       - uses: ./.github/actions/validate
         with:
           command: format

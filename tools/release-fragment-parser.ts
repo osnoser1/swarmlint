@@ -27,6 +27,10 @@ export function parseFragment(file: string, content: string): Fragment {
       `${file}: set supersedes to another pending fragment path, such as changes/<name>.md. ${fragmentHelp}`,
     );
   const extra = supersedes === undefined ? {} : { supersedes };
+  if (bump === "skip" && supersedes !== undefined)
+    throw new Error(
+      `${file}: a superseding fragment must be releasable; use the superseded fragment's bump. ${fragmentHelp}`,
+    );
   if (bump === "skip") {
     if (wordCount(body) < 3)
       throw new Error(`${file}: explain the skip in at least three words. ${fragmentHelp}`);
@@ -74,6 +78,21 @@ export function fragments(files: string[], read: Read): Fragment[] {
 /** Drop pending fragments that another pending fragment supersedes. */
 export function effectiveFragments(pending: Fragment[]): Fragment[] {
   const present = new Set(pending.map(({ file }) => file));
+  const target = new Map(pending.map(({ file, supersedes }) => [file, supersedes]));
+  for (const { file } of pending) {
+    const seen = new Set<string>();
+    for (
+      let current: string | undefined = file;
+      current !== undefined;
+      current = target.get(current)
+    ) {
+      if (seen.has(current))
+        throw new Error(
+          `${file}: supersedes chain loops through ${[...seen].join(", ")}. Point supersedes at the original fragment only.`,
+        );
+      seen.add(current);
+    }
+  }
   const superseded = new Set(
     pending.flatMap(({ supersedes }) =>
       supersedes !== undefined && present.has(supersedes) ? [supersedes] : [],
