@@ -25,7 +25,6 @@
         "null": "ignore"
       }
     ],
-    "import/no-cycle": "error",
     "typescript/ban-ts-comment": [
       "error",
       {
