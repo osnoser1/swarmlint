@@ -1,0 +1,49 @@
+R..                                                                      [100%]
+=========================== rerun test summary info ============================
+RERUN flaky/test_flaky.py::test_flaky
+def test_flaky():
+        marker = pathlib.Path(os.environ["FLAKY_STATE"])
+        first = not marker.exists()
+        marker.touch()
+>       assert not first, "first attempt fails"
+E       AssertionError: first attempt fails
+E       assert not True
+
+flaky/test_flaky.py:6: AssertionError
+✖ loads cart (0.807013ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 36.555527
+
+✖ failing tests:
+
+test at cart.test.mjs:3:1
+✖ loads cart (0.807013ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  2 !== 3
+
+      at TestContext.<anonymous> (cart.test.mjs:4:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.start (node:internal/test_runner/test:1177:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 3,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+=============================== Coverage summary ===============================
+Statements   : Unknown% ( 0/0 )
+Branches     : Unknown% ( 0/0 )
+Functions    : Unknown% ( 0/0 )
+Lines        : Unknown% ( 0/0 )
+================================================================================

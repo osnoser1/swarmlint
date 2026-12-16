@@ -84,9 +84,16 @@ const functionalFailure =
 const pytestFailure =
   /^\s*(?:FAILED (?:\S+?::\S|.+?\.py(?:\s|$))|={2,} +[1-9]\d* failed\b[^=]*={2,}\s*$|[1-9]\d* failed(?:, \d+ [a-z]+)* in \d+\.\d+s(?: \([\d:]+\))?\s*$)/u;
 const pytestAssertion = /^\s*E[ \t]+(?:assert|AssertionError)\b/u;
+const pytestRerunHeading = /^=+ rerun test summary info =+$/u;
+const pytestPassesHeading = /^=+ PASSES =+$/u;
 const pytestRerun = /^RERUN .+?::\S/u;
-const pytestRerunEnd =
-  /^(?:={2,}|(?:FAILED|PASSED|ERROR|SKIPPED|XFAIL|XPASS) .+?::\S|(?:\d+ [a-z]+(?:, \d+ [a-z]+)*|no tests ran) in \d+(?:\.\d+)?s\b)/u;
+const pytestRerunBoundary =
+  /^(?:={2,}|(?:FAILED|PASSED|ERROR|SKIPPED|XFAIL|XPASS) |\d+ [a-z]+(?:, \d+ [a-z]+)* in \d|no tests ran in )/u;
+const pytestPassingProgress = /^(?:\S+ )?([.R]*\.)[ \t]+\[100%\]$/u;
+const nativePythonAssertion = /^AssertionError(?::|$)/u;
+const nativeTracebackLine =
+  /^(?: {2}|[\w.]+(?:Error|Exception)(?::|$)|During handling of the above exception, another exception occurred:$|The above exception was the direct cause of the following exception:$)/u;
+const pytestAssertionLocation = /^(.+):\d+: AssertionError$/u;
 const stableTestId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/u;
 
 interface LogStep {
@@ -233,29 +240,97 @@ export function parseSignatures(input: unknown): FailureSignature[] {
   });
 }
 
+class PytestRerunReport {
+  #inReport = false;
+  #allPassed = false;
+  #testId: string | undefined;
+  #nativeTraceback = false;
+  #pendingAssertion = false;
+
+  get hasUnconfirmedAssertion(): boolean {
+    return this.#pendingAssertion;
+  }
+
+  confirmsNativeAssertion(output: string, lines: readonly string[], index: number): boolean {
+    if (!this.#nativeTraceback || !nativePythonAssertion.test(output)) return false;
+    const frame = stripVTControlCharacters(lines[index - 1] ?? "");
+    if (!frame.startsWith("    ") && !frame.startsWith('  File "')) return false;
+
+    // Native tracebacks can print an assertion explanation before the per-test result.
+    const next = stripVTControlCharacters(lines[index + 1] ?? "");
+    const result = next.startsWith("assert ")
+      ? stripVTControlCharacters(lines[index + 2] ?? "")
+      : next;
+    return result === `PASSED ${this.#testId}`;
+  }
+
+  vetoesAssertion(output: string, lines: readonly string[], index: number): boolean {
+    if (output.startsWith("=") && pytestRerunHeading.test(output)) {
+      if (this.#pendingAssertion) return true;
+      this.#inReport = true;
+      this.#testId = undefined;
+      this.#nativeTraceback = false;
+      const previous = stripVTControlCharacters(lines[index - 1] ?? "");
+      const progress = pytestPassesHeading.test(previous)
+        ? stripVTControlCharacters(lines[index - 2] ?? "")
+        : previous;
+      this.#allPassed = pytestPassingProgress.exec(progress)?.[1]?.includes("R") === true;
+      return false;
+    }
+    const assertion = pytestAssertion.test(output);
+    if (!this.#inReport) return assertion;
+
+    const testId =
+      output.startsWith("RERUN ") && pytestRerun.test(output) ? output.slice(6) : undefined;
+    if (testId !== undefined) {
+      if (this.#pendingAssertion && testId !== this.#testId) return true;
+      this.#testId = testId;
+      this.#nativeTraceback = false;
+    } else if (this.#testId !== undefined && output === `PASSED ${this.#testId}`) {
+      this.#pendingAssertion = false;
+      this.#testId = undefined;
+      this.#nativeTraceback = false;
+    } else if (this.#testId === undefined || pytestRerunBoundary.test(output)) {
+      this.#inReport = false;
+      this.#nativeTraceback = false;
+      return this.#pendingAssertion || assertion;
+    } else if (assertion) {
+      this.#pendingAssertion = true;
+    } else if (
+      this.#allPassed &&
+      pytestAssertionLocation.exec(output)?.[1] === this.#testId.split("::", 1)[0]
+    ) {
+      // Older plugins omit the per-test result. The preceding all-pass progress
+      // proves the outcome, and the location line bounds the displayed assertion.
+      this.#pendingAssertion = false;
+      this.#testId = undefined;
+      this.#nativeTraceback = false;
+    } else if (output === "Traceback (most recent call last):") {
+      const previous = stripVTControlCharacters(lines[index - 1] ?? "");
+      this.#nativeTraceback ||= previous === `RERUN ${this.#testId}`;
+    } else if (this.#nativeTraceback && !nativeTracebackLine.test(output)) {
+      this.#nativeTraceback = false;
+    }
+    return false;
+  }
+}
+
 function classifyStep(lines: readonly string[], table: readonly FailureSignature[]) {
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
+  const reruns = new PytestRerunReport();
   let sawTransient = false;
-  let inPytestRerunTraceback = false;
-  let pendingRerunVeto = false;
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? "";
     const hadTransient = sawTransient;
-    if (hadTransient || inPytestRerunTraceback || line.includes("RERUN ")) {
+    if (hadTransient) {
       const output = stripVTControlCharacters(line);
-      if (output.startsWith("RERUN ") && pytestRerun.test(output)) {
-        inPytestRerunTraceback = true;
-      } else if (inPytestRerunTraceback && pytestRerunEnd.test(output)) {
-        inPytestRerunTraceback = false;
-        pendingRerunVeto = false;
-      }
-      if (hadTransient && inPytestRerunTraceback) {
-        pendingRerunVeto ||= functionalFailure.test(output);
-      } else if (
-        hadTransient &&
-        (functionalFailure.test(output) ||
-          pytestFailure.test(output) ||
-          pytestAssertion.test(output))
+      // Keep raw-line vetoes that ANSI normalization could hide.
+      if (
+        ((functionalFailure.test(output) || (output !== line && functionalFailure.test(line))) &&
+          !reruns.confirmsNativeAssertion(output, lines, index)) ||
+        pytestFailure.test(output) ||
+        reruns.vetoesAssertion(output, lines, index)
       ) {
         return { classification: "functional-defect" as const, ids: [], testIds };
       }
@@ -277,8 +352,7 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
       matched.set(classification, ids);
     }
   }
-  // Older pytest-rerunfailures versions with -qq can omit the closing line.
-  if (pendingRerunVeto) {
+  if (reruns.hasUnconfirmedAssertion) {
     return { classification: "functional-defect" as const, ids: [], testIds };
   }
   const classification =

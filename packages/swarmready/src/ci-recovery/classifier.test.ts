@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import { classifyFailure, parseSignatures } from "./classifier.ts";
 
+const fixtures = new URL("../test/fixtures/ci-recovery/", import.meta.url);
+
 function fixture(name: string): string {
-  return readFileSync(new URL(`../test/fixtures/ci-recovery/${name}.log`, import.meta.url), "utf8");
+  return readFileSync(new URL(`${name}.log`, fixtures), "utf8");
 }
 
 function failedStep(output: string): string {
@@ -227,19 +229,156 @@ for (const [pytestOutput, tapOutput, classification] of [
   });
 }
 
-for (const [name, end] of [
-  ["separator", "=========================="],
-  ["test result", "PASSED flaky/test_flaky.py::test_flaky"],
-  ["final summary", "2 passed, 1 rerun in 0.01s"],
-  ["empty final summary", "no tests ran in 0.01s"],
-]) {
-  await test(`a pytest ${name} closes the rerun traceback`, () => {
-    const log = failedStep(
-      `npm error code ECONNRESET\nRERUN flaky/test_flaky.py::test_flaky\nAssertionError: first attempt fails\n${end}`,
+await test("only a confirmed pytest rerun pass can remove a base veto in reporter fixtures", () => {
+  // Freeze the original raw-line veto for reporter excerpts after a transient.
+  const baseVeto = /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b)/mu;
+  const confirmedRerunPasses = new Set(["pytest-rerun-native"]);
+  for (const file of readdirSync(fixtures).filter((file) => file.endsWith(".log"))) {
+    const name = file.slice(0, -4);
+    const output = fixture(name);
+    if (output.includes("##[group]Run ") || !baseVeto.test(output)) continue;
+    const log = failedStep(`npm error code ECONNRESET\n${output}`);
+    const expected = confirmedRerunPasses.has(name) ? "infrastructure" : "functional-defect";
+    assert.equal(classifyFailure({ complete: true, logs: [log] }).classification, expected, file);
+  }
+});
+
+await test("c8 and make output preserve the veto from a failing runner after a quiet rerun", () => {
+  const captures = readdirSync(fixtures).filter((file) => /^pytest-rerun-(?:c8|make)-/u.test(file));
+  assert.equal(captures.length, 10);
+  for (const file of captures) {
+    const log = failedStep(`npm error code ECONNRESET\n${fixture(file.slice(0, -4))}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      file,
     );
-    assert.equal(classifyFailure({ complete: true, logs: [log] }).classification, "infrastructure");
-  });
-}
+  }
+});
+
+await test("an unconfirmed native pytest assertion still vetoes a retry", () => {
+  const trace = fixture("pytest-rerun-native").split("PASSED ")[0];
+  for (const ending of [
+    "",
+    "==========================",
+    "2 passed, 1 rerun in 0.01s",
+    "no tests ran in 0.01s",
+    "PASSED flaky/test_flaky.py::test_other",
+    "============================= test session starts ==============================\nPASSED flaky/test_flaky.py::test_flaky",
+    "TAP version 13\nPASSED flaky/test_flaky.py::test_flaky",
+  ]) {
+    const log = failedStep(`npm error code ECONNRESET\n${trace}${ending}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      ending,
+    );
+  }
+});
+
+await test("a pytest pass cannot erase a different failure marker inside the report", () => {
+  for (const marker of [
+    "AssertionError [ERR_ASSERTION]: wrong result",
+    "  AssertionError: wrong result",
+    "AssertionError\x1b[0ms",
+    "not ok 1",
+    "    FAIL test.ts",
+    "1 test failed",
+    "ℹ fail 1",
+    "1 failed",
+  ]) {
+    const trace = fixture("pytest-rerun-native").replace(
+      "AssertionError: first attempt fails",
+      marker,
+    );
+    const log = failedStep(`npm error code ECONNRESET\n${trace}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      marker,
+    );
+  }
+});
+
+await test("a later pytest pass cannot claim a native assertion from another reporter", () => {
+  const native = fixture("pytest-rerun-native");
+  for (const trace of [
+    native.split("\n").slice(1).join("\n"),
+    native.replace("Traceback (most recent call last):\n", ""),
+    native.replace('  File "', 'TAP version 13\n  File "'),
+    native.replace(
+      '  File "flaky/test_flaky.py", line 6, in test_flaky\n    assert not first, "first attempt fails"\n',
+      "",
+    ),
+  ]) {
+    const log = failedStep(`npm error code ECONNRESET\n${trace}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+    );
+  }
+});
+
+await test("a quiet pytest assertion requires passing progress and a location in the same test file", () => {
+  const quiet = fixture("pytest-rerun-extra-quiet");
+  for (const trace of [
+    quiet.replace("R..", "R.F"),
+    quiet.replace("flaky/test_flaky.py:6:", "other/test_later.py:6:"),
+    quiet.replace("flaky/test_flaky.py:6: AssertionError", "1 passed in 0.01s"),
+    quiet.replace("flaky/test_flaky.py:6: AssertionError", "=========================="),
+    quiet.replace("flaky/test_flaky.py:6: AssertionError", ""),
+  ]) {
+    const log = failedStep(`npm error code ECONNRESET\n${trace}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+    );
+  }
+});
+
+await test("a pytest boundary cannot make an unresolved E assertion eligible for retry", () => {
+  const trace = fixture("pytest-rerun-extra-quiet")
+    .replace("R..", "R.F")
+    .replace("flaky/test_flaky.py:6: AssertionError\n", "");
+  for (const boundary of [
+    "==========================",
+    "2 passed, 1 rerun in 0.01s",
+    "no tests ran in 0.01s",
+    "RERUN flaky/test_flaky.py::test_other",
+  ]) {
+    const log = failedStep(
+      `npm error code ECONNRESET\n${trace}${boundary}\nPASSED flaky/test_flaky.py::test_flaky`,
+    );
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      boundary,
+    );
+  }
+});
+
+await test("the pytest PASSES heading can follow quiet passing progress before the rerun summary", () => {
+  const trace = fixture("pytest-rerun-quiet").replace(
+    "\n=========================== rerun test summary info",
+    "\n==================================== PASSES ====================================\n=========================== rerun test summary info",
+  );
+  const log = failedStep(`npm error code ECONNRESET\n${trace}`);
+  assert.equal(classifyFailure({ complete: true, logs: [log] }).classification, "infrastructure");
+});
+
+await test("a rerun report cannot absorb an assertion from a later runner", () => {
+  for (const marker of ["AssertionError: wrong result", "E   assert 1 == 2"]) {
+    const trace = fixture("pytest-rerun-extra-quiet");
+    const log = failedStep(
+      `npm error code ECONNRESET\n${trace}${marker}\nPASSED flaky/test_flaky.py::test_flaky`,
+    );
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      marker,
+    );
+  }
+});
 
 await test("passing summaries and unrelated failure text preserve a transient classification", () => {
   const log = failedStep(
