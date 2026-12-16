@@ -1,8 +1,0 @@
-R..RF                                                                    [100%]
-=========================== rerun test summary info ============================
-RERUN flaky/test_flaky.py::test_flaky
-E   AssertionError: first attempt fails
-    assert not True
-RERUN fail/test_fail.py::test_plain
-E   assert 1 == 2
-1 failed, 2 passed, 2 rerun in 0.00s
