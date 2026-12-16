@@ -6,6 +6,11 @@ if (process.argv.includes("--clean")) {
   for (const path of ["dist", ".pack"]) await rm(path, { recursive: true, force: true });
 } else {
   const manifest = JSON.parse(await readFile("package.json", "utf8")) as Record<string, unknown>;
+  const types = await readFile("src/evidence/types.ts", "utf8");
+  await writeFile(
+    "dist/evidence/index.d.ts",
+    types + "\nexport declare function createEvidenceStore(config: StoreConfig): EvidenceStore;\n",
+  );
   await mkdir(".pack", { recursive: true });
   await writeFile(
     ".pack/package.json",
