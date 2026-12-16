@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -90,6 +90,25 @@ void test("receipts replay, reject other requests and stay reserved in a live ow
   const abandoned = await reserveReceipt(dir, "put/2", request, { lock });
   if (!abandoned.replay) abandoned.abandon();
   assert.equal((await reserveReceipt(dir, "put/2", request, { lock })).replay, false);
+});
+
+void test("a handle never writes over a receipt it no longer owns", async (t) => {
+  const dir = temporary(t);
+  const lock = <T>(work: () => T) => withMaintenanceLock(join(dir, "lock.sqlite"), work);
+  const request = { command: "put", fingerprint: fingerprint("payload") };
+  const reserved = await reserveReceipt(dir, "key", request, { lock });
+  assert.equal(reserved.replay, false);
+  // Simulate a recovery that handed the key to another reservation.
+  const path = join(dir, fingerprint("key") + ".json");
+  const foreign = JSON.stringify({
+    ...JSON.parse(readFileSync(path, "utf8")),
+    reservation: "other",
+  });
+  writeFileSync(path, foreign);
+  assert.throws(() => reserved.plan({ runId: "run" }), { code: "EVIDENCE_RESERVATION_LOST" });
+  assert.throws(() => reserved.complete(null), { code: "EVIDENCE_USAGE" });
+  reserved.abandon();
+  assert.equal(readFileSync(path, "utf8"), foreign);
 });
 
 void test("the sweep keeps pending and unreadable receipts and drops expired ones", async (t) => {

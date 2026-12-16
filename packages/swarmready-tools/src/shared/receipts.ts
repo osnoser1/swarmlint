@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -21,6 +21,9 @@ export interface ReceiptRequest {
   fingerprint: string;
 }
 
+// A handle acts only on the receipt carrying its reservation ID. After
+// complete() or abandon(), abandon() is a no-op and plan() or complete()
+// throw EVIDENCE_USAGE.
 export interface Reservation {
   replay: false;
   // Persist planned effects, such as a run ID, before applying them.
@@ -41,17 +44,22 @@ export interface ReserveOptions {
 }
 
 type Receipt =
-  | (ReceiptRequest & { state: "pending"; owner: Owner; effects?: unknown })
+  | (ReceiptRequest & {
+      state: "pending";
+      reservation: string;
+      owner: Owner;
+      effects?: unknown;
+    })
   | (ReceiptRequest & { state: "completed"; completedAt: string; data?: unknown });
 
 function parse(path: string): Receipt | undefined {
   const record = readRecord(path);
   if (record === undefined) return undefined;
-  const { state, command, fingerprint: hash, completedAt } = record;
+  const { state, command, fingerprint: hash, completedAt, reservation } = record;
   if (typeof command === "string" && typeof hash === "string") {
     const owner = parseOwner(record.owner);
-    if (state === "pending" && owner !== undefined)
-      return { state, command, fingerprint: hash, owner, effects: record.effects };
+    if (state === "pending" && owner !== undefined && typeof reservation === "string")
+      return { state, command, fingerprint: hash, reservation, owner, effects: record.effects };
     if (state === "completed" && isTimestamp(completedAt))
       return { state, command, fingerprint: hash, completedAt, data: record.data };
   }
@@ -82,8 +90,9 @@ export async function reserveReceipt(
 ): Promise<Reserved> {
   const path = join(dir, fingerprint(key) + ".json");
   const owner = currentOwner();
+  const reservation = randomUUID();
   const pending = (effects?: unknown) =>
-    JSON.stringify({ version: 1, state: "pending", ...request, owner, effects });
+    JSON.stringify({ version: 1, state: "pending", ...request, reservation, owner, effects });
   const completed = (data: unknown) =>
     JSON.stringify({
       version: 1,
@@ -93,19 +102,54 @@ export async function reserveReceipt(
       data,
     });
   for (;;) {
-    if (atomicWrite(path, pending(), "create"))
+    if (atomicWrite(path, pending(), "create")) {
+      let closed: string | undefined;
+      // Others replace a pending receipt only after its owner died, so the ID
+      // still names this reservation until the following write.
+      const ours = () => {
+        const current = parse(path);
+        return current?.state === "pending" && current.reservation === reservation;
+      };
+      const open = (action: string) => {
+        if (closed !== undefined)
+          throw new ToolError(
+            "EVIDENCE_USAGE",
+            "Cannot " + action + " key " + key + " after its reservation was " + closed + ".",
+            "Call reserveReceipt again to start a new reservation.",
+          );
+        if (ours()) return;
+        closed = "taken over";
+        throw new ToolError(
+          "EVIDENCE_RESERVATION_LOST",
+          "Another process recovered key " + key + " from this reservation.",
+          "Stop applying effects for this key, then retry the same command.",
+        );
+      };
       return {
         replay: false,
         plan: (effects) => {
+          open("plan");
           atomicWrite(path, pending(effects));
         },
         complete: (data) => {
+          open("complete");
           atomicWrite(path, completed(data));
+          closed = "completed";
         },
         abandon: () => {
-          rmSync(path, { force: true });
+          if (closed !== undefined) return;
+          closed = "abandoned";
+          let mine = false;
+          try {
+            mine = ours();
+          } catch (error) {
+            // Leave an unreadable receipt for maintenance to report.
+            if (!(error instanceof ToolError)) throw error;
+          }
+          if (mine) rmSync(path, { force: true });
         },
       };
+    }
     const receipt = inspect(path, key, request);
     if (receipt === undefined) continue;
     if (receipt.state === "completed") return { replay: true, data: receipt.data };

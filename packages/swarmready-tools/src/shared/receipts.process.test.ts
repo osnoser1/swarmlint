@@ -131,3 +131,69 @@ try {
   assert.deepEqual(recovered, { replay: true, data: { effect: "A" } });
   assert.equal(readFileSync(log, "utf8"), "A");
 });
+
+void test("a closed reservation never touches a later owner's receipt", async (t) => {
+  const dir = temporary(t);
+  const log = join(dir, "effects.log");
+  writeFileSync(log, "");
+  // Each child runs one reservation command per stdin line and prints the outcome.
+  const source = `import {appendFileSync} from "node:fs";
+import {createInterface} from "node:readline";
+import {reserveReceipt, withMaintenanceLock} from "./index.ts";
+const [dir, log, name] = process.argv.slice(1);
+let reserved;
+for await (const line of createInterface({ input: process.stdin })) {
+  try {
+    if (line === "reserve") {
+      reserved = await reserveReceipt(dir, "key", ${JSON.stringify(request)}, {
+        lock: (work) => withMaintenanceLock(dir + "/lock.sqlite", work),
+      });
+      console.log(reserved.replay ? "replay" : "reserved");
+    } else if (line === "apply") {
+      reserved.plan({ effect: name });
+      appendFileSync(log, name);
+      console.log("applied");
+    } else {
+      reserved[line]({ effect: name });
+      console.log("ok");
+    }
+  } catch (error) {
+    console.log(error.code);
+  }
+}`;
+  const start = (name: string) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", source, dir, log, name], {
+      cwd: import.meta.dirname,
+    });
+    t.after(() => child.kill("SIGKILL"));
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const exited = once(child, "exit");
+    return {
+      async send(command: string) {
+        child.stdin.write(command + "\n");
+        return (await lines.next()).value as string | undefined;
+      },
+      async end() {
+        child.stdin.end();
+        return (await exited)[0] as number | null;
+      },
+    };
+  };
+  const [a, b, c] = [start("A"), start("B"), start("C")];
+  assert.equal(await a.send("reserve"), "reserved");
+  assert.equal(await a.send("abandon"), "ok");
+  assert.equal(await b.send("reserve"), "reserved");
+  assert.equal(await b.send("apply"), "applied");
+  // A's handle is closed: abandon() is a no-op and plan()/complete() are usage errors.
+  assert.equal(await a.send("abandon"), "ok");
+  assert.equal(await a.send("apply"), "EVIDENCE_USAGE");
+  assert.equal(await a.send("complete"), "EVIDENCE_USAGE");
+  assert.equal(await c.send("reserve"), "EVIDENCE_IN_PROGRESS");
+  assert.equal(readFileSync(log, "utf8"), "B");
+  assert.equal(await b.send("complete"), "ok");
+  assert.equal(await b.send("complete"), "EVIDENCE_USAGE");
+  assert.equal(await b.send("abandon"), "ok");
+  assert.equal(await c.send("reserve"), "replay");
+  assert.deepEqual(await Promise.all([a.end(), b.end(), c.end()]), [0, 0, 0]);
+  assert.equal(readFileSync(log, "utf8"), "B");
+});
