@@ -1,8 +1,8 @@
 # Evidence store contract
 
-Use the evidence store for artifacts that must survive worktree removal, process failure, change-request closure, and agent handoff. This contract defines the store shared by consumers on Linux and macOS. Reject unsupported operating systems at initialization.
+Use the evidence store for artifacts that must survive worktree removal, process failure, change-request closure, and agent handoff. The library is the ESM export `@swarm-ax/swarmready-tools/evidence` for Node.js 22.17 or later and Bun. The shared package lives in `packages/swarmready-tools` and has zero runtime and peer dependencies.
 
-The library is the ESM export `@swarm-ax/swarmready-tools/evidence` for Node.js 22.17 or later and Bun. The shared package lives in `packages/swarmready-tools` and has zero runtime and peer dependencies.
+Support Linux and macOS on local filesystems. Fail initialization on unsupported platforms or network filesystems such as NFS. A store serves one user in one PID namespace. Use an owner-only root (`0o700`) outside all Git worktrees.
 
 ## Classify producer output
 
@@ -13,11 +13,9 @@ The library is the ESM export `@swarm-ax/swarmready-tools/evidence` for Node.js 
 | `ephemeral`         | Worktree                                | Keep debugging and iteration artifacts until worktree removal. Retirement may discard them.                                     |
 | `durable`           | Evidence store from the first write     | Use for acceptance proofs, audit artifacts, benchmarks, and other records needed after retirement. Link existing runs at merge. |
 
-The producer declares the class. Declare runtime and cache paths in the consumer's worktree configuration (`declaredNonEvidenceDirs`). Allocate ephemeral paths with `ephemeralEvidenceDir(worktree, producer)` under the consumer's configured `<ephemeralRoot>/<producer>/<run-id>`. Select the durable path with `withDurableRun`, `putFiles`, or `swarmready evidence put`. Typed write entry points select an explicit class.
+Producers declare the class. Consumers declare runtime and cache paths in `declaredNonEvidenceDirs` and supply their ephemeral root to `ephemeralEvidenceDir({ worktree, ephemeralRoot, producer })`. The helper allocates `<worktree>/<ephemeralRoot>/<producer>/<uuidv7>` and needs no store or host ID. Select durable storage with `withDurableRun`, `putFiles`, or `swarmready evidence put`.
 
-At retirement, treat undeclared ignored worktree files as ephemeral if their combined size is at most 50 MiB and the safety check passes. Refuse retirement for a dirty or unpushed nested Git repository (including bare repositories), raw database or production-data signatures, or more than 50 MiB outside the declared runtime, cache, and ephemeral paths. Keep worktree conventions and production signatures in the consumer.
-
-Pinning modifies the retention of a durable run. An active pin exempts every referenced run from TTL and eviction until the pin expires or is removed.
+Consumers own retirement checks. Treat undeclared ignored worktree files as ephemeral if the safety check passes. Refuse retirement for a dirty or unpushed nested Git repository (including a bare repository), raw database or production-data signatures, or more than 50 MiB combined outside the declared runtime, cache, and ephemeral paths.
 
 ## Locate the store
 
@@ -28,38 +26,47 @@ Resolve the root from `AGENT_EVIDENCE_ROOT`, then the configured `root`, then th
 | Linux | `${XDG_STATE_HOME:-$HOME/.local/state}/agent-evidence`                |
 | macOS | `${XDG_STATE_HOME:-$HOME/Library/Application Support}/agent-evidence` |
 
-Use an owner-only root (`0o700`) outside all Git worktrees. Isolate stores by user. Resolve the checkout and repository through Git (`git rev-parse --show-toplevel`, `--git-common-dir`, and `git worktree list`). Accept an explicit repo key for callers outside a checkout. Repo keys may be `github.com/owner/repo`, `owner/repo`, or `local-<sha12>`. Confine resolved paths to their designated store subtree.
+Use `git rev-parse --show-toplevel`, `git rev-parse --git-common-dir`, and `git worktree list` to discover the checkout root, common directory, and worktrees. By default, derive the repository key from `remote.origin.url`. Accept HTTPS, HTTP, SSH URLs and SCP-style SSH remotes. Drop user info, port, URL query and fragment, leading and trailing path slashes, and a trailing `.git` suffix. Normalize the host and the two path segments to lowercase. The canonical key is `<host>/<owner>/<repo>`. Each nonempty segment matches `[a-z0-9._-]+` and differs from `.` and `..`. Reject unrepresentable remote URLs and direct callers to pass an explicit key. When the origin is absent, use `local-<sha12>`, with the first 12 lowercase hex digits of SHA-256 of `realpath(git-common-dir)`.
+
+Accept an explicit canonical key or `owner/repo` expanded with the configured default host (`github.com` by default). Normalize explicit input using the same case and segment rules. `--repo` can be omitted when a checkout supplies the key. Use `.repo.json` to identify repo roots under `v2/` for host-wide operations. Require its canonical key to match its path. Confine resolved paths to their designated store subtree.
 
 ### On-disk layout
 
 ```text
 <storeRoot>/
-├── host-id                                      # Persistent host identity (0o600)
-├── host-eviction.lock.sqlite                    # Host-wide eviction lock
+├── host-id                                  # Persistent host identity (0o600)
+├── host-eviction.lock.sqlite                # Host-wide eviction lock
 └── v2/
     └── <repo-key>/
-        ├── store.lock.sqlite                    # Per-repo maintenance lock
-        ├── status.json                          # Atomic, fingerprinted totals
-        ├── gc.pending.json                      # Two-phase maintenance journal
-        ├── idempotency/
-        │   └── <sha256(key)>.json               # Local mutation receipt
-        ├── incoming/                            # Private staging (0o700)
+        ├── .repo.json                       # repo
+        ├── store.lock.sqlite                # Per-repo maintenance lock
+        ├── status.json                      # Internal atomic snapshot
+        ├── status-deltas/<run-id>.json      # Unfolded pointer and accounting metadata
+        ├── prune-requests/<sequence>.json   # Detached-prune rate-limit markers
+        ├── prune-cursor.json                # Resume position and last blob sweep
+        ├── gc.pending.json                  # Stamp-verified deletion journal
+        ├── idempotency/<sha256(key)>.json    # Mutation receipt
+        ├── link-intents/<sha256(pair)>.json  # Pending change-request link owner
+        ├── incoming/                        # Private staging (0o700)
         │   └── stage-<uuid>/
-        │       ├── .owner.json                  # pid, processToken, startedAt, producer, agentRunId?
-        │       ├── files/<relpath>               # Producer output
-        │       └── committed/                  # Run assembled before publish
-        ├── quarantine/                          # Private refusal diagnostics (0o700)
-        │   └── refused-<uuid>/
-        ├── trash/                               # Rename target before recursive deletion
+        │       ├── .owner.json              # pid, processToken, startedAt, producer, agentRunId?
+        │       ├── .intent.json             # runId, planned pin and remaining publication effects
+        │       ├── files/<relpath>           # Producer output
+        │       └── committed/               # Run prepared for publish
+        ├── quarantine/                      # Private refusal diagnostics (0o700)
+        │   └── refused-<uuid>/.refused.json  # createdAt, rule, path
+        ├── trash/                           # Unique rename targets before deletion
         ├── blobs/
-        │   └── sha256/<2-hex>/<64-hex>           # Non-empty content, sharded by digest prefix
+        │   └── sha256/<2-hex>/<64-hex>       # Non-empty payload, sharded by digest prefix
         ├── runs/
         │   └── <run-id>/
         │       ├── manifest.json
-        │       └── files/<relpath>               # Regular file, normally hardlinked to its blob
+        │       └── files/<relpath>           # Regular file, normally hardlinked to its blob
         ├── links/
         │   ├── branch/<sha256(branch)>/<run-id>.json
-        │   ├── worktree/<sha256(realpath)>/<run-id>.json
+        │   ├── worktree/<sha256(realpath)>/
+        │   │   ├── .worktree.json           # path, goneObservedAt
+        │   │   └── <run-id>.json
         │   ├── commit/<headSha>/<run-id>.json
         │   ├── producer/<producer>/<run-id>.json
         │   ├── agent/<sha256(agentRunId)>/<run-id>.json
@@ -67,17 +74,18 @@ Use an owner-only root (`0o700`) outside all Git worktrees. Isolate stores by us
         │   └── change-request/<encoded-id>/
         │       ├── .cr-state.json
         │       └── <run-id>.json
-        └── pins/
-            └── <pin-id>.json                    # pinId, runIds, ref, reason, createdBy, createdAt, expiresAt
+        └── pins/<pin-id>.json
 ```
 
-Generate a persistent random 16-byte host ID encoded as 32 lowercase hex digits. Use `<YYYYMMDDTHHMMSSZ>-<uuidv7>-<hostId8>` for run IDs and `<uuidv7>-<hostId8>` for pin IDs. Use UTC for the timestamp and day bucket, and the first eight hex digits of the host ID for `hostId8`.
+Use `version: 1` for JSON records defined by this layout and `version: 2` for manifests. These versions govern store metadata, independent of the package version. Ignore extra fields on supported versions and preserve them on rewrites. Report unrecognized versions or malformed records. Maintenance must preserve those records and any data whose deletion depends on interpreting them. For example, a pin that cannot be parsed must never make a run eligible for deletion. An unreadable protection record with unknown scope protects the whole repo until it can be read. This rule applies to store metadata, including receipts and caches, separately from producer payloads or CLI output.
 
-Use store-relative pointer files with compact summaries containing `runId`, `producer`, `agentRunId` when available, `createdAt`, `logicalBytes`, and `fileCount`. Link a published run to a change request by adding a pointer. The run ID, manifest, and directory remain immutable. Use `null` for `expiresAt` on pins without expiry.
+Generate a persistent random 16-byte host ID encoded as 32 lowercase hex digits. Publish a flushed private temp file as `host-id` with atomic no-clobber creation and read the winner if it already exists. Use `<YYYYMMDDTHHMMSSZ>-<uuidv7>-<hostId8>` for run IDs and `<uuidv7>-<hostId8>` for pin IDs. At the publish step, take `createdAt` and derive both the run ID timestamp and the day bucket from that UTC publish time. Use the first eight hex digits of the host ID for `hostId8`.
+
+Each link stores `{ version, ...RunSummary }`. Change-request links add `linkedAt` (UTC). Resolve the run path from the ID. The pre-publish by-day pointer is visible before its run, so treat a pointer as a query result only when the run exists under `runs/`. Link a published run to a change request by adding a pointer. Its run ID, manifest, and directory remain immutable.
 
 ### Manifest version 2
 
-Each run has one `manifest.json`. The interfaces below describe its JSON shape. Timestamps are ISO 8601 UTC strings. File paths are relative to `files/` and confined to it. Sizes and counts are nonnegative integers. Digests are lowercase 64-digit hex SHA-256 strings, including for empty files.
+Timestamps are ISO 8601 UTC strings. File paths use `/`, are relative to `files/`, and are confined to it. Sizes and counts are nonnegative integers. Digests are lowercase 64-digit hex SHA-256 strings, including for empty files.
 
 ```ts
 export interface EvidenceManifestV2 {
@@ -95,7 +103,7 @@ export interface EvidenceManifestV2 {
     headSha: string | null;
     initialChangeRequest: string | null;
   };
-  retention: { policy: string; maxBytesOverride: number | null };
+  retention: { policy: "default"; maxBytesOverride: number | null };
   sensitivityOverride: { approved: boolean; reason: string | null };
   dedupMode: "hardlink" | "copy-fallback";
   summary: { fileCount: number; logicalBytes: number };
@@ -107,121 +115,198 @@ export interface EvidenceManifestV2 {
       sourcePath: string | null;
     } & ({ kind: "file" } | { kind: "link"; target: string })
   >;
-  extensions: Record<string, unknown>;
+  extensions: Record<string, JsonValue>;
 }
 ```
 
-Use `retention.policy: "default"` for the normal policy. Record `false` and `null` for an unapproved sensitivity override. Set `copy-fallback` when the run needed a copy because hardlink creation failed with a supported fallback error. Store zero-byte files directly. New producers write regular files with `kind: "file"`. Reserve `kind: "link"` with `target` for v1 imports. Place consumer metadata in `extensions` as JSON values.
+Record the per-call byte cap in `maxBytesOverride` or use `null` for the configured default cap. Record `false` and `null` without a sensitivity approval. Use `copy-fallback` if a file needed the `EPERM` or `ENOTSUP` copy path. Store empty files directly. New runs contain regular files with `kind: "file"`. Reserve `kind: "link"` with `target` for v1 import. Put consumer metadata in `extensions`.
 
 ### Hardlink hazards
 
-| Hazard                                                      | Required mitigation                                                                                                                                                                                                                                                                                                                                     |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Shared-inode mutation corrupts multiple runs.               | Set regular files to `0o400` before linking. `verify` checks SHA-256. `extract` creates independent, writable `0o600` copies.                                                                                                                                                                                                                           |
-| Read-only directories prevent recursive unlink.             | Keep directories at `0o700` and regular evidence files at `0o400`.                                                                                                                                                                                                                                                                                      |
-| `EXDEV` across filesystems defeats atomic links or renames. | Initialize `incoming/`, `blobs/`, `runs/`, `quarantine/`, and `trash/` as siblings and require identical `stat().dev`.                                                                                                                                                                                                                                  |
-| Link count exhaustion returns `EMLINK`.                     | Keep empty files out of `blobs/`. On `EMLINK`, create a standalone `0o400` copy and increment a diagnostic counter.                                                                                                                                                                                                                                     |
-| GC can race a writer while a blob has one link.             | Create the committed file link before dropping the staged link. Under the repo lock, collect a blob only if `nlink === 1`, its `ctime` is more than 10 minutes old, and no live stage holds it. Recheck after moving to `trash/` and preserve the blob if the checks fail.                                                                              |
-| `EEXIST` can identify an invalid blob.                      | Require a regular file with the expected size and mode `0o400`. Verify its digest for sizes up to 1 MiB or with `verifyOnReuse: true`. Recheck a mismatch under the repo lock, rename the verified staged inode over the bad blob, fsync the shard, and increment `invalid_blob_repairs_total`. Existing run links still point to their original inode. |
-| A filesystem can forbid hardlinks (`EPERM` or `ENOTSUP`).   | Fall back per file to a `0o400` copy and record `dedupMode: "copy-fallback"`.                                                                                                                                                                                                                                                                           |
+| Hazard                                                    | Required mitigation                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared-inode mutation affects several runs.               | Producers close all writers. Seal staged files at `0o400` before inspection and check file stamps as described in the commit protocol. `verify` checks SHA-256. `extract` creates independent, writable `0o600` copies.                                                                                                                                                                                                                                                          |
+| Read-only directories prevent recursive unlink.           | Keep directories at `0o700` and regular evidence files at `0o400`.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `EXDEV` defeats atomic links or renames.                  | Require identical `stat().dev` for `incoming/`, `blobs/`, `runs/`, `quarantine/`, and `trash/`.                                                                                                                                                                                                                                                                                                                                                                                  |
+| A link count limit returns `EMLINK`.                      | Keep empty files out of `blobs/`. On `EMLINK`, rename the verified staged inode into `committed/files/`; keep `dedupMode: "hardlink"` and increment `agent_evidence_emlink_fallback_total`.                                                                                                                                                                                                                                                                                      |
+| GC can move a blob before the writer links it.            | Keep the staged link until the committed link exists. If linking blob to committed file fails with `ENOENT`, retry from staged file to shard. GC checks link count after its trash rename and uses the grace period defined under Blob collection.                                                                                                                                                                                                                               |
+| `EEXIST` can identify an invalid blob.                    | Require a regular file of the expected size with mode `0o400`. Check its digest up to 1 MiB or with `verifyOnReuse: true`. On mismatch, recheck under the repo lock, link the verified staged file to a private temp name in the shard, rename the temp atomically over the bad blob, fsync the shard, and increment `agent_evidence_invalid_blob_repairs_total`. Keep the staged link until the committed link exists. Existing run links still reference their original inode. |
+| A filesystem can forbid hardlinks (`EPERM` or `ENOTSUP`). | Fall back to a standalone `0o400` copy and record `dedupMode: "copy-fallback"`.                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 ### Multi-host boundary
 
-Treat blobs, runs, link pointers, and pin records as the immutable data plane. Future replication can set-union missing objects in the order blobs, runs, links and pins, then reconcile the destination. Preserve or rebuild destination hardlinks before using link counts for GC. Expiry and unpin remove local objects. This contract defines no replicated deletion protocol.
+Treat blobs, runs, link pointers, and pin records as the immutable data plane. Future replication can set-union missing objects in the order blobs, runs, links and pins, then reconcile the destination. Preserve or rebuild destination hardlinks before using link counts for GC. Expiry and unpin remove local objects. Replicated deletion is outside this contract.
 
-Keep `host-id`, both locks, `status.json`, `gc.pending.json`, idempotency receipts, staging, quarantine, trash, and `.cr-state.json` local. The change-request cache lives beside the immutable pointers but moves independently.
+Keep the host identity, repo marker, locks, status and its deltas, prune marker and cursor, maintenance journal, receipts, link intents, staging, quarantine, trash, `.cr-state.json`, and `.worktree.json` local.
 
 ## Commit a durable run
 
-Use a lock-free normal write path. A maintenance pass or corrupt-blob repair can acquire a lock.
+1. **Reserve the retry key.** If supplied, reserve or recover its receipt using the idempotency rules below.
+2. **Preflight.** Check root ownership, mode, and device invariants. Use the snapshot and outstanding by-day contributions for logical watermarks, and `statfs` for physical headroom. Apply the limit layers below. Keep preflight free of run and blob scans.
+3. **Stage.** Create a unique private `incoming/stage-<uuid>/` with a versioned `.owner.json`. Get the process start token from `/proc/<pid>/stat` on Linux or `ps -o lstart=` on macOS. Run the producer with `dir` pointing at `files/`. Require it to close every writer before settling, including writers in child processes. On failure, discard staging unless `commitOnError` requests committing the diagnostics. Surface the producer error and include the committed `runId` when diagnostics were published.
+4. **Inspect, hash, and ingest.** Walk staged directories without following links. Open each regular file with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`. Reject symlinks, FIFOs, sockets and device nodes with their path. Verify device and inode, set `0o400`, and record the file's `fstat` size, mtime and ctime before inspection. Enforce the byte cap and stream to the guard and SHA-256 in one pass. Restamp after hashing and after installing the committed file. Refuse unexplained changes to identity, size, mtime or ctime. Link, unlink, and rename can change ctime as part of the protocol. Account for those namespace changes and revalidate the digest if the post-link stamp cannot be explained by them. Fsync the verified bytes before publication. Move empty files directly to `committed/files/`; for other files, install or reuse a shard blob, fsync its shard, then link into `committed/files/` before removing the staged link. Apply the fallback and retry rules in the hazard table. Abort on refusal and discard staging, or quarantine private refusal diagnostics when enabled.
+5. **Publish.** Choose the publish timestamp and ID. Exclusively write `committed/manifest.json` at `0o400`. Fsync the manifest and prepared directories bottom-up. Before publishing the run, durably write its `.intent.json` with run ID, any planned pin record, and any receipt reference. Durably write its local status delta (including stage ID) and public by-day pointer. Atomically rename `committed/` to `runs/<run-id>/`, then fsync `runs/` and `incoming/`. The rename is the visibility boundary. A by-day pointer for a still-live stage is pending until that boundary.
+6. **Index.** Publish the remaining pointers and any pin, finish the receipt, then remove the stage. Put immutable records in place with an exclusive temp file (`0o600`), fsync, atomic no-clobber publication, and parent fsync. Use fsync and atomic replacement for mutable local records whose update protocol allows replacement. Use the repair rules below if the process stops after publication. Writers never rewrite `status.json`.
 
-1. **Check the receipt.** With an idempotency key, look up `idempotency/<sha256(key)>.json`. Return the existing committed run when the request fingerprint matches and the run still exists. A matching retry performs no duplicate writes. Give receipts a seven-day sweep period.
-2. **Preflight.** Check the root, owner-only mode, and device invariants above. Read cached `status.json` for logical watermarks and use `statfs` for physical headroom. Apply the limit layers below. Keep preflight free of run and blob scans.
-3. **Stage.** Create a private, unique `incoming/stage-<uuid>/`. Write `.owner.json` with the PID, process token, start time, producer, and optional agent run ID. Use the process start token from `/proc/<pid>/stat` on Linux or `ps -o lstart=` on macOS to distinguish reused PIDs. Use staging mtime as the fallback. Run the producer with `dir` pointing at the stage's `files/`. On producer failure, discard staging unless `commitOnError` requests committing the diagnostics. Surface the producer failure in either case.
-4. **Inspect, hash, and ingest.** Walk staged regular files using `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`. Verify device and inode around the read and enforce the byte cap. Feed bytes to the guard and SHA-256 in one pass. On refusal, abort publication and delete the stage, or quarantine the refusal in debug mode. For each accepted file, set `0o400` and flush it before linking. Move empty files into `committed/files/`. For other files, link the staged file into its blob shard, handle reuse or fallback, fsync the shard, and link the blob into `committed/files/` before unlinking the staged file. Apply the hardlink mitigations above.
-5. **Publish.** Exclusively create `committed/manifest.json` at `0o400`. Fsync the manifest and prepared directories bottom-up, atomically rename `committed/` to `runs/<run-id>/`, and fsync `runs/` and `incoming/`. Remove the empty stage.
-6. **Index.** Write the applicable per-run pointers, optional pin, and receipt via exclusive temporary file (`0o600`), fsync, rename, then directory fsync. Reconcile a run whose publish completed before all pointer writes. Atomically refresh the cached summary without scanning the store.
-7. **Serialize maintenance.** Use the per-repo SQLite lock (`BEGIN IMMEDIATE` via `node:sqlite` or `bun:sqlite`) for GC, eviction, repair, and reconciliation. An exclusive-create fallback must recheck the lock inode through `fstat` and `stat`. Use the host lock only for cross-repo eviction above the host high watermark. Stage reclamation and deletions through `gc.pending.json` with stamp verification, an atomic rename to trash, and rechecks before unlink.
+For `putFiles`, resolve inputs against a declared base (`base`, defaulting to the selected worktree or current directory). Absolute arguments must resolve inside the base too. Recurse into directories and copy regular files into fresh staging inodes at their base-relative paths. Reject out-of-base paths, non-regular entries, and any two inputs that yield the same destination. Open components and files without following symlinks. Keep caller files and metadata untouched. Use the same staging and inspection path for each copy.
+
+### Idempotency
+
+Scope keys to one canonical repository. When a caller supplies a key, durably install a versioned pending receipt at `idempotency/<sha256(key)>.json` using atomic no-clobber creation. Use `link`, Linux `RENAME_NOREPLACE`, or macOS `renamex_np(RENAME_EXCL)`. Record the command, request fingerprint, owner PID and process token, and start time. An existing receipt for another fingerprint yields `EVIDENCE_IDEMPOTENCY_MISMATCH`. A matching pending receipt with a live owner yields `EVIDENCE_IN_PROGRESS`.
+
+Hash canonical JSON of the normalized operation, repo and semantic inputs. Sort object keys and unordered selector or ID sets, resolve aliases and effective defaults, and omit format flags, caller signals, and the retry key itself.
+
+| Operation        | Additional fingerprint inputs                                                                                                                                                  | Completed receipt data                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `put`            | Producer, actor and source options, relative input paths and base, change request, cap, pin options, approval, and extensions. Reuse a key only for the same intended capture. | `CommittedRun`                                                                    |
+| `withDurableRun` | Effective durable run options. The caller supplies a new key for a different callback or intended result.                                                                      | `CommittedRun` and JSON callback result, or failure carrying the committed run ID |
+| `link`           | Change-request ID and explicit state, branch, canonical worktree, and explicit run IDs.                                                                                        | `LinkResult`                                                                      |
+| `pin`            | Run IDs, reference, reason, creator and expiry policy.                                                                                                                         | `PinRecord`                                                                       |
+| `unpin`          | Pin ID.                                                                                                                                                                        | `UnpinResult`                                                                     |
+| `prune`          | Apply mode, explicit time override (if any), resolver selection, and work budget. A caller-supplied resolver callback must keep the same semantics on a retry.                 | `PruneReport` for the completed invocation                                        |
+
+Persist the planned effect (such as a run ID, pin ID, selected links, or journal operation and cursor) before publishing it. For keyed callbacks, require a JSON-serializable result and persist it before committing. Under the repo lock, recover a dead owner's pending receipt by checking its recorded effects and completing or rolling back that attempt before retrying. Reuse the recorded IDs and completion data for already-applied effects. Use the recorded operation and deletion journal to recover interrupted prune; never start a second pass for an already completed key. Apply a host-wide prune key per repo.
+
+A matching completed receipt replays its result. If the reported run has since been pruned, return `EVIDENCE_RUN_NOT_FOUND`. Sweep completed and safely recovered receipts after the configured TTL (seven days by default). Keep unrecovered pending receipts until their effects are resolved.
 
 ## Inspect sensitive data at the write boundary
 
-Inspect every staged file before its bytes enter blobs or a published run. Apply core rules even when the caller writes directly to the producer session directory or content already exists in the blob store. Cover these categories in the core:
+Apply the core guard to staged files before ingest, including direct producer writes and existing blob matches. Compare extensions case-insensitively. Inspect the path and the byte stream.
 
-- Environment and secret paths such as `.env*` and `.secrets/**`.
-- Private-key container paths such as `.key`, `.pem`, `.p12`, `.pfx`, `.jks`, and `.keystore`, and PEM private-key signatures.
-- Raw database files and dumps, including engine markers, SQLite files and journals, SQL dumps, and binary dumps. Inspect database magic, dump headers (including cluster dumps), bulk SQL data statements, and database connection URIs.
-- Opaque compressed, archived, or encrypted files. Detect both extensions and magic. Submit unpacked files for ordinary evidence writes.
+| Category                                     | Reject on these paths or signatures                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Environment and secrets                      | A component starting with `.env` or named `.secrets`, or an extension `.key`, `.pem`, `.p12`, `.pfx`, `.jks`, or `.keystore`. Also reject PEM private-key begin markers.                                                                                                                                                                                                                                                                |
+| Raw databases and dumps                      | `PG_VERSION`, `pg_wal`, `WiredTiger`, `mongod.lock`, filenames matching `*.sqlite*`, and suffixes `.db-wal`, `.dump`, `.bak`, `.sql`, and `.bson`. Also reject `PGDMP`, `SQLite format 3\0`, PostgreSQL and MySQL database and cluster dump headers, bulk SQL data statements (`COPY ... FROM stdin;`, `INSERT INTO ... VALUES (`), and database connection URIs.                                                                       |
+| Opaque archive, compressed or encrypted data | Suffixes `.zip`, `.tar`, `.gz`, `.bz2`, `.xz`, `.zst`, `.7z`, `.rar`, `.age`, and `.gpg`. Recognize ZIP signatures (`50 4b 03 04`, `50 4b 05 06`, `50 4b 07 08`), tar `ustar` at offset 257, gzip `1f 8b`, bzip2 `BZh`, XZ `fd 37 7a 58 5a 00`, Zstandard `28 b5 2f fd`, 7-Zip `37 7a bc af 27 1c`, RAR `52 61 72 21 1a 07`, age `age-encryption.org/v1` and armored age, and OpenPGP message armor or binary encrypted packet headers. |
 
-Keep consumer rules additive. A consumer policy receives the normalized path and streamed content, including signatures split across chunks, and returns an allow decision or a refusal with a rule ID and runnable next action. The config supplies path globs, content patterns, and hostname and database-name matches. Consumers own the lists and any extra rules. Apply a refusal from either layer and raise `RestrictedEvidenceError` with the file, rule, and runnable `nextAction`.
+PNG, JPEG, WebP, GIF, MP4, WebM, and PDF are allowed media formats unless another guard rule matches. ZIP-based Office files and Playwright `trace.zip` are opaque archives. Submit their unpacked files.
 
-Reserve `--allow-sensitive --reason <text>` for a manual `put` of one explicit file path with a nonempty reason. The corresponding API fields are `approveSensitive` and `approvalReason`. Record the approval and reason in the manifest. Automated producers must use the standard guard.
+Apply consumer policy additively. Match path globs against the full normalized relative path. In the supported minimatch-style subset, `*` and `?` match characters within a segment, `**` as an entire segment matches zero or more directories across segments (or any trailing path when last), and other characters are literal. Dot-prefixed names participate. Compile content patterns as ECMAScript `RegExp(source, "i")`, without regex delimiters or caller-supplied flags. Match configured hostnames case-insensitively against complete hostname tokens, ignoring a trailing root dot and requiring equality of every DNS label. Match database names as complete identifiers. A custom policy receives the normalized path and streamed bytes. Both layers must detect supported signatures split across chunks.
+
+On refusal, raise `RestrictedEvidenceError` with the path, rule, and runnable `nextAction` for an admissible input, such as unpacking an archive or retrying with a sanitized file. For a manual `put` of one explicitly named regular file, the diagnostic may also offer `--allow-sensitive --reason <text>`. Require a nonempty reason and record it in the manifest. Automated producers use the standard gate.
 
 ## Retain and reclaim
 
 ### Expiry defaults
 
-| Class or state                                    | Default                                                  | Anchor                                                                                                       |
-| ------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `runtime-state`, `regenerable-cache`, `ephemeral` | Worktree lifetime for worktree-owned data                | Worktree removal, after releasing runtime leases. Host caches have a separate lifecycle.                     |
-| Durable, merged change request                    | 30 days                                                  | Later of `createdAt` and `mergedAt`.                                                                         |
-| Durable, closed unmerged change request           | 14 days                                                  | Later of `createdAt` and `closedAt`.                                                                         |
-| Durable, open change request                      | 21 days of inactivity                                    | Later of `createdAt` and change-request `updatedAt`. Use creation time when offline without cached activity. |
-| Durable, unlinked                                 | 14 days and at least 7 days after observed worktree loss | Later of `createdAt + 14d` and `worktreeGoneObservedAt + 7d` when that observation exists.                   |
-| Leftover stage                                    | 10 minutes                                               | After the owner dies, use `startedAt`. Use stale `mtime` when liveness cannot be determined.                 |
-| Quarantine                                        | 24 hours                                                 | Refusal creation time.                                                                                       |
-| Pin                                               | 180 days, renewable                                      | Pin creation time. Emit a warning on `--no-expiry`.                                                          |
+| Class or state                                    | Default                                                  | Anchor                                                                                                               |
+| ------------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `runtime-state`, `regenerable-cache`, `ephemeral` | Worktree lifetime for worktree-owned data                | Worktree removal, after releasing runtime leases. Host caches have a separate lifecycle.                             |
+| Durable, merged change request                    | 30 days                                                  | Later of `createdAt` and `mergedAt`.                                                                                 |
+| Durable, closed unmerged change request           | 14 days                                                  | Later of `createdAt` and `closedAt`.                                                                                 |
+| Durable, open change request                      | 21 days of inactivity                                    | Later of `createdAt` and change-request `updatedAt`. Use creation time if activity is unavailable.                   |
+| Durable, unlinked                                 | 14 days and at least 7 days after observed worktree loss | Later of `createdAt + 14d` and `worktreeGoneObservedAt + 7d` when that observation exists.                           |
+| Leftover stage                                    | 10 minutes                                               | `startedAt` for a dead owner, or stale `mtime` if liveness cannot be determined. A verified live stage is protected. |
+| Quarantine                                        | 24 hours                                                 | Refusal creation time.                                                                                               |
+| Pin                                               | 180 days by default                                      | Pin creation time. Emit a warning on `--no-expiry`.                                                                  |
 
-Record `worktreeGoneObservedAt` during maintenance when a run's worktree disappears. Durable runs remain discoverable after abandonment or retirement until retention or eviction selects them. Retention settings are configurable.
+Use the latest expiry across all applicable change-request links and pins. An active pin also exempts the run from eviction. `expiresAt: null` gives an indefinite pin. Renew by creating a new pin before unpinning the previous one. Prune removes expired pin records.
+
+Write `links/worktree/<sha256(realpath)>/.worktree.json` with `{ version: 1, path, goneObservedAt }`. Store the canonical path and set `goneObservedAt` on the first observation that it disappeared, clearing it if the path is present again. Use the local observation as `worktreeGoneObservedAt` without changing any pointer or manifest.
 
 ### Change-request resolution
 
-Use forge-agnostic IDs such as `pr-1247` or `mr-88`. Encode each ID as a single path segment. Resolve a batch of `{ repo, id }` references with the library callback or a caller-supplied `--resolver-cmd`. The resolver returns a state per reference and available activity, merge, and closure timestamps. Key results by `JSON.stringify([repo, id])` so a batch can include the same ID from several repositories. For an external command, send the JSON reference array on stdin and read one JSON object of results on stdout, using the same keys as the callback map. Treat a failed command, unresolved references, and omitted results as `unknown` and preserve usable cached state.
+Accept IDs matching `^(pr|mr|cr)-[0-9]+$` or the extensible `<kind>-<url-safe>` form. The kind matches `[a-z][a-z0-9]*`. The suffix starts with an ASCII letter or digit and otherwise permits letters, digits, dots, underscores, and hyphens. Require decimal suffixes for reserved kinds `pr`, `mr`, and `cr`. Reject IDs outside the grammar. Lowercase accepted IDs and strip leading zeros from reserved numeric suffixes before storing them, keeping one digit for zero. Use the canonical ID as the encoded path segment because this alphabet is already URL- and path-safe.
 
-Atomically cache `{ state, updatedAt, mergedAt, closedAt, checkedAt }` in `links/change-request/<encoded-id>/.cr-state.json`. A `link` with an explicit state can seed the cache. Refresh nonterminal entries through the resolver. Reuse terminal `merged`/`closed` entries, including their terminal timestamps, without further lookups. With `--offline` or an unavailable resolver, use cached state and timestamps when available. For a linked run with no known state, use the inactivity policy with `createdAt` as the fallback anchor. Keep lookup credentials and forge adapters in the consumer.
+Resolve a batch of `{ repo, id }` references with the library callback or the configured command. Key results by `JSON.stringify([repo, id])`. For an external command, pass the reference array as JSON on stdin and read a JSON object with the same keys on stdout. Execute an argv array without a shell. Enforce the configured timeout and batch size. Treat missing or unresolved references as `unknown`. Preserve usable cache entries on `unknown` or failure. Surface a resolver failure as a warning with `EVIDENCE_RESOLVER_FAILED` when proceeding with the offline fallback, or as an error when the resolver cannot be invoked as explicitly requested.
+
+Atomically cache `{ version: 1, state, updatedAt?, mergedAt?, closedAt?, checkedAt }` in `links/change-request/<encoded-id>/.cr-state.json`. Refresh nonterminal entries. Reuse terminal timestamps when available. Recheck a cached `closed` entry when a newer change-request link arrives, because it may have reopened. A successful explicit `link --state` replaces the cached state even when the previous state was terminal. Serialize cache writes under the repo lock so an in-flight resolver cannot overwrite that explicit update. Clear timestamps incompatible with a new state. Use a supplied timestamp where available, or the observation time for a terminal state whose event timestamp is unknown. When offline, use usable cached information. For a linked run with no known state, use the inactivity policy from `createdAt`. Consumers supply forge adapters and credentials.
+
+### Locks and run deletion
+
+Use SQLite locks only (`BEGIN IMMEDIATE` with `node:sqlite` or `bun:sqlite`). Use the repo lock for maintenance, corrupted-blob repair, and serialized cache updates. Use the host lock only for cross-repo eviction. Acquire it before any repo lock, release each repo lock before changing repos, and never upgrade from a repo lock to the host lock. Ordinary unkeyed run publication takes neither lock.
+
+Use this two-sided protocol for run protection and deletion. A versioned journal has an `entries` array. Each entry stores `kind` (`"run"` or `"blob"`), `source`, `trash`, `stamp: { dev, ino, size, mtime_ns }`, and `phase` (`"prepared"`, `"moved"`, `"delete-pointers"`, or `"unlink"`). Encode stamp fields as decimal strings to preserve the full filesystem values. Run entries also record `runId`, observed protection records, and the planned pointer removals for rollback or replay.
+
+1. **Publish protection.** For pin or link, install the record first and then re-check `runs/<id>/manifest.json` for every affected run. If any run is absent, remove records created by this attempt and fail with `EVIDENCE_RUN_NOT_FOUND`. Preserve preexisting records. For competing writes of the same link, reserve a no-clobber intent keyed by `sha256(JSON.stringify([changeRequest, runId]))` before installing the pointer. Record the owner and whether this attempt creates the pointer so recovery can finish or remove it. A contender must return `EVIDENCE_IN_PROGRESS` while the live owner has yet to complete its recheck. A link with explicit state applies that state before returning success.
+2. **Journal and move.** Under the repo lock, verify eligibility and durably journal the run in `gc.pending.json`. Include the source and unique trash path, run ID, `(dev, ino, size, mtime_ns)` stamp, observed pin and change-request records, and pointers planned for removal. Verify the stamp and atomically rename the run directory into `trash/`. Flush both parent directories.
+3. **Recheck and decide.** Before removing any pointer, freshly read pins and the run's change-request links. On any change to either set, or if a record cannot be interpreted, restore the run atomically and clear the deletion intent. Otherwise persist the deletion decision and remove the run's pointers. Before irreversible unlink, persist the `unlink` phase for the verified trash inode, then delete the run in trash. Durably remove the journal entry after the effects are complete.
+4. **Recover.** Recheck each journal entry under the lock before rolling forward. Verify stamps at the original or trash path and repeat the protection checks. Account for pointer removals already recorded for that entry, and persist their planned paths and stamps before unlinking. If protections changed before the `unlink` phase, restore the run and any pointers removed by the attempt. Once `unlink` is durable, the manifest has been absent from `runs/` since the protection check, so no new protection could have passed its existence check. Recheck that absence and the trash device and inode before resuming unlink. Partial recursive deletion can change the trash directory's size and mtime. If unlink already completed, finish journal cleanup. Report unexplained stamp changes or unsupported versions and preserve the affected data.
+
+**Failure sequence → why the protocol prevents it.** Prune observes no pin on a run. A pin is published and its writer rechecks the live manifest successfully before prune moves the run. Prune must reread the pin after the move, see the change, and restore the run before deleting pointers or files. If the move precedes the writer's recheck, the writer must roll back and fail instead. Apply the same sequence to a change-request link arriving during eviction of an unlinked run.
+
+### Blob collection and repair
+
+Collect unreferenced blobs after deleting runs. For a blob orphaned by that locked pass, verify that the shard path still names the recorded inode, `nlink === 1`, and no live stage holds it. Journal it, move it to trash, then recheck the stamp, link count, and live stages before unlinking. For orphans of unknown origin, also require ctime older than ten minutes before the move. If a recheck fails, preserve the inode and restore the shard name only when it will not overwrite a replacement. A writer still holding its staged file retries publication from that file if the move removed its shard path.
+
+**Failure sequence → why the protocol prevents it.** Removing a run's last file link leaves a shard blob with `nlink === 1` and a fresh ctime. A pass that applies the grace period to that known orphan cannot reclaim its bytes before rechecking physical headroom. The pass must run blob collection after deleting the run and may collect that inode immediately after the locked trash and link-count rechecks. A writer whose link loses the trash-rename race must retry from its still-linked staged file. Logical eviction targets are independent of that physical reclaim.
+
+### Reconciliation
+
+`prune --apply` runs bounded reconciliation as part of its work budget. Explicit `reconcile` can inspect both published runs and pointers. Recover journaled work, regenerate missing manifest-derived pointers and local worktree metadata, recover recorded but unfinished pin/link and receipt effects, and repair accounting. For a dead stage with a published run, complete its recorded effects before reaping the stage. Report invalid manifests or missing and invalid blobs or payloads, preserving any records that cannot be interpreted. Prune a pre-publish by-day pointer only if the run is absent, its publishing stage is dead or absent, and a deletion journal cannot restore the run. Apply the same checks before removing its delta. A live pending pointer remains eligible for reconciliation after its run appears.
+
+Use a default work budget of 10 seconds per repo for prune and reconcile. Start no new work unit after the budget is spent and finish any in-flight atomic update. Cap resolver waits to the remaining budget. Persist a versioned resume cursor in apply mode when the budget is exhausted. Record phase, index or shard, last completed key, and last completed periodic blob sweep. Carry newly orphaned blob work in the deletion journal across budget boundaries. Use a fixed per-phase key order and resume at the next key. Once per 24 hours of caller-scheduled maintenance, start a full orphan-blob sweep if no sweep is already in progress. A pass can collect its newly orphaned blobs without scanning every shard. Report-only invocations leave maintenance state untouched.
 
 ### Watermarks
 
-Evaluate limits as absolute bytes. Let `GB = 10^9` bytes, `roundGB(x) = round(x / GB) * GB`, and `fsTotal` and `fsAvail` be filesystem capacity and available bytes from `statfs`. Use explicit byte settings where supplied. Derive missing defaults as follows, using the effective high watermark for dependent values.
+Use logical bytes for repo and host watermarks, pin warnings, and Layer 3 target calculations. Use physical filesystem availability only for Layer 5 admission. Let `GB = 10^9` bytes, `roundGB(x) = round(x / GB) * GB`, `fsTotal` and `fsAvail` be capacity and available bytes from `statfs`, and `storePhysicalBytes` be the aggregate physical footprint of the store. Use explicit byte settings where supplied.
 
-| Setting                             | Default derivation                                                                           |
-| ----------------------------------- | -------------------------------------------------------------------------------------------- |
-| `diskHeadroomBytes`                 | `clamp(roundGB(fsTotal * 0.05), 2 GB, 20 GB)`                                                |
-| `hostHighBytes`                     | `min(clamp(roundGB(fsTotal * 0.015), 4 GB, 25 GB), max(4 GB, roundGB(fsAvail * 0.25)))`      |
-| `hostSoftBytes`, `hostLowBytes`     | `round(hostHighBytes * 0.80)`, `round(hostHighBytes * 0.60)`                                 |
-| `repoHighBytes`                     | `clamp(roundGB(hostHighBytes * 0.40), 2 GB, 10 GB)`                                          |
-| `repoSoftBytes`, `repoLowBytes`     | `round(repoHighBytes * 0.80)`, `round(repoHighBytes * 0.60)`                                 |
-| `repoPinnedWarnBytes`               | `round(repoHighBytes * 0.50)`                                                                |
-| `maxRunBytes`, `maxRunCeilingBytes` | 128 MiB default, 1 GiB default ceiling. A per-call override must fit the configured ceiling. |
+| Setting                             | Default derivation                                                                                             |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `diskHeadroomBytes`                 | `clamp(roundGB(fsTotal * 0.05), 2 GB, 20 GB)`                                                                  |
+| `hostHighBytes`                     | `min(clamp(roundGB(fsTotal * 0.015), 4 GB, 25 GB), max(4 GB, roundGB((fsAvail + storePhysicalBytes) * 0.25)))` |
+| `hostSoftBytes`, `hostLowBytes`     | `round(hostHighBytes * 0.80)`, `round(hostHighBytes * 0.60)`                                                   |
+| `repoHighBytes`                     | `clamp(roundGB(hostHighBytes * 0.40), 2 GB, 10 GB)`                                                            |
+| `repoSoftBytes`, `repoLowBytes`     | `round(repoHighBytes * 0.80)`, `round(repoHighBytes * 0.60)`                                                   |
+| `repoPinnedWarnBytes`               | `round(repoHighBytes * 0.50)`                                                                                  |
+| `maxRunBytes`, `maxRunCeilingBytes` | 128 MiB default, 1 GiB default ceiling. A per-call cap must fit the configured ceiling.                        |
 
 ### Five limit layers
 
-1. **Capacity and caching.** Deduplicate by content and run caller-scheduled `swarmready evidence prune --all --apply` to collect expired runs, stale stages, and eligible unreferenced blobs. The caller installs any schedule.
-2. **Soft watermark.** Admit the write, update status, and request detached pruning no more than once per five minutes. The write does not wait for this pass.
-3. **High watermark.** Attempt synchronous eviction down to the applicable low watermark, with at most 10 seconds of lock wait. Reclaim stale stages and quarantine first, then eligible unreferenced blobs and trash, then expired unpinned runs. For early eviction, reclaim the oldest unpinned merged or closed runs, followed by unlinked runs older than 48 hours. Protect active pins and open change-request runs younger than 48 hours.
-4. **Elastic burst.** Admit writes above the high watermark while physical headroom is sufficient. Record `overCap: true` and emit a warning and metric.
-5. **Physical headroom.** Require `freeBytes >= writeBytes * 1.5 + diskHeadroomBytes`, using the estimated write size at preflight. Wait at most 30 seconds for emergency eviction and recheck the available bytes. If needed, emergency eviction may include unpinned open change-request runs idle for more than seven days. If the recheck still fails the physical admission test, report `EVIDENCE_DISK_HEADROOM` with free and required GB and `swarmready evidence prune --all --apply` in the recovery action.
+1. **Capacity and caching.** Deduplicate by content and use caller-scheduled `swarmready evidence prune --all --apply`. The caller installs any schedule.
+2. **Soft watermark.** Admit the write and ask for detached `swarmready evidence prune --repo <key> --apply` unless `AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1`. Rate-limit per repo via versioned marker files without taking a lock. Read the latest retained request marker and atomically claim the next sequence with no-clobber creation only if at least five minutes elapsed. Only the winner whose marker is still the latest sequence spawns. Maintenance may remove older markers, preserving the newest one. The write does not wait for this pass.
+3. **High watermark.** Attempt synchronous eviction to the applicable logical low watermark with at most 10 seconds of lock wait. Reclaim stale stages and expired quarantine, then eligible unpinned expired runs. For early eviction, reclaim the oldest unpinned merged or closed runs, then unlinked runs older than 48 hours. Protect active pins and all runs linked to an open change request in this layer, including those eligible by inactivity. Scheduled TTL pruning still applies. Protect unresolved links from early eviction. Collect eligible blobs after run eviction.
+4. **Elastic burst.** Admit writes above the high watermark while physical headroom is sufficient. Report `overCap: true` and emit a warning and metric based on logical usage.
+5. **Physical headroom.** Require `freeBytes >= writeBytes * 1.5 + diskHeadroomBytes`, using the estimated write size at preflight. Allow at most 30 seconds for the emergency pass and recheck available bytes. After ordinary candidates, emergency eviction may include unpinned open-change-request runs idle for more than seven days. Measure idleness from the later of creation and change-request `updatedAt`, with creation as the fallback. Reclaim known orphan bytes in the same pass. If the recheck still fails the physical admission test, report `EVIDENCE_DISK_HEADROOM` with free and required GB and a runnable `swarmready evidence prune --all --apply` recovery action.
+
+For host-wide eviction, apply each candidate priority across repos before advancing. Process repos by descending logical bytes above their repo low watermark, then by canonical key, and candidates of equal priority within a repo by oldest run first. Recheck the host target between candidates. For physical emergency reclaim, recheck filesystem availability after collecting their blobs.
 
 ## Observe usage and bound work
 
-Keep a fingerprinted, atomically written `status.json` per repo with physical, logical, incoming, and pinned totals, `overCap`, bounded `byProducer` entries (`{ runs, logicalBytes, evictions }`), and recent 24-hour top-K producer and agent rollups. Sum repo snapshots for host usage. Count shared blob storage once in physical totals.
+Only maintenance under the repo lock writes `status.json`. Atomically replace the fingerprinted snapshot with totals and `asOf` equal to the newest run ID counted in it (or `null`). Preflight and `size` add logical bytes from committed by-day pointers newer than `asOf`. Add an outstanding contribution only if its manifest is live. Compute `overCap` and update the bounded producer and 24-hour rollups from the snapshot and outstanding contributions. Count shared blob storage once in physical totals. Physical, incoming, pinned, and eviction totals may reflect the last maintenance snapshot. Use `statfs` for physical admission.
 
-Use `swarmready evidence size --all --by-producer --json` for producer attribution and `swarmready evidence size --repo <key> --by-agent --since 24h --json` for on-demand agent attribution from agent and day indexes. Use `swarmready evidence metrics --all` for OpenMetrics with the `agent_evidence_*` namespace. Limit label sets to `{repo}`, `{repo,producer}`, `{repo,state}`, or `{repo,reason}`, with bounded producer breakdowns and fixed state and reason values. Keep agent run IDs, run IDs, branches, and change-request IDs out of labels. Place alerting configuration in the consumer.
+Run IDs can arrive out of order. Use the per-run `status-deltas/` markers to locate readable, committed by-day contributions that the snapshot has yet to count, including IDs at or below `asOf`. Write each marker before its by-day pointer. Fold a marker only when its run is published. Include the folded marker IDs in the replacement snapshot before removing those markers, and retain those IDs in snapshots until marker removals are durable. A reader skips already-folded markers and rechecks the snapshot fingerprint after reading outstanding markers, retrying if replacement overlapped its read. This keeps the read bounded by outstanding accounting work and prevents both gaps and double-counting across a fold. Reconciliation rebuilds accounting when a snapshot or marker coverage is missing or invalid. During a rebuild, count each live pointer once and retire only the markers whose bytes the new snapshot includes. A run deletion updates the next maintenance snapshot and removes outstanding contributions to that run.
 
-| Operation               | Work bound                                                                                                                                                    |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `withDurableRun`, `put` | `O(runBytes)` streaming work plus per-file metadata, independent of stored run count on the normal path.                                                      |
-| `link`, `pin`, `unpin`  | `O(k)` for the runs being linked or pinned.                                                                                                                   |
-| `query`, `list`         | `O(k)` over candidate runs in the selected index directories. Use compact pointers for filtering and summaries without opening manifests.                     |
-| `size`                  | `O(1)` per repo for the cached summary. Refresh incrementally during maintenance or on explicit `--refresh`. On-demand attribution uses the relevant indexes. |
-| `prune`                 | Scan day buckets with a configurable `--max-work-ms` budget. Scan blobs only after run deletion or during a periodic sweep.                                   |
+**Failure sequence → why the protocol prevents it.** Two writers read the same snapshot and then publish. If both replaced it with their own increment, the later rename would lose the first writer's increment. Writers must leave the snapshot untouched and publish distinct per-run contributions. Preflight and size must add both until maintenance folds them under the repo lock. If a lower-ID writer was delayed past a fold, its still-unfolded marker must contribute even when its ID sorts before `asOf`.
+
+Treat `status.json` as internal. Use `swarmready evidence size --all --by-producer --json` for producer attribution and `swarmready evidence size --repo <key> --by-agent --since 24h --json` for on-demand agent attribution from agent and day indexes. Use `swarmready evidence metrics --all` for OpenMetrics or append `--json` for typed samples.
+
+| Metric                                                                                                                          | Type    | Labels and value                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------ |
+| `agent_evidence_physical_bytes`, `agent_evidence_logical_bytes`, `agent_evidence_incoming_bytes`, `agent_evidence_pinned_bytes` | Gauge   | `{repo}`, size in bytes by family                                              |
+| `agent_evidence_producer_logical_bytes`                                                                                         | Gauge   | `{repo,producer}`, logical bytes in the bounded producer breakdown             |
+| `agent_evidence_runs`                                                                                                           | Gauge   | `{repo,state}`, state is `valid` or `invalid`                                  |
+| `agent_evidence_evictions_total`                                                                                                | Counter | `{repo,reason}`, reason is `ttl`, `repo_high`, `host_high`, or `disk_headroom` |
+| `agent_evidence_over_cap`                                                                                                       | Gauge   | `{repo}`, 1 above the applicable logical high watermark, otherwise 0           |
+| `agent_evidence_prune_last_success_timestamp_seconds`                                                                           | Gauge   | `{repo}`, UTC Unix seconds or 0 before the first successful apply pass         |
+| `agent_evidence_invalid_blob_repairs_total`, `agent_evidence_emlink_fallback_total`                                             | Counter | `{repo}`, repairs and committed file fallbacks respectively                    |
+
+Use fixed state and reason values and a bounded producer breakdown. Keep agent run IDs, run IDs, branches and change-request IDs out of labels. Keep alert rules in the consumer.
+
+| Operation               | Work bound                                                                                                                                                                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `withDurableRun`, `put` | `O(runBytes)` streaming work plus per-file metadata and outstanding snapshot contributions. The normal path does not scan stored runs or blobs.                                                                                                        |
+| `link`, `pin`, `unpin`  | `O(k)` for the runs to link or pin. Use the selected index to resolve implicit link targets.                                                                                                                                                           |
+| `query`, `list`         | `O(k)` over candidates in the selected index directories. Use compact pointers and file-existence checks without opening manifests. Order fixed-width IDs in linear work. When filtering by pin, include the cost of reading the relevant pin records. |
+| `size`                  | `O(1)` per cached repo snapshot plus outstanding contributions. On-demand attribution reads the relevant indexes. `--refresh` performs an accounting refresh under the repo lock.                                                                      |
+| `prune`, `reconcile`    | Walk day buckets, repair indexes and account for work within the apply budget. Collect known orphan blobs after run deletion and scan all shards only for periodic sweep or explicit repair.                                                           |
 
 ## TypeScript API
 
-Import from `@swarm-ax/swarmready-tools/evidence`. Use `createEvidenceStore(config)` to obtain an `EvidenceStore`. Supply resolver callbacks in process and use the configuration file for the shared defaults.
+Import these types and functions from `@swarm-ax/swarmready-tools/evidence`. A store handle binds one repo by explicit key or by lazy discovery from its selected worktree. Use `openRepo(key)` to select a different repo on the same store root. The host-level overloads with `all: true` work outside a checkout.
 
 ```ts
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+export type ChangeRequestStatus = "open" | "merged" | "closed" | "unknown";
+
 export interface ChangeRequestState {
-  state: "open" | "merged" | "closed" | "unknown";
+  state: ChangeRequestStatus;
   updatedAt?: string;
   mergedAt?: string;
   closedAt?: string;
@@ -230,6 +315,11 @@ export interface ChangeRequestState {
 export type ChangeRequestResolver = (
   refs: ReadonlyArray<{ repo: string; id: string }>,
 ) => Promise<ReadonlyMap<string, ChangeRequestState>>;
+
+export type SensitivityPolicy = (file: {
+  path: string;
+  bytes: AsyncIterable<Uint8Array>;
+}) => Promise<{ allow: true } | { allow: false; rule: string; nextAction: string }>;
 
 export interface ActorMetadata {
   agentRunId?: string;
@@ -249,115 +339,427 @@ export interface DurableRunOptions {
   maxBytes?: number;
   pin?: { ref: string; reason: string; days?: number | null };
   commitOnError?: boolean;
-  extensions?: Record<string, unknown>;
+  extensions?: Record<string, JsonValue>;
   signal?: AbortSignal;
 }
 
-export interface EvidenceStore {
+export type PutOptions = DurableRunOptions & {
+  base?: string;
+  approveSensitive?: boolean;
+  approvalReason?: string;
+};
+
+export interface CommittedRun {
+  runId: string;
+  directory: string;
+  manifest: EvidenceManifestV2;
+}
+
+export interface RunSummary {
+  runId: string;
+  producer: string;
+  agentRunId?: string;
+  createdAt: string;
+  logicalBytes: number;
+  fileCount: number;
+}
+
+export interface LinkOptions {
+  changeRequest: string;
+  state?: Exclude<ChangeRequestStatus, "unknown">;
+  branch?: string;
+  worktree?: string;
+  runIds?: string[];
+  idempotencyKey?: string;
+}
+
+export interface LinkResult {
+  linkedRunIds: string[];
+}
+
+export interface PinOptions {
+  runIds: string[];
+  ref: string;
+  reason: string;
+  days?: number | null;
+  createdBy?: string;
+  idempotencyKey?: string;
+}
+
+export interface PinRecord {
+  version: 1;
+  pinId: string;
+  runIds: string[];
+  ref: string;
+  reason: string;
+  createdBy: string | null;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
+export interface UnpinResult {
+  pinId: string;
+}
+
+export interface RunFilter {
+  changeRequest?: string;
+  branch?: string;
+  worktree?: string;
+  commit?: string;
+  producer?: string;
+  agentRunId?: string;
+  pinned?: boolean;
+  since?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface PagedRunSummaries {
+  runs: RunSummary[];
+  nextCursor: string | null;
+}
+
+export interface VerifyResult {
+  runId: string;
+  valid: boolean;
+  checkedFiles: number;
+  issues: Array<{ path: string; reason: "missing" | "digest" | "mode" | "invalid" }>;
+}
+
+export interface SizeOptions {
+  byProducer?: boolean;
+  byAgent?: boolean;
+  since?: string;
+  refresh?: boolean;
+}
+
+export interface StoreSizeReport {
+  repo: string;
+  asOf: string | null;
+  runs: number;
+  physicalBytes: number;
+  logicalBytes: number;
+  incomingBytes: number;
+  pinnedBytes: number;
+  overCap: boolean;
+  byProducer?: Record<string, { runs: number; logicalBytes: number; evictions: number }>;
+  byAgent?: Record<string, { runs: number; logicalBytes: number }>;
+}
+
+export interface HostSizeReport {
+  repos: StoreSizeReport[];
+  totals: Pick<
+    StoreSizeReport,
+    "runs" | "physicalBytes" | "logicalBytes" | "incomingBytes" | "pinnedBytes" | "overCap"
+  >;
+}
+
+export type MetricLabels =
+  | { repo: string }
+  | { repo: string; producer: string }
+  | { repo: string; state: "valid" | "invalid" }
+  | { repo: string; reason: "ttl" | "repo_high" | "host_high" | "disk_headroom" };
+
+export interface MetricsReport {
+  samples: Array<{ name: string; type: "counter" | "gauge"; labels: MetricLabels; value: number }>;
+}
+
+export interface MaintenanceIssue {
+  path: string;
+  code: EvidenceErrorCode;
+  message: string;
+}
+
+export interface PruneOptions {
+  apply: boolean;
+  now?: Date;
+  resolver?: ChangeRequestResolver | ResolverConfig;
+  maxWorkMs?: number;
+  idempotencyKey?: string;
+}
+
+export interface PruneReport {
+  repo: string;
+  applied: boolean;
+  removedRuns: number;
+  removedBlobs: number;
+  removedStages: number;
+  removedQuarantineEntries: number;
+  removedPins: number;
+  removedReceipts: number;
+  reclaimedLogicalBytes: number;
+  reclaimedPhysicalBytes: number;
+  hasMore: boolean;
+  issues: MaintenanceIssue[];
+}
+
+export interface ReconcileOptions {
+  apply: boolean;
+  maxWorkMs?: number;
+}
+
+export interface ReconcileReport {
+  repo: string;
+  applied: boolean;
+  repairedPointers: number;
+  removedPointers: number;
+  repairedReceipts: number;
+  recoveredJournalEntries: number;
+  refreshedStatus: boolean;
+  hasMore: boolean;
+  issues: MaintenanceIssue[];
+}
+
+export interface RepoEvidenceStore {
   withDurableRun<T>(
     options: DurableRunOptions,
     produce: (session: {
       dir: string;
-      addExtension: (k: string, v: unknown) => void;
+      addExtension: (key: string, value: JsonValue) => void;
     }) => Promise<T>,
-  ): Promise<{ result: T; runId: string; directory: string; manifest: EvidenceManifestV2 }>;
-
-  putFiles(
-    options: DurableRunOptions & { approveSensitive?: boolean; approvalReason?: string },
-    paths: string[],
-  ): Promise<CommittedRun>;
-  linkChangeRequest(options: {
-    changeRequest: string;
-    state?: "open" | "merged" | "closed";
-    branch?: string;
-    worktree?: string;
-    runIds?: string[];
-    idempotencyKey?: string;
-  }): Promise<{ linkedRunIds: string[] }>;
-  pin(options: {
-    runIds: string[];
-    ref: string;
-    reason: string;
-    days?: number | null;
-    idempotencyKey?: string;
-  }): Promise<PinRecord>;
-  unpin(pinId: string): Promise<void>;
-  query(filter: {
-    changeRequest?: string;
-    branch?: string;
-    worktree?: string;
-    commit?: string;
-    producer?: string;
-    agentRunId?: string;
-    pinned?: boolean;
-    since?: string;
-    limit?: number;
-    cursor?: string;
-  }): Promise<PagedRunSummaries>;
+  ): Promise<CommittedRun & { result: T }>;
+  putFiles(options: PutOptions, paths: string[]): Promise<CommittedRun>;
+  linkChangeRequest(options: LinkOptions): Promise<LinkResult>;
+  pin(options: PinOptions): Promise<PinRecord>;
+  unpin(pinId: string, options?: { idempotencyKey?: string }): Promise<UnpinResult>;
+  query(filter: RunFilter): Promise<PagedRunSummaries>;
   verify(runId: string): Promise<VerifyResult>;
   extract(runId: string, destDir: string): Promise<void>;
-  size(options?: {
-    byProducer?: boolean;
-    byAgent?: boolean;
-    since?: string;
-  }): Promise<StoreSizeReport>;
-  prune(options: {
-    apply: boolean;
-    now?: Date;
-    resolver?: ChangeRequestResolver;
-    maxWorkMs?: number;
-  }): Promise<PruneReport>;
-  reconcile(options: { apply: boolean }): Promise<ReconcileReport>;
+  size(options?: SizeOptions): Promise<StoreSizeReport>;
+  metrics(): Promise<MetricsReport>;
+  prune(options: PruneOptions): Promise<PruneReport>;
+  reconcile(options: ReconcileOptions): Promise<ReconcileReport>;
 }
+
+export interface EvidenceStore extends RepoEvidenceStore {
+  openRepo(key: string): RepoEvidenceStore;
+  size(options: SizeOptions & { all: true }): Promise<HostSizeReport>;
+  size(options?: SizeOptions & { all?: false }): Promise<StoreSizeReport>;
+  metrics(options: { all: true }): Promise<MetricsReport>;
+  metrics(options?: { all?: false }): Promise<MetricsReport>;
+  prune(options: PruneOptions & { all: true }): Promise<{ repos: PruneReport[] }>;
+  prune(options: PruneOptions & { all?: false }): Promise<PruneReport>;
+  reconcile(options: ReconcileOptions & { all: true }): Promise<{ repos: ReconcileReport[] }>;
+  reconcile(options: ReconcileOptions & { all?: false }): Promise<ReconcileReport>;
+}
+
+export declare function createEvidenceStore(config?: StoreConfig): EvidenceStore;
+export declare function ephemeralEvidenceDir(options: {
+  worktree: string;
+  ephemeralRoot: string;
+  producer: string;
+}): Promise<string>;
+
+export declare function printPruneSchedule(scheduler: "systemd" | "launchd" | "cron"): string;
+export declare function printAgentsMd(): string;
 ```
 
-Require a kebab-case `producer`. Map the `pr` alias to `pr-<number>`. For omitted actor IDs, read `AGENT_EVIDENCE_RUN_ID` before `AO_RUN_ID` and `AGENT_EVIDENCE_SESSION_ID` before `T3CODE_THREAD_ID`. Leave unavailable actor fields absent. Use `days: null` for an explicit pin without expiry.
+Require a kebab-case `producer` without leading or trailing hyphens. Map the `pr` alias to `pr-<number>`. Reject conflicting explicit repo selections and change-request IDs. Resolve `HEAD` to the selected worktree's current branch. For `linkChangeRequest`, use the union of the explicitly named run IDs and indexed branch or worktree matches. If no selector is supplied, use the current worktree. Leave provenance fields absent when neither the caller nor the configured actor environment supplies a value. Use `null` for an unknown pin creator or an explicit pin without expiry (`days: null`).
+
+Return candidate and estimated byte counts in report-only maintenance, and performed counts for apply mode. Keep per-repo results in canonical key order in host-wide reports. `verify` checks each distinct inode once and reports per-file mismatches. Extraction validates output paths, copies only confined regular files, and refuses to replace an existing destination file.
 
 ## CLI
 
-Invoke `swarmready evidence <command>` or the argv[0] alias `swarmready-evidence <command>`. The following forms are relative to `swarmready evidence`. Every command accepts `--json`.
+Invoke `swarmready evidence <command>` or the argv[0] alias `swarmready-evidence <command>`. Every command accepts `--json`. For repo-scoped operations use `--repo <key>` or derive the repo from the checkout. For host-scoped commands, `--all` is exclusive with `--repo`. Map the commands to the API operations above.
 
 ```text
-put <path...> --repo <key> --producer <name> [--cr <id>] [--agent-run-id <id>] [--idempotency-key <key>] [--pin-ref <ref> --pin-reason <text>] [--allow-sensitive --reason <text>]
-link --repo <key> --cr <id> [--state open|merged|closed] [--branch <branch|HEAD>] [--worktree <path>] [--run <id>...] [--idempotency-key <key>]
-list --repo <key> [--cr <id>] [--branch <branch>] [--producer <name>] [--agent-run-id <id>] [--since <duration|iso>] [--pinned] [--limit <n>] [--cursor <cursor>]
-verify --repo <key> <run-id>
-extract --repo <key> <run-id> <dest>
-pin --repo <key> <run-id...> --ref <ref> --reason <text> [--days <n>|--no-expiry] [--idempotency-key <key>]
-unpin --repo <key> <pin-id> [--idempotency-key <key>]
-size [--repo <key>|--all] [--by-producer] [--by-agent] [--since <duration>] [--refresh]
-metrics [--repo <key>|--all]
-prune [--repo <key>|--all] [--apply] [--resolver-cmd <command>|--offline] [--max-work-ms <ms>] [--idempotency-key <key>]
+put <path...> --producer <name> [--worktree <path>] [--base <path>] [--cr <id>|--pr <number>] [--agent-run-id <id>] [--session-id <id>] [--harness <name>] [--role <name>] [--extensions <json-object>] [--max-bytes <n>] [--idempotency-key <key>] [--pin-ref <ref> --pin-reason <text> [--pin-days <n>|--no-expiry]] [--allow-sensitive --reason <text>]
+link --cr <id> [--state open|merged|closed] [--branch <branch|HEAD>] [--worktree <path>] [--run <id>...] [--idempotency-key <key>]
+list [--cr <id>] [--branch <branch>] [--worktree <path>] [--commit <sha>] [--producer <name>] [--agent-run-id <id>] [--since <duration|iso>] [--pinned] [--limit <n>] [--cursor <run-id>]
+verify <run-id>
+extract <run-id> <dest>
+pin <run-id...> --ref <ref> --reason <text> [--created-by <actor>] [--days <n>|--no-expiry] [--idempotency-key <key>]
+unpin <pin-id> [--idempotency-key <key>]
+size [--all] [--by-producer] [--by-agent] [--since <duration|iso>] [--refresh]
+metrics [--all]
+prune [--all] [--apply] [--resolver-cmd <json-argv>|--offline] [--max-work-ms <ms>] [--idempotency-key <key>]
 prune --print-schedule systemd|launchd|cron
-reconcile [--repo <key>|--all] [--apply]
+reconcile [--all] [--apply] [--max-work-ms <ms>]
 init --print-agents-md
 ```
 
-Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. Default to 50 results for `list` and return a cursor for the next page. Run `prune` and `reconcile` in report-only mode unless `--apply` is present.
+Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. `prune --print-schedule` prints a schedule without installing it. For example, `--resolver-cmd '["resolve-change-requests","--batch"]'` passes an argv array without shell interpretation. Run `prune` and `reconcile` in report-only mode unless `--apply` is present.
 
-With `--json`, emit one compact envelope.
+List results by descending run ID. Default to 50 results, with integer limits from 1 to 500. The cursor is the last run ID returned if another page exists, or `null` at the end. Resume strictly below the cursor. Accept an ISO 8601 UTC timestamp or a positive integer with suffix `m`, `h`, or `d` for `--since`. Include runs at or after that instant.
+
+### Results and errors
+
+With `--json`, emit exactly one compact envelope on stdout, including on failure. Use the API result as `data`, or `null` when there is no result. Use `error: null` on success. Without `--json`, emit concise human-readable success output on stdout or one diagnostic with the recovery command on stderr. Multi-line text is allowed for OpenMetrics and printed artifacts. Use zero prompts and no pager, and omit ANSI escapes in JSON and non-TTY output.
 
 ```ts
-type Envelope = {
+export type EvidenceErrorCode =
+  | "EVIDENCE_USAGE"
+  | "EVIDENCE_CONFIG"
+  | "EVIDENCE_UNSUPPORTED_OS"
+  | "EVIDENCE_UNSAFE_ROOT"
+  | "EVIDENCE_DEVICE_MISMATCH"
+  | "EVIDENCE_UNSUPPORTED_FILESYSTEM"
+  | "EVIDENCE_RESTRICTED"
+  | "EVIDENCE_INVALID_INPUT"
+  | "EVIDENCE_RUN_TOO_LARGE"
+  | "EVIDENCE_RUN_NOT_FOUND"
+  | "EVIDENCE_PIN_NOT_FOUND"
+  | "EVIDENCE_INVALID_RUN"
+  | "EVIDENCE_IDEMPOTENCY_MISMATCH"
+  | "EVIDENCE_IN_PROGRESS"
+  | "EVIDENCE_LOCK_TIMEOUT"
+  | "EVIDENCE_RESOLVER_FAILED"
+  | "EVIDENCE_DISK_HEADROOM"
+  | "EVIDENCE_CANCELLED"
+  | "EVIDENCE_PRODUCER_FAILED"
+  | "EVIDENCE_IO";
+
+export interface EvidenceDiagnostic {
+  code: EvidenceErrorCode;
+  message: string;
+  nextAction: string;
+}
+
+export interface Envelope<T = unknown> {
   schema: 1;
   ok: boolean;
   command: string;
-  data: unknown;
+  data: T | null;
   warnings: string[];
-  error: { code: string; message: string; nextAction: string } | null;
-};
+  error: EvidenceDiagnostic | null;
+}
+
+export declare class EvidenceError extends Error implements EvidenceDiagnostic {
+  code: EvidenceErrorCode;
+  nextAction: string;
+  runId?: string;
+}
+
+export declare class RestrictedEvidenceError extends EvidenceError {
+  code: "EVIDENCE_RESTRICTED";
+  path: string;
+  rule: string;
+}
 ```
 
-Use `error: null` on success. Use `data: null` when a failure yields no result. On failure, include an exact runnable recovery command in `nextAction`. Keep ordinary human-readable success output to one line where the result permits. Use zero prompts and no pager, with no ANSI escapes in JSON or non-TTY output.
+Set `command` to the canonical invocation name, such as `swarmready evidence put`, regardless of alias. Include an exact runnable recovery command in every `nextAction`. Expose a producer failure as the cause of `EVIDENCE_PRODUCER_FAILED`. When `verify` returns an invalid result, use its report as `data` with `EVIDENCE_INVALID_RUN`.
+
+| Exit | Code                              | Trigger                                                                                |
+| ---- | --------------------------------- | -------------------------------------------------------------------------------------- |
+| 0    | —                                 | Success, with optional warnings.                                                       |
+| 2    | `EVIDENCE_USAGE`                  | Unknown command, missing or conflicting flags, or invalid argument syntax.             |
+| 2    | `EVIDENCE_CONFIG`                 | Invalid config contents or incompatible configuration.                                 |
+| 1    | `EVIDENCE_UNSUPPORTED_OS`         | Platform outside Linux and macOS.                                                      |
+| 1    | `EVIDENCE_UNSAFE_ROOT`            | Unsafe ownership, mode, location, or path escape in the store.                         |
+| 1    | `EVIDENCE_DEVICE_MISMATCH`        | Store siblings are on different devices.                                               |
+| 1    | `EVIDENCE_UNSUPPORTED_FILESYSTEM` | Network filesystem or unavailable required local filesystem primitive.                 |
+| 1    | `EVIDENCE_RESTRICTED`             | Core or consumer guard refused a file.                                                 |
+| 1    | `EVIDENCE_INVALID_INPUT`          | Non-regular, changed, colliding, or out-of-base input.                                 |
+| 1    | `EVIDENCE_RUN_TOO_LARGE`          | Output exceeds the effective run byte cap.                                             |
+| 1    | `EVIDENCE_RUN_NOT_FOUND`          | Requested run is absent at the required validation point.                              |
+| 1    | `EVIDENCE_PIN_NOT_FOUND`          | Requested pin is absent.                                                               |
+| 1    | `EVIDENCE_INVALID_RUN`            | Manifest or stored payload fails validation.                                           |
+| 1    | `EVIDENCE_IDEMPOTENCY_MISMATCH`   | Key was reserved for a different request.                                              |
+| 1    | `EVIDENCE_IN_PROGRESS`            | An attempt already owns the key or a conflicting pending record.                       |
+| 1    | `EVIDENCE_LOCK_TIMEOUT`           | A required lock could not be acquired within the operation's wait budget.              |
+| 1    | `EVIDENCE_RESOLVER_FAILED`        | An explicitly requested resolver cannot run and the operation cannot use its fallback. |
+| 1    | `EVIDENCE_DISK_HEADROOM`          | Physical admission test still fails after emergency reclaim.                           |
+| 1    | `EVIDENCE_CANCELLED`              | Caller aborted the operation.                                                          |
+| 1    | `EVIDENCE_PRODUCER_FAILED`        | Producer callback failed, optionally after diagnostics were committed.                 |
+| 1    | `EVIDENCE_IO`                     | Other filesystem or storage failure.                                                   |
 
 ## Configuration
 
-Read `AGENT_EVIDENCE_CONFIG` if set, otherwise `${XDG_CONFIG_HOME:-$HOME/.config}/agent-evidence/config.json`. This JSON document shows the generic schema and defaults.
+Read `AGENT_EVIDENCE_CONFIG` if set, otherwise `${XDG_CONFIG_HOME:-$HOME/.config}/agent-evidence/config.json`. Merge `config.d/*.json` from the same directory in lexical filename order after reading the base file. Fragments may contain any subset of settings and must declare `schemaVersion: 1`. Merge objects by key and replace arrays and scalars. Validate the merged config. Programmatic options override files, with `AGENT_EVIDENCE_ROOT` taking precedence for the root.
+
+```ts
+export interface QuotaConfig {
+  strategy: "host-derived" | "explicit";
+  hostLowBytes: number | null;
+  hostSoftBytes: number | null;
+  hostHighBytes: number | null;
+  repoLowBytes: number | null;
+  repoSoftBytes: number | null;
+  repoHighBytes: number | null;
+  repoPinnedWarnBytes: number | null;
+  diskHeadroomBytes: number | null;
+  maxRunBytes: number;
+  maxRunCeilingBytes: number;
+}
+
+export interface RetentionConfig {
+  mergedDays: number;
+  closedDays: number;
+  openInactiveDays: number;
+  unlinkedDays: number;
+  minWorktreeGoneDays: number;
+  incomingStaleMinutes: number;
+  quarantineHours: number;
+  defaultPinDays: number;
+  receiptDays: number;
+}
+
+export interface ResolverConfig {
+  mode: "offline" | "command";
+  command: string[] | null;
+  timeoutMs: number;
+  batchSize: number;
+}
+
+export interface SensitivityConfig {
+  blockedHostnames: string[];
+  blockedDatabaseNames: string[];
+  blockedPathGlobs: string[];
+  blockedContentPatterns: string[];
+}
+
+export interface RepoConfig {
+  quotas?: Partial<
+    Pick<
+      QuotaConfig,
+      | "repoLowBytes"
+      | "repoSoftBytes"
+      | "repoHighBytes"
+      | "repoPinnedWarnBytes"
+      | "maxRunBytes"
+      | "maxRunCeilingBytes"
+    >
+  >;
+  retention?: Partial<RetentionConfig>;
+  changeRequestResolver?: Partial<ResolverConfig>;
+  sensitivity?: Partial<SensitivityConfig>;
+}
+
+export interface EvidenceConfigFile {
+  schemaVersion: 1;
+  root: string | null;
+  defaultHost: string;
+  quotas: QuotaConfig;
+  retention: RetentionConfig;
+  changeRequestResolver: ResolverConfig;
+  sensitivity: SensitivityConfig;
+  actorEnv: { agentRunId: string[]; sessionId: string[] };
+  verifyOnReuse: boolean;
+  quarantineRefusals: boolean;
+  ephemeralRoot: string;
+  repos: Record<string, RepoConfig>;
+}
+
+export interface StoreConfig extends Partial<
+  Omit<EvidenceConfigFile, "quotas" | "retention" | "changeRequestResolver" | "sensitivity">
+> {
+  repo?: string;
+  worktree?: string;
+  quotas?: Partial<QuotaConfig>;
+  retention?: Partial<RetentionConfig>;
+  changeRequestResolver?: Partial<ResolverConfig> | ChangeRequestResolver;
+  sensitivity?: Partial<SensitivityConfig>;
+  sensitivityPolicy?: SensitivityPolicy;
+}
+```
+
+The following JSON shows the generic defaults. An explicit in-process resolver configures a callback. For `prune`, an explicit resolver option overrides the selected repo's resolver, and `--offline` disables it for that invocation.
 
 ```json
 {
   "schemaVersion": 1,
   "root": null,
+  "defaultHost": "github.com",
   "quotas": {
     "strategy": "host-derived",
     "hostLowBytes": null,
@@ -379,11 +781,14 @@ Read `AGENT_EVIDENCE_CONFIG` if set, otherwise `${XDG_CONFIG_HOME:-$HOME/.config
     "minWorktreeGoneDays": 7,
     "incomingStaleMinutes": 10,
     "quarantineHours": 24,
-    "defaultPinDays": 180
+    "defaultPinDays": 180,
+    "receiptDays": 7
   },
   "changeRequestResolver": {
     "mode": "offline",
-    "command": null
+    "command": null,
+    "timeoutMs": 5000,
+    "batchSize": 50
   },
   "sensitivity": {
     "blockedHostnames": [],
@@ -391,8 +796,15 @@ Read `AGENT_EVIDENCE_CONFIG` if set, otherwise `${XDG_CONFIG_HOME:-$HOME/.config
     "blockedPathGlobs": [],
     "blockedContentPatterns": []
   },
+  "actorEnv": {
+    "agentRunId": ["AGENT_EVIDENCE_RUN_ID", "AO_RUN_ID"],
+    "sessionId": ["AGENT_EVIDENCE_SESSION_ID", "T3CODE_THREAD_ID"]
+  },
+  "verifyOnReuse": false,
+  "quarantineRefusals": false,
+  "ephemeralRoot": ".evidence/ephemeral",
   "repos": {}
 }
 ```
 
-Use `null` byte fields to derive defaults. Key `repos` by repository and apply its quota and retention overrides to that repository. The resolver defaults to offline and accepts a caller-provided command for external lookup. Keep config and consumer policy outside the evidence data plane.
+Key `repos` by canonical repo key. Inherit quota, retention, and resolver fields from the shared defaults and apply the selected repo's overrides. Combine global and repo sensitivity lists to preserve both policies. The strategy `host-derived` derives only `null` limits. The strategy `explicit` requires all watermark, pinned-warning, and headroom byte values. Validate `low <= soft <= high` for the effective repo and host limits, nonnegative byte counts, and `0 < maxRunBytes <= maxRunCeilingBytes`. Use positive integers for durations, timeout, and batch size. In `command` mode, require a nonempty argv array with an executable in its first element. Use the first nonempty configured environment value per missing actor field. Require `ephemeralRoot` to be confined to the selected worktree. Keep config and consumer policy outside the evidence data plane.
