@@ -189,8 +189,6 @@ await test("linear marker diagnostics and default usage match the original outpu
   });
 });
 
-const mergeRepair = 'git reset --soft "$(git merge-base <base> HEAD)" && git commit --allow-empty';
-
 await test("the printed repair preserves trees across merge histories", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "swarmready-merge-repair-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -201,6 +199,7 @@ await test("the printed repair preserves trees across merge histories", async (t
     "marker on a merged side branch",
     "octopus with its own changes",
     "fixup before a base merge",
+    "commit-msg hook rejects the repair",
   ];
   for (const [index, scenario] of cases.entries()) {
     await t.test(scenario, () => {
@@ -270,15 +269,19 @@ await test("the printed repair preserves trees across merge histories", async (t
         advanceBase("Advance the base after the merges");
       }
 
+      const oldTip = git(cwd, "rev-parse", "HEAD");
       const before = git(cwd, "rev-parse", "HEAD^{tree}");
+      const baseRef = scenario === "marked merge with advanced base" ? "main^" : "main";
+      const base = git(cwd, "rev-parse", baseRef);
+      const mergeRepair = `git reset --soft "$(git merge-base ${base} HEAD)" && { git commit --allow-empty -m '<type>: <subject>' || { git reset --soft ORIG_HEAD; false; }; }`;
       const args = [
         cli,
         "--commit-range",
-        "main..HEAD",
+        `${baseRef}..HEAD`,
         "--allow-merge-commits",
         "--pr-title=fix: preserve the feature",
       ];
-      const env = { ...process.env, SWARMREADY_COMMIT_TYPES: "fix" };
+      const env = { ...process.env, SWARMREADY_COMMIT_TYPES: "fix", GIT_EDITOR: "true" };
       const failure = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
       assert.equal(failure.status, 1, failure.stderr);
       assert.equal(failure.stdout, "");
@@ -287,21 +290,39 @@ await test("the printed repair preserves trees across merge histories", async (t
         lines,
         markers.map(
           (id) =>
-            `swarmready-check(commit-subject): ${id}: On a clean branch, run ${mergeRepair}. Use a valid squash subject.`,
+            `swarmready-check(commit-subject): ${id}: On a clean branch, run ${mergeRepair}. Replace '<type>: <subject>' with a valid squash subject.`,
         ),
       );
-      const command = lines[0]?.match(/: On a clean branch, run (.+)\. Use /u)?.[1];
+      const command = lines[0]?.match(/: On a clean branch, run (.+)\. Replace /u)?.[1];
       assert.ok(command !== undefined, failure.stderr);
-      const result = spawnSync("sh", ["-c", command.replace("<base>", "main")], {
-        cwd,
-        encoding: "utf8",
-        env: {
-          ...env,
-          GIT_EDITOR: `sh -c 'printf "%s\\n" "fix: preserve the feature" > "$1"' sh`,
-        },
-      });
-      assert.equal(result.status, 0, result.stderr);
+
+      const rejectRepair = scenario === "commit-msg hook rejects the repair";
+      if (rejectRepair) {
+        const hooks = path.join(cwd, ".git", "hooks");
+        git(cwd, "config", "core.hooksPath", hooks);
+        writeFileSync(
+          path.join(hooks, "commit-msg"),
+          "#!/bin/sh\necho 'repair rejected by commit-msg' >&2\nexit 1\n",
+          { mode: 0o755 },
+        );
+      }
+      const result = spawnSync(
+        "sh",
+        ["-c", command.replace("<type>: <subject>", "fix: preserve the feature")],
+        { cwd, encoding: "utf8", env },
+      );
       assert.equal(git(cwd, "rev-parse", "HEAD^{tree}"), before);
+      if (rejectRepair) {
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /repair rejected by commit-msg/u);
+        assert.equal(git(cwd, "rev-parse", "HEAD"), oldTip);
+        assert.equal(git(cwd, "status", "--porcelain"), "");
+        const retry = spawnSync(process.execPath, args, { cwd, encoding: "utf8", env });
+        assert.equal(retry.status, 1, retry.stderr);
+        assert.equal(retry.stderr, failure.stderr);
+        return;
+      }
+      assert.equal(result.status, 0, result.stderr);
       assert.equal(
         git(cwd, "rev-list", "--parents", "-1", "HEAD"),
         `${git(cwd, "rev-parse", "HEAD")} ${parent}`,

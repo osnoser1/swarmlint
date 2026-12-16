@@ -20,7 +20,9 @@ Configure the optional [squash subject type policy](commit-subject-types.md) ind
 
 Stay silent on success. Report one line per rejected commit with its ID and a repair command. For a blocked merge, run `git rebase --force-rebase --no-rebase-merges <base>`. For a marker, run `git rebase -i --autosquash <base>` by default and in ranges without merges.
 
-When merges are allowed and the range contains a merge, every marker diagnostic gives the same branch-wide repair. Start with a clean worktree and index on the PR branch. Run `git reset --soft "$(git merge-base <base> HEAD)" && git commit --allow-empty`. Use the target ref for `<base>` and enter a valid squash subject, including any configured commit type. The new commit retains the original HEAD tree and uses the newest common ancestor as its parent when the branch has merged the target. Run the repair once, then rerun the check.
+When merges are allowed and the range contains a merge, every marker diagnostic gives the same branch-wide repair with the resolved base revision from the checked range. To check locally, run `git fetch` and use the remote-tracking target ref, such as `origin/main`, as the base. Start the repair with a clean worktree and index on the PR branch. Replace `<type>: <subject>` in the printed command with a valid squash subject, including any configured commit type. The command soft-resets to a merge base and runs `git commit --allow-empty -m` with that subject, preserving the original HEAD tree and honoring hooks and signing. If the commit fails, the command restores the original tip and exits with an error. Run the repair once, then rerun the check.
+
+With criss-cross merges, `git merge-base` picks one of several merge bases. Using that base as the new commit's parent can introduce a landing conflict. GitHub and the merge queue reject the conflict.
 
 ## Evidence
 
@@ -28,9 +30,9 @@ A sibling repo that keeps PR commits audited 650 PRs and recorded 13 evictions a
 
 ## Cost
 
-On Node 26.15.0, 31 paired runs per scenario found no measurable change. For 30 linear topic commits, the median delta against the default check on main was −0.66 ms with the option (interquartile range −5.56 to +10.01 ms) and −0.52 ms in default mode (−7.78 to +11.67 ms). With a base merge added, the median delta against the previous opt-in implementation was −0.09 ms (−14.48 to +14.06 ms). The timings include Node startup and Git.
+On Node 26.15.0, 31 paired runs per scenario found no measurable change against the default check on main. For 30 linear topic commits, the median paired delta was −4.46 ms with the option (interquartile range −27.74 to +10.17 ms) and −13.48 ms in default mode (−43.67 to +19.80 ms). With a base merge added, the opt-in check measured −13.05 ms (−39.51 to +15.48 ms). Timings include Node startup and Git.
 
-An earlier nine-run measurement found a 68 ms median for a valid hook message (62–93 ms). The range check reads PR-only commits in one Git call. CI needs complete Git history on PR events.
+An earlier nine-run measurement found a 68 ms median for a valid hook message (62–93 ms). The range check reads PR-only commits with one `git log` call. CI needs complete Git history on PR events.
 
 ## Exceptions
 

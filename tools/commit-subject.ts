@@ -13,8 +13,11 @@ const autosquash = /^(?:fixup|squash|amend)!/u;
 const rangeFormat = /^[\w./@{}^~+:-]+\.\.[\w./@{}^~+:-]+$/u;
 
 const autosquashFix = "Fold the temporary commit with git rebase -i --autosquash <base>.";
-const squashBranchFix =
-  'On a clean branch, run git reset --soft "$(git merge-base <base> HEAD)" && git commit --allow-empty. Use a valid squash subject.';
+
+function squashBranchFix(base: string): string {
+  const repair = `git reset --soft "$(git merge-base ${base} HEAD)" && { git commit --allow-empty -m '<type>: <subject>' || { git reset --soft ORIG_HEAD; false; }; }`;
+  return `On a clean branch, run ${repair}. Replace '<type>: <subject>' with a valid squash subject.`;
+}
 
 function typeProblem(subject: string, types: Set<string>): string | undefined {
   if (types.size === 0 || revert.test(subject)) return undefined;
@@ -34,21 +37,34 @@ function rangeProblems(
       `Supply one base..head range. Usage: ${allowMergeCommits ? mergeUsage : defaultUsage}`,
     );
   }
-  const result = runCommand(
-    "git",
-    [
-      "log",
-      "--no-show-signature",
-      "--format=%h%x00%P%x00%s",
-      "-z",
-      "--end-of-options",
-      range,
-      "--",
-    ],
-    process.cwd(),
-  );
+  const cwd = process.cwd();
+  const separator = range.indexOf("..");
+  const base = allowMergeCommits
+    ? runCommand(
+        "git",
+        ["rev-parse", "--verify", "--end-of-options", `${range.slice(0, separator)}^{commit}`],
+        cwd,
+      )
+    : undefined;
+  const baseRevision = base?.stdout.trim();
+  const result =
+    base !== undefined && base.status !== 0
+      ? base
+      : runCommand(
+          "git",
+          [
+            "log",
+            "--no-show-signature",
+            "--format=%h%x00%P%x00%s",
+            "-z",
+            "--end-of-options",
+            baseRevision === undefined ? range : baseRevision + range.slice(separator),
+            "--",
+          ],
+          cwd,
+        );
   if (result.status !== 0) {
-    const shallow = runCommand("git", ["rev-parse", "--is-shallow-repository"], process.cwd());
+    const shallow = runCommand("git", ["rev-parse", "--is-shallow-repository"], cwd);
     if (shallow.status === 0 && shallow.stdout.trim() === "true") {
       throw new Error("Git could not read the range. Run git fetch --unshallow and retry.");
     }
@@ -56,8 +72,9 @@ function rangeProblems(
   }
   const records = result.stdout.split("\0");
   const hasAllowedMerge =
-    allowMergeCommits && records.some((field, index) => index % 3 === 1 && field.includes(" "));
-  const foldMarker = hasAllowedMerge ? squashBranchFix : autosquashFix;
+    baseRevision !== undefined &&
+    records.some((field, index) => index % 3 === 1 && field.includes(" "));
+  const foldMarker = hasAllowedMerge ? squashBranchFix(baseRevision) : autosquashFix;
   const problems: string[] = [];
   for (let index = 0; index + 2 < records.length; index += 3) {
     const [commit = "", parents = "", subject = ""] = records.slice(index, index + 3);
