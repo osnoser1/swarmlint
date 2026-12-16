@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { atomicWrite, readRecord } from "./files.ts";
+import { readRecord, writeRecord } from "./files.ts";
 import { shellQuote, ToolError } from "./output.ts";
 import { currentOwner, ownerAlive, parseOwner, type Owner } from "./process.ts";
 
@@ -104,7 +104,7 @@ export async function withMaintenanceLock<T>(
     }
     const record = ownerRecord(path);
     try {
-      atomicWrite(record, JSON.stringify({ version: 1, ...currentOwner() }));
+      writeRecord(record, JSON.stringify({ version: 1, ...currentOwner() }));
       return await work();
     } finally {
       rmSync(record, { force: true });

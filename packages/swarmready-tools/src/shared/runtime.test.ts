@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -13,6 +21,7 @@ import {
   hostId,
   processToken,
   readOptional,
+  recordBytes,
   requirePlatform,
   reserveReceipt,
   runId,
@@ -235,6 +244,75 @@ void test("recovery writes only the receipt it recovered and replays what it wro
   });
   assert.deepEqual(replay, { replay: true, data: "read 1" });
   assert.deepEqual(await reserveReceipt(dir, "key", request, { lock }), replay);
+});
+
+void test("receipt writes stop at the size limit the reader accepts", async (t) => {
+  const dir = temporary(t);
+  const lock = <T>(work: () => T) => withMaintenanceLock(join(dir, "lock.sqlite"), work);
+  const request = { command: "put", fingerprint: fingerprint("A") };
+  const path = (key: string) => join(dir, fingerprint(key) + ".json");
+  // Fill to one byte under the limit; delta + 1 more bytes give limit + delta.
+  const pad = (record: object) =>
+    "x".repeat(recordBytes - 1 - Buffer.byteLength(JSON.stringify(record)));
+  const tooLarge = { code: "EVIDENCE_INVALID_INPUT", message: /over the 1048576-byte limit/u };
+  for (const delta of [-1, 0, 1]) {
+    const key = "handle" + delta;
+    const reserved = await reserveReceipt(dir, key, request, { lock });
+    assert.equal(reserved.replay, false);
+    const created = readFileSync(path(key), "utf8");
+    const effects =
+      pad({ ...(JSON.parse(created) as object), effects: "" }) + "e".repeat(delta + 1);
+    const completedAt = new Date().toISOString();
+    const base = { version: 1, state: "completed", ...request, completedAt, data: "" };
+    const data = pad(base) + "d".repeat(delta + 1);
+    if (delta > 0) {
+      // Too large: the previous receipt stays and the reservation stays open.
+      assert.throws(() => reserved.plan(effects), tooLarge);
+      assert.throws(() => reserved.complete(data), tooLarge);
+      assert.equal(readFileSync(path(key), "utf8"), created);
+      reserved.abandon();
+      continue;
+    }
+    reserved.plan(effects);
+    assert.equal(statSync(path(key)).size, recordBytes + delta);
+    await assert.rejects(reserveReceipt(dir, key, request, { lock }), {
+      code: "EVIDENCE_IN_PROGRESS",
+    });
+    reserved.complete(data);
+    assert.equal(statSync(path(key)).size, recordBytes + delta);
+    assert.deepEqual(await reserveReceipt(dir, key, request, { lock }), { replay: true, data });
+  }
+  for (const delta of [-1, 0, 1]) {
+    const key = "recovery" + delta;
+    // PID 99999999 exceeds pid_max on Linux and macOS, so this owner is dead.
+    const owner = { pid: 99999999, processToken: null, startedAt: new Date().toISOString() };
+    const dead = { version: 1, state: "pending", ...request, reservation: "dead", owner };
+    // Planned effects near the limit must not push the recovered receipt over it.
+    const planned = JSON.stringify({ ...dead, effects: "e".repeat(recordBytes - 400) });
+    writeFileSync(path(key), planned);
+    const completedAt = new Date().toISOString();
+    const data =
+      pad({ ...dead, state: "completed", completedAt, data: "" }) + "d".repeat(delta + 1);
+    const attempt = reserveReceipt(dir, key, request, { lock, recover: () => ({ data }) });
+    if (delta > 0) {
+      await assert.rejects(attempt, tooLarge);
+      assert.equal(readFileSync(path(key), "utf8"), planned);
+      continue;
+    }
+    assert.deepEqual(await attempt, { replay: true, data });
+    assert.equal(statSync(path(key)).size, recordBytes + delta);
+    assert.deepEqual(await reserveReceipt(dir, key, request, { lock }), { replay: true, data });
+  }
+});
+
+void test("records are written and read only through the shared writer and reader", () => {
+  for (const file of readdirSync(import.meta.dirname)) {
+    if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file === "files.ts") continue;
+    const source = readFileSync(join(import.meta.dirname, file), "utf8");
+    assert.doesNotMatch(source, /\batomicWrite\(|\bopenSync\(/u, file);
+    // process.ts reads /proc/<pid>/stat, a kernel file rather than a record.
+    if (file !== "process.ts") assert.doesNotMatch(source, /\breadFileSync\(/u, file);
+  }
 });
 
 void test("the sweep keeps pending and unreadable receipts and drops expired ones", async (t) => {

@@ -3,11 +3,11 @@ import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import {
-  atomicWrite,
   isTimestamp,
   readRecord,
   sweepTemporaries,
   unreadableRecord,
+  writeRecord,
 } from "./files.ts";
 import { ToolError } from "./output.ts";
 import { currentOwner, ownerAlive, parseOwner, type Owner } from "./process.ts";
@@ -131,7 +131,7 @@ function handle(
           "Stop applying effects for this key, then retry the same command.",
         );
       }
-      atomicWrite(path, text);
+      writeRecord(path, text);
       if (after !== undefined) closed = after;
     } finally {
       busy = false;
@@ -204,7 +204,7 @@ export async function reserveReceipt(
         "The receipt of key " + key + " changed " + attempts + " times while reserving it.",
         "Retry the same command.",
       );
-    if (atomicWrite(path, pending(), "create"))
+    if (writeRecord(path, pending(), "create"))
       return handle(path, key, reservation, pending, completed);
     const receipt = inspect(path, key, expected);
     if (receipt === undefined) continue;
@@ -241,12 +241,15 @@ export async function reserveReceipt(
       const current = inspect(path, key, expected);
       if (current?.state !== "pending" || ownerAlive(current.owner)) return undefined;
       const outcome = recover(current.effects);
-      // Keep fields that a newer writer may have added to the record.
+      // Keep fields that a newer writer may have added to the record. A
+      // completed receipt replays only its data, so drop the planned effects,
+      // as complete() does, to keep the record within the size limit.
       const text =
         outcome === undefined
           ? undefined
           : JSON.stringify({
               ...current.record,
+              effects: undefined,
               state: "completed",
               completedAt: new Date().toISOString(),
               data: outcome.data,
@@ -263,7 +266,7 @@ export async function reserveReceipt(
         rmSync(path, { force: true });
         return undefined;
       }
-      atomicWrite(path, text);
+      writeRecord(path, text);
       // Replay what was persisted, as later retries will.
       return { data: (JSON.parse(text) as { data?: unknown }).data };
     });

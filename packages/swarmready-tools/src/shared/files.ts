@@ -21,6 +21,10 @@ import { shellQuote, ToolError } from "./output.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+// Records are small. The reader refuses anything larger than this, so every
+// record writer checks the same limit first.
+export const recordBytes = 1 << 20;
+
 // The one reader for store and runtime records. It returns undefined only
 // when nothing is at path. A symlink, FIFO, directory or other non-regular
 // entry, an unreadable or oversized file, or bytes that are not UTF-8 throw
@@ -28,7 +32,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export function readOptional(
   path: string,
   invalid: (problem: string) => ToolError = (problem) => unreadableRecord(path, problem),
-  maxBytes = 1 << 20,
+  maxBytes = recordBytes,
 ): string | undefined {
   const irregular = path + " is not a regular file.";
   let fd: number;
@@ -139,6 +143,32 @@ export function sweepTemporaries(dir: string, now = Date.now(), maxAgeMs = 36000
     }
   }
   return count;
+}
+
+// The one writer for store and runtime records. A record the reader would
+// refuse is never written, so the previous state stays on disk.
+export function writeRecord(
+  path: string,
+  text: string,
+  mode: "replace" | "create" = "replace",
+  maxBytes = recordBytes,
+): boolean {
+  const size = Buffer.byteLength(text);
+  if (size > maxBytes)
+    throw new ToolError(
+      "EVIDENCE_INVALID_INPUT",
+      "The record " +
+        path +
+        " would take " +
+        size +
+        " bytes, over the " +
+        maxBytes +
+        "-byte limit.",
+      "Pass a smaller payload so the record fits in " +
+        maxBytes +
+        " bytes; keep large data in files and record their paths.",
+    );
+  return atomicWrite(path, text, mode);
 }
 
 // Records store UTC times exactly as Date#toISOString writes them.

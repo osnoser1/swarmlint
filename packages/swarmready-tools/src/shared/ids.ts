@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
-import { atomicWrite, readOptional } from "./files.ts";
+import { readOptional, writeRecord } from "./files.ts";
 import { shellQuote, ToolError } from "./output.ts";
+
+// A host ID is 32 hex digits; the reader and writer share this limit.
+const hostIdBytes = 64;
 
 export function hostId(root: string): string {
   const path = join(root, "host-id");
@@ -15,11 +18,11 @@ export function hostId(root: string): string {
         " " +
         shellQuote(path + ".invalid"),
     );
-  let id = readOptional(path, invalid, 64);
+  let id = readOptional(path, invalid, hostIdBytes);
   if (id === undefined) {
     const candidate = randomBytes(16).toString("hex");
-    if (atomicWrite(path, candidate, "create")) return candidate;
-    id = readOptional(path, invalid, 64);
+    if (writeRecord(path, candidate, "create", hostIdBytes)) return candidate;
+    id = readOptional(path, invalid, hostIdBytes);
   }
   if (id === undefined || !/^[a-f0-9]{32}$/u.test(id))
     throw invalid(path + " does not hold 32 lowercase hex digits.");
