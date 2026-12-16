@@ -1,6 +1,12 @@
+import { Buffer } from "node:buffer";
 import { existsSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
+import {
+  composePolicies,
+  createCoreSensitivityPolicy,
+  createSensitivityPolicy,
+} from "./src/evidence/guard/index.ts";
 import {
   atomicWrite,
   fingerprint,
@@ -15,6 +21,49 @@ import {
   ToolError,
   withMaintenanceLock,
 } from "./src/shared/index.ts";
+
+// Check the sensitivity guard with the same tables as the Node tests.
+function probeGuard(): void {
+  const guard = composePolicies(
+    createCoreSensitivityPolicy({ repo: "example", producer: "probe" }),
+    createSensitivityPolicy(
+      {
+        pathRules: [],
+        contentRules: [
+          { id: "probe.marker", matches: (window) => window.includes("custom marker") },
+        ],
+      },
+      { repo: "example", producer: "probe" },
+    ),
+  );
+  const pathDecision = guard.inspectPath("nested/.env");
+  if (
+    pathDecision.ok ||
+    pathDecision.ruleId !== "path.env" ||
+    !pathDecision.nextAction.includes("--allow-sensitive")
+  )
+    throw new Error("Check native sensitivity path rules and diagnostics.");
+
+  const archive = guard.inspector("archive");
+  archive.update(Buffer.from([0xfd, 0x37]));
+  archive.update(Buffer.from([0x7a, 0x58, 0x5a, 0x00]));
+  const archiveDecision = archive.finish();
+  if (archiveDecision.ok || archiveDecision.ruleId !== "content.archive.xz")
+    throw new Error("Check native sensitivity magic signatures.");
+
+  const sql = guard.inspector("query");
+  sql.update(Buffer.alloc(16 * 1024 - 2, 32));
+  sql.update(Buffer.from("INSERT INTO example VALUES (1);"));
+  const sqlDecision = sql.finish();
+  if (sqlDecision.ok || sqlDecision.ruleId !== "content.sql-insert")
+    throw new Error("Check native sensitivity signatures across windows.");
+
+  const marker = guard.inspector("notes");
+  marker.update(Buffer.from("custom marker"));
+  const markerDecision = marker.finish();
+  if (markerDecision.ok || markerDecision.ruleId !== "probe.marker")
+    throw new Error("Check native consumer sensitivity rules.");
+}
 
 // Modes: <root> exercises the runtime; contend <lock> expects LOCK_BUSY;
 // hold <lock> <ready> <release> keeps the lock until <release> exists.
@@ -61,4 +110,5 @@ if (mode === "contend") {
   const swept = sweepReceipts(dir);
   if (!second.replay || second.data !== "ok" || swept.removed !== 0 || swept.unreadable.length > 0)
     throw new Error("Check native receipt persistence.");
+  probeGuard();
 }
