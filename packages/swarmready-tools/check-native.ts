@@ -11,19 +11,34 @@ function targets(value: unknown): string[] {
 }
 
 // Gate every compiled bin and export, plus native-*probe.ts files that reach
-// shared helpers no entry uses yet.
-export function nativeEntries(dir: string): string[] {
+// shared helpers no entry uses yet. dist/<path>.js maps to src/<path>.ts, and
+// .mjs/.cjs map to .mts/.cts.
+export function nativeEntries(dir: string): { entries: string[]; problems: string[] } {
   const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
     bin?: unknown;
     exports?: unknown;
   };
   const entries = new Set<string>();
+  const problems: string[] = [];
   for (const target of [...targets(manifest.bin), ...targets(manifest.exports)]) {
-    const match = /^\.\/dist\/(.+)\.js$/u.exec(target);
-    if (match !== null) entries.add("src/" + match[1] + ".ts");
+    const path = target.replace(/^\.\//u, "");
+    if (!/\.[cm]?js$/u.test(path)) continue;
+    const match = /^dist\/(.+)\.([cm]?)js$/u.exec(path);
+    if (match === null) {
+      problems.push(
+        "package.json target " + target + " has no source mapping. Point it at dist/<path>.js.",
+      );
+      continue;
+    }
+    const entry = "src/" + match[1] + "." + match[2] + "ts";
+    if (existsSync(join(dir, entry))) entries.add(entry);
+    else
+      problems.push(
+        "package.json target " + target + " needs " + entry + ". Add it or fix the target.",
+      );
   }
   for (const name of readdirSync(dir)) if (/^native-.*probe\.ts$/u.test(name)) entries.add(name);
-  return [...entries].sort();
+  return { entries: [...entries].sort(), problems };
 }
 
 // pnpm can restore scriptc from its side-effects cache without rerunning the
@@ -60,12 +75,8 @@ export function scriptcProblems(dir: string): { compiler: string; problems: stri
 if (import.meta.main) {
   const dir = import.meta.dirname;
   const { compiler, problems } = scriptcProblems(dir);
-  const entries = nativeEntries(dir);
-  for (const entry of entries)
-    if (!existsSync(join(dir, entry)))
-      problems.push(
-        entry + " has no source for its package.json target. Add it or fix the target.",
-      );
+  const { entries, problems: targetProblems } = nativeEntries(dir);
+  problems.push(...targetProblems);
   if (problems.length === 0) {
     const flags = ["--node-islands", "off", "--fail-on", "divergences"];
     const results = await Promise.all(

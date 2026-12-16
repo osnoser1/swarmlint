@@ -98,6 +98,16 @@ export function sweepTemporaries(dir: string, now = Date.now(), maxAgeMs = 36000
   return count;
 }
 
+// Records store UTC times exactly as Date#toISOString writes them.
+export function isTimestamp(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === value
+  );
+}
+
 export function unreadableRecord(path: string): ToolError {
   return new ToolError(
     "UNREADABLE_RECORD",

@@ -23,22 +23,40 @@ void test("entries come from compiled bins, exports and native probes", (t) => {
   write(
     join(dir, "package.json"),
     JSON.stringify({
-      bin: { tool: "./dist/cli.js", "tool-a": "./dist/aliases/a.js" },
+      bin: { tool: "./dist/cli.js", "tool-a": "dist/aliases/a.js" },
       exports: {
         "./package.json": "./package.json",
         "./lib": { types: "./dist/lib/index.d.ts", default: "./dist/lib/index.js" },
+        "./sub": "./dist/sub.mjs",
+        "./legacy": "./lib/legacy.js",
+        "./gone": "./dist/gone.js",
       },
     }),
   );
-  for (const name of ["native-probe.ts", "native-lib-probe.ts", "native-smoke.ts"])
-    write(join(dir, name), "");
-  assert.deepEqual(nativeEntries(dir), [
-    "native-lib-probe.ts",
+  for (const name of [
     "native-probe.ts",
-    "src/aliases/a.ts",
+    "native-lib-probe.ts",
+    "native-smoke.ts",
     "src/cli.ts",
+    "src/aliases/a.ts",
     "src/lib/index.ts",
-  ]);
+    "src/sub.mts",
+  ])
+    write(join(dir, name), "");
+  assert.deepEqual(nativeEntries(dir), {
+    entries: [
+      "native-lib-probe.ts",
+      "native-probe.ts",
+      "src/aliases/a.ts",
+      "src/cli.ts",
+      "src/lib/index.ts",
+      "src/sub.mts",
+    ],
+    problems: [
+      "package.json target ./lib/legacy.js has no source mapping. Point it at dist/<path>.js.",
+      "package.json target ./dist/gone.js needs src/gone.ts. Add it or fix the target.",
+    ],
+  });
 });
 
 void test("a scriptc helper without the execute bit fails with the rebuild command", (t) => {

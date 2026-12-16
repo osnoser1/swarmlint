@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+import { isTimestamp } from "./files.ts";
+
 export interface Owner {
   pid: number;
   processToken: string | null;
@@ -8,13 +10,17 @@ export interface Owner {
 }
 
 // The start time tells a live owner apart from a process that reused its PID.
-export function processToken(pid: number): string | null {
+// Fixed TZ and locale keep the macOS token equal across callers.
+export function processToken(
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
   try {
-    if (process.platform === "darwin")
+    if (platform === "darwin")
       return (
         execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
           encoding: "utf8",
-          env: { ...process.env, LC_ALL: "C" },
+          env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
           stdio: ["ignore", "pipe", "ignore"],
         }).trim() || null
       );
@@ -38,8 +44,7 @@ export function parseOwner(value: unknown): Owner | undefined {
   const { pid, processToken: token, startedAt } = value as Record<string, unknown>;
   // A zero or negative PID would address a process group.
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
-  if ((typeof token !== "string" && token !== null) || typeof startedAt !== "string")
-    return undefined;
+  if ((typeof token !== "string" && token !== null) || !isTimestamp(startedAt)) return undefined;
   return { pid, processToken: token, startedAt };
 }
 

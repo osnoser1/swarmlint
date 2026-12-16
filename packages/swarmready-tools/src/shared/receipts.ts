@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { atomicWrite, readRecord, sweepTemporaries, unreadableRecord } from "./files.ts";
+import {
+  atomicWrite,
+  isTimestamp,
+  readRecord,
+  sweepTemporaries,
+  unreadableRecord,
+} from "./files.ts";
 import { ToolError } from "./output.ts";
 import { currentOwner, ownerAlive, parseOwner, type Owner } from "./process.ts";
 
@@ -30,7 +36,8 @@ export interface ReserveOptions {
   lock<T>(work: () => T): Promise<T>;
   // Called under the lock for a pending receipt whose owner died. Return
   // { data } if its planned effects were applied, or nothing after undoing them.
-  recover?(effects: unknown): { data: unknown } | undefined;
+  // Without it, the receipt stays and the call fails with EVIDENCE_RECOVERY_REQUIRED.
+  recover?: (effects: unknown) => { data: unknown } | undefined;
 }
 
 type Receipt =
@@ -45,7 +52,7 @@ function parse(path: string): Receipt | undefined {
     const owner = parseOwner(record.owner);
     if (state === "pending" && owner !== undefined)
       return { state, command, fingerprint: hash, owner, effects: record.effects };
-    if (state === "completed" && typeof completedAt === "string")
+    if (state === "completed" && isTimestamp(completedAt))
       return { state, command, fingerprint: hash, completedAt, data: record.data };
   }
   throw unreadableRecord(path);
@@ -118,11 +125,23 @@ export async function reserveReceipt(
           receipt.owner.pid +
           ".",
       );
+    // The dead owner may have applied effects; deleting its receipt would repeat them.
+    const { recover } = options;
+    if (recover === undefined)
+      throw new ToolError(
+        "EVIDENCE_RECOVERY_REQUIRED",
+        "Key " +
+          key +
+          " was reserved by PID " +
+          receipt.owner.pid +
+          ", which exited before completing; its effects are unresolved.",
+        "Run swarmready evidence reconcile --apply, then retry the same command.",
+      );
     const recovered = await options.lock(() => {
       // Only lock holders remove another owner's receipt, so it stays put here.
       const current = inspect(path, key, request);
       if (current?.state !== "pending" || ownerAlive(current.owner)) return undefined;
-      const outcome = options.recover?.(current.effects);
+      const outcome = recover(current.effects);
       if (outcome === undefined) rmSync(path, { force: true });
       else {
         // Keep fields that a newer writer may have added to the record.

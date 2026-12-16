@@ -9,6 +9,7 @@ import {
   envelope,
   fingerprint,
   hostId,
+  processToken,
   readOptional,
   requirePlatform,
   reserveReceipt,
@@ -108,18 +109,48 @@ void test("the sweep keeps pending and unreadable receipts and drops expired one
   await assert.rejects(reserveReceipt(dir, "unreadable", request, { lock }), {
     code: "UNREADABLE_RECORD",
   });
+  // Timestamps must match Date#toISOString exactly, or the record is unreadable.
+  const badTimes = [
+    "1",
+    "not-a-date",
+    "2026-02-30T00:00:00.000Z",
+    "2026-12-16T22:00:00.000+01:00",
+  ].map((completedAt, index) => {
+    const path = join(dir, fingerprint("time" + index) + ".json");
+    const record = { version: 1, state: "completed", ...request, completedAt, data: null };
+    writeFileSync(path, JSON.stringify(record));
+    return path;
+  });
+  const badOwner = join(dir, fingerprint("owner") + ".json");
+  const owner = { pid: 1, processToken: null, startedAt: "yesterday" };
+  writeFileSync(badOwner, JSON.stringify({ version: 1, state: "pending", ...request, owner }));
   const leftover = join(dir, ".x.json.00000000-0000-0000-0000-000000000000.tmp");
   writeFileSync(leftover, "");
   utimesSync(leftover, 0, 0);
   const now = Date.now() + 7 * 86400000;
   const early = sweepReceipts(dir, { now: now - 60000 });
   assert.equal(early.removed, 0);
-  assert.deepEqual(early.unreadable.toSorted(), [future, unreadable].sort());
-  assert.equal(sweepReceipts(dir, { now }).removed, 1);
+  assert.deepEqual(early.unreadable.toSorted(), [future, unreadable, ...badTimes, badOwner].sort());
+  assert.equal(sweepReceipts(dir, { now: now + 365 * 86400000 }).removed, 1);
   assert.deepEqual(
     readdirSync(dir).filter((name) => name.endsWith(".json")).length,
-    3,
-    "pending, unreadable and future receipts remain",
+    8,
+    "pending and unreadable receipts remain",
   );
   assert.ok(!readdirSync(dir).some((name) => name.endsWith(".tmp")));
+});
+
+void test("process tokens do not depend on the caller's time zone", (t) => {
+  const zone = process.env.TZ;
+  t.after(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+  // Exercise the macOS ps branch, which formats the start time in local time.
+  const tokens = ["UTC", "Asia/Tokyo", "America/Los_Angeles"].map((tz) => {
+    process.env.TZ = tz;
+    return processToken(process.pid, "darwin");
+  });
+  assert.match(tokens[0] ?? "", /\d\d:\d\d:\d\d/u, "ps -o lstart= reports a start time");
+  assert.equal(new Set(tokens).size, 1, tokens.join(" | "));
 });
