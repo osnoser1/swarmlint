@@ -19,7 +19,14 @@ const quiet = { status: 0, stdout: "", stderr: "" };
 type Files = Record<string, string | object>;
 
 function git(cwd: string, ...args: string[]): void {
-  assert.deepEqual(runCommand("git", args, cwd), quiet);
+  assert.deepEqual(
+    runCommand(
+      "git",
+      ["-c", "user.name=Test", "-c", "user.email=noreply@example.invalid", ...args],
+      cwd,
+    ),
+    quiet,
+  );
 }
 
 async function commit(cwd: string, files: Files): Promise<void> {
@@ -29,16 +36,7 @@ async function commit(cwd: string, files: Files): Promise<void> {
     await writeFile(file, typeof contents === "string" ? contents : JSON.stringify(contents));
   }
   git(cwd, "add", ".");
-  git(
-    cwd,
-    "-c",
-    "user.email=noreply@example.invalid",
-    "-c",
-    "user.name=Test",
-    "commit",
-    "-qm",
-    "fixture",
-  );
+  git(cwd, "commit", "-qm", "fixture");
 }
 
 async function repository(t: TestContext, base: Files): Promise<string> {
@@ -220,16 +218,7 @@ void test("allows a first config but fails when an existing config is removed", 
   assert.deepEqual(check(cwd), quiet);
   git(cwd, "branch", "-f", "main", "HEAD");
   await rm(join(cwd, config));
-  git(
-    cwd,
-    "-c",
-    "user.email=noreply@example.invalid",
-    "-c",
-    "user.name=Test",
-    "commit",
-    "-qam",
-    "remove config",
-  );
+  git(cwd, "commit", "-qam", "remove config");
   const result = check(cwd);
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /^.*Restore[^\n]+\n$/u);
@@ -315,16 +304,7 @@ void test("finds nested configs in a tree with more than 1 MiB of tracked path n
       `100644 ${blob}\tfixtures/large-tree/generated/source-file-with-a-long-name-${index}.txt\n`,
   ).join("");
   assert.deepEqual(runCommand("git", ["update-index", "--index-info"], cwd, files), quiet);
-  git(
-    cwd,
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=noreply@example.invalid",
-    "commit",
-    "-qm",
-    "large tree",
-  );
+  git(cwd, "commit", "-qm", "large tree");
   assert.deepEqual(check(cwd), quiet);
 });
 
@@ -490,16 +470,7 @@ void test("reports #295 and keeps its approval after rebasing over an unrelated 
   git(cwd, "switch", "-q", "main");
   await commit(cwd, withOverrides(unrelated, docs, legacy, general));
   git(cwd, "switch", "-q", "change");
-  git(
-    cwd,
-    "-c",
-    "user.email=noreply@example.invalid",
-    "-c",
-    "user.name=Test",
-    "rebase",
-    "-q",
-    "main",
-  );
+  git(cwd, "rebase", "-q", "main");
   assert.deepEqual(check(cwd), applied(file, change, reason));
 });
 
