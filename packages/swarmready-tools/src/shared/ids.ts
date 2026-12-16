@@ -6,21 +6,23 @@ import { shellQuote, ToolError } from "./output.ts";
 
 export function hostId(root: string): string {
   const path = join(root, "host-id");
-  let id = readOptional(path);
-  if (id === undefined) {
-    const candidate = randomBytes(16).toString("hex");
-    if (atomicWrite(path, candidate, "create")) return candidate;
-    id = readOptional(path);
-  }
-  if (id === undefined || !/^[a-f0-9]{32}$/u.test(id))
-    throw new ToolError(
+  const invalid = (problem: string) =>
+    new ToolError(
       "INVALID_HOST_ID",
-      path + " does not hold 32 lowercase hex digits.",
+      problem,
       "Move it aside to create a new host identity: mv " +
         shellQuote(path) +
         " " +
         shellQuote(path + ".invalid"),
     );
+  let id = readOptional(path, invalid, 64);
+  if (id === undefined) {
+    const candidate = randomBytes(16).toString("hex");
+    if (atomicWrite(path, candidate, "create")) return candidate;
+    id = readOptional(path, invalid, 64);
+  }
+  if (id === undefined || !/^[a-f0-9]{32}$/u.test(id))
+    throw invalid(path + " does not hold 32 lowercase hex digits.");
   return id;
 }
 

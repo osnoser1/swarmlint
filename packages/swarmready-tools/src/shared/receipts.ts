@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -54,19 +54,7 @@ type Receipt =
   | (ReceiptRequest & { state: "completed"; completedAt: string; data?: unknown });
 
 function parse(path: string): Receipt | undefined {
-  // lstat tells a receipt that vanished from an entry that can never be one.
-  // Reading a symlink would follow it, and reading a FIFO would block.
-  let record: Record<string, unknown> | undefined;
-  try {
-    if (!lstatSync(path).isFile()) throw unreadableRecord(path, path + " is not a regular file.");
-    record = readRecord(path);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return undefined;
-    if (code === "EACCES" || code === "EPERM")
-      throw unreadableRecord(path, "Cannot read " + path + ".");
-    throw error;
-  }
+  const record = readRecord(path);
   if (record === undefined) return undefined;
   const { state, command, fingerprint: hash, completedAt, reservation, effects } = record;
   // Any owner or timestamp present must be valid, whatever the state, so a

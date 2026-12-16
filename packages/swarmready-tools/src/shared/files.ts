@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
+  fstatSync,
   fsyncSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -16,12 +19,52 @@ import { basename, dirname, join } from "node:path";
 
 import { shellQuote, ToolError } from "./output.ts";
 
-export function readOptional(path: string): string | undefined {
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// The one reader for store and runtime records. It returns undefined only
+// when nothing is at path. A symlink, FIFO, directory or other non-regular
+// entry, an unreadable or oversized file, or bytes that are not UTF-8 throw
+// invalid(problem), so callers report the record instead of using it.
+export function readOptional(
+  path: string,
+  invalid: (problem: string) => ToolError = (problem) => unreadableRecord(path, problem),
+  maxBytes = 1 << 20,
+): string | undefined {
+  const irregular = path + " is not a regular file.";
+  let fd: number;
   try {
-    return readFileSync(path, "utf8");
+    if (!lstatSync(path).isFile()) throw invalid(irregular);
+    // An entry swapped in after lstat is neither followed nor waited on.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if (error instanceof ToolError) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    if (code === "ELOOP") throw invalid(irregular);
+    if (code === "EACCES" || code === "EPERM") throw invalid("Cannot read " + path + ".");
     throw error;
+  }
+  try {
+    // Writers replace records by rename, so the descriptor may name a newer
+    // file than lstat saw; what matters is that it is a regular file.
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw invalid(irregular);
+    if (stat.size > maxBytes) throw invalid(path + " is larger than " + maxBytes + " bytes.");
+    const bytes = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    for (;;) {
+      const read = readSync(fd, bytes, length, bytes.length - length, null);
+      if (read === 0) break;
+      length += read;
+      if (length > stat.size) throw invalid(path + " grew while it was read.");
+    }
+    try {
+      return utf8.decode(bytes.subarray(0, length));
+    } catch {
+      throw invalid(path + " is not valid UTF-8.");
+    }
+  } finally {
+    closeSync(fd);
   }
 }
 
