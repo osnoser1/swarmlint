@@ -1,35 +1,29 @@
 import { magicRules } from "./magic.ts";
 import { pathRules } from "./paths.ts";
-import {
-  createSensitivityPolicy,
-  type SensitivityContext,
-  type SensitivityPolicy,
-} from "./policy.ts";
+import { createSensitivityPolicy, type SensitivityPolicy } from "./policy.ts";
 import { textRules } from "./text.ts";
 
 export {
   composePolicies,
   createSensitivityPolicy,
-  RestrictedEvidenceError,
+  EVIDENCE_SENSITIVE_REFUSED,
   type ContentRule,
+  type HeaderRule,
   type PathRule,
   type RestrictedEvidence,
-  type SensitivityContext,
   type SensitivityInspector,
   type SensitivityPolicy,
   type SensitivityResult,
   type SensitivityRules,
 } from "./policy.ts";
 
-export function createCoreSensitivityPolicy(context: SensitivityContext): SensitivityPolicy {
-  return createSensitivityPolicy(
-    {
-      pathRules: pathRules.map((rule) => ({
-        id: rule.id,
-        matches: (relpath) => rule.matches(relpath.toLowerCase()),
-      })),
-      contentRules: [...magicRules, ...textRules],
-    },
-    context,
-  );
+export function createCoreSensitivityPolicy(): SensitivityPolicy {
+  return createSensitivityPolicy({
+    pathRules: pathRules.map((rule) => ({
+      ...rule,
+      matches: (relpath) => rule.matches(relpath.toLowerCase()),
+    })),
+    headerRules: magicRules,
+    contentRules: textRules,
+  });
 }

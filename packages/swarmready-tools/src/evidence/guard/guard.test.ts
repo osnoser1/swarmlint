@@ -1,138 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { composePolicies, createCoreSensitivityPolicy, createSensitivityPolicy } from "./index.ts";
+import { allowedMedia, paths, signatures } from "../../test/guard-fixtures.ts";
+import {
+  composePolicies,
+  createCoreSensitivityPolicy,
+  createSensitivityPolicy,
+  EVIDENCE_SENSITIVE_REFUSED,
+} from "./index.ts";
 
-const context = { repo: "example", producer: "test" };
-const policy = createCoreSensitivityPolicy(context);
-
-const paths = [
-  ["path.env", "nested/.ENV.local", "nested/env.local"],
-  ["path.secrets", "nested/.secrets/token", "nested/.secrets-example/token"],
-  ...["key", "pem", "p12", "pfx", "jks", "keystore"].map((ext) => [
-    "path.private-key",
-    "nested/file." + ext,
-    "nested/file." + ext + ".txt",
-  ]),
-  ...["PG_VERSION", "pg_wal", "WiredTiger", "mongod.lock"].map((name) => [
-    "path.database",
-    "nested/" + name,
-    "nested/" + name + ".txt",
-  ]),
-  ["path.database", "nested/pg_wal/0001", "nested/pg_wal-doc/0001"],
-  ...["sqlite", "sqlite3", "sqlite-wal", "sqlite-shm", "db-wal", "dump", "bak", "sql", "bson"].map(
-    (ext) => ["path.database", "nested/file." + ext, "nested/" + ext + ".txt"],
-  ),
-  ...["zip", "tar", "gz", "bz2", "xz", "zst", "7z", "rar", "age", "gpg"].map((ext) => [
-    "path.opaque",
-    "nested/file." + ext,
-    "nested/file." + ext + ".txt",
-  ]),
-  ...[
-    "docx",
-    "docm",
-    "dotx",
-    "dotm",
-    "xlsx",
-    "xlsm",
-    "xlsb",
-    "xltx",
-    "xltm",
-    "xlam",
-    "pptx",
-    "pptm",
-    "potx",
-    "potm",
-    "ppsx",
-    "ppsm",
-    "ppam",
-  ].map((ext) => ["path.opaque", "report." + ext, "report." + ext + ".txt"]),
-] as const;
-
-const signatures = [
-  ["content.postgres-binary", "PGDMP", "xPGDMP", true],
-  ["content.sqlite", "SQLite format 3\0", "xSQLite format 3\0", true],
-  ["content.archive.zip", "PK\x03\x04", "PK\x03\x05", true],
-  ["content.archive.zip", "PK\x05\x06", "PK\x05\x00", true],
-  ["content.archive.zip", "PK\x07\x08", "PK\x07\x00", true],
-  ["content.archive.tar", " ".repeat(257) + "ustar\0", " ".repeat(256) + "ustar\0", true],
-  ["content.archive.tar", " ".repeat(257) + "ustar ", " ".repeat(257) + "ustarb", true],
-  ["content.archive.gzip", "\x1f\x8b\x08", "\x1f\x8b\x00", true],
-  ["content.archive.bzip2", "BZh9", "BZh0", true],
-  ["content.archive.xz", "\xfd7zXZ\0", "\xfd7zXY\0", true],
-  ["content.archive.zstd", "\x28\xb5\x2f\xfd", "\x28\xb5\x2f\xfc", true],
-  ["content.archive.zstd", "\x5f\x2a\x4d\x18", "\x60\x2a\x4d\x18", true],
-  ["content.archive.7zip", "7z\xbc\xaf\x27\x1c", "7z\xbc\xaf\x27\x00", true],
-  ["content.archive.rar", "Rar!\x1a\x07\x00", "Rar!\x1a\x07\x02", true],
-  ["content.archive.rar", "Rar!\x1a\x07\x01\x00", "Rar!\x1a\x07\x01\x02", true],
-  ["content.archive.age", "age-encryption.org/v1\n", "age-encryption.org/v10\n", true],
-  [
-    "content.archive.age",
-    "-----BEGIN AGE ENCRYPTED FILE-----",
-    "-----END AGE ENCRYPTED FILE-----",
-    true,
-  ],
-  [
-    "content.archive.openpgp",
-    "-----BEGIN PGP MESSAGE-----",
-    "-----BEGIN PGP PUBLIC KEY BLOCK-----",
-    true,
-  ],
-  ["content.archive.openpgp", "\x84\x0c\x03", "\x84\x0c\x02", true],
-  ["content.archive.openpgp", "\xc3\xff\x00\x00\x01\x00\x04", "\xc3\xff\x00\x00\x01\x00\x02", true],
-  ["content.postgres-dump", "-- PostgreSQL database dump", "-- PostgreSQL database backup", false],
-  [
-    "content.postgres-dump",
-    "-- PostgreSQL database cluster dump",
-    "-- PostgreSQL database cluster backup",
-    false,
-  ],
-  ["content.mysql-dump", "-- MySQL dump 10.13", "-- MySQL backup", false],
-  [
-    "content.sql-copy",
-    'COPY public.items ("value")\nFROM stdin;',
-    "COPY public.items TO stdout;",
-    false,
-  ],
-  ["content.sql-insert", "INSERT INTO items (x) VALUES (", "INSERT INTO items SELECT x", false],
-  [
-    "content.sql-insert",
-    'insert into "odd;table" values (',
-    "INSERT INTO items DEFAULT VALUES;",
-    false,
-  ],
-  ["content.database-uri", "postgresql://demo:p%40ss@example/db", "postgresql://example/db", false],
-  [
-    "content.database-uri",
-    "mongodb+srv://demo:p%40ss@example/db",
-    "https://demo:pass@example/db",
-    false,
-  ],
-  ["content.database-uri", "redis://:token@example/0", "redis://example/0", false],
-  [
-    "content.pem-private-key",
-    "-----BEGIN ENCRYPTED PRIVATE KEY-----",
-    "-----BEGIN PUBLIC KEY-----",
-    false,
-  ],
-  [
-    "content.pem-private-key",
-    "-----BEGIN OPENSSH PRIVATE KEY-----",
-    "-----BEGIN CERTIFICATE-----",
-    false,
-  ],
-  ["content.pem-private-key", "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", false],
-] as const;
-
-const allowedMedia = [
-  ["png", "\x89PNG\r\n\x1a\n"],
-  ["jpeg", "\xff\xd8\xff\xe0"],
-  ["webp", "RIFF\x18\0\0\0WEBP"],
-  ["gif", "GIF89a"],
-  ["mp4", "\0\0\0\x18ftypmp42"],
-  ["webm", "\x1a\x45\xdf\xa3"],
-  ["pdf", "%PDF-1.7\n"],
-] as const;
+const policy = createCoreSensitivityPolicy();
 
 function inspect(chunks: Uint8Array[]) {
   const inspector = policy.inspector("artifact.txt");
@@ -159,6 +36,9 @@ for (const [ruleId, positive, negative, atStart] of signatures) {
       assert.equal(result.ok ? undefined : result.ruleId, ruleId);
     }
     assert.deepEqual(inspect([Buffer.from(negative, "latin1")]), { ok: true });
+    if (atStart) {
+      assert.deepEqual(inspect([Buffer.from("x"), signature]), { ok: true });
+    }
   });
 }
 
@@ -186,8 +66,7 @@ void test("refuses Office and Playwright archives with unpacking guidance", () =
     inspect([Buffer.from("PK\x03\x04")]),
   ]) {
     assert.equal(result.ok, false);
-    assert.match(result.nextAction, /^# Unpack the archive and put the files uncompressed\./u);
-    assert.equal(result.code, "EVIDENCE_SENSITIVE_REFUSED");
+    assert.equal(result.alternative, "Unpack the archive and put the files uncompressed.");
     assert.equal(result.version, 1);
   }
 });
@@ -195,21 +74,18 @@ void test("refuses Office and Playwright archives with unpacking guidance", () =
 void test("scans late signatures and accepts a large file in bounded windows", () => {
   const chunk = Buffer.alloc(2 * 1024 * 1024, 32);
   let maxWindow = 0;
-  const consumer = createSensitivityPolicy(
-    {
-      pathRules: [],
-      contentRules: [
-        {
-          id: "consumer.measure-window",
-          matches(window) {
-            maxWindow = Math.max(maxWindow, window.length);
-            return false;
-          },
+  const consumer = createSensitivityPolicy({
+    pathRules: [],
+    contentRules: [
+      {
+        id: "consumer.measure-window",
+        matches(window) {
+          maxWindow = Math.max(maxWindow, window.length);
+          return false;
         },
-      ],
-    },
-    context,
-  );
+      },
+    ],
+  });
   const inspector = composePolicies(policy, consumer).inspector("large.txt");
   for (let i = 0; i < 16; i++) inspector.update(chunk);
   assert.equal(inspector.finish().ok, true);
@@ -221,15 +97,16 @@ void test("scans late signatures and accepts a large file in bounded windows", (
 });
 
 void test("core refusals survive composition and consumer rules can refuse paths and content", () => {
-  const consumer = createSensitivityPolicy(
-    {
-      pathRules: [{ id: "consumer.path", matches: (path) => path.endsWith(".custom") }],
-      contentRules: [
-        { id: "consumer.text", matches: (window) => window.includes("consumer marker") },
-      ],
-    },
-    context,
-  );
+  const consumer = createSensitivityPolicy({
+    pathRules: [{ id: "consumer.path", matches: (path) => path.endsWith(".custom") }],
+    contentRules: [
+      {
+        id: "consumer.text",
+        alternative: "Replace the private marker.",
+        matches: (window) => window.includes("consumer marker"),
+      },
+    ],
+  });
   const combined = composePolicies(policy, consumer);
   for (const [path, rule] of [
     [".env", "path.env"],
@@ -242,25 +119,117 @@ void test("core refusals survive composition and consumer rules can refuse paths
   inspector.update(Buffer.from("consumer "));
   inspector.update(Buffer.from("marker"));
   const result = inspector.finish();
-  assert.equal(result.ok ? undefined : result.ruleId, "consumer.text");
+  assert.equal(result.ok, false);
+  assert.equal(result.ruleId, "consumer.text");
+  assert.equal(result.alternative, "Replace the private marker.");
   const core = combined.inspector("file.txt");
   core.update(Buffer.from("PGDMP"));
   assert.equal(core.finish().ok, false);
 });
 
-void test("refusal supplies a shell-quoted manual override for one source file", () => {
-  const policy = createCoreSensitivityPolicy({
-    repo: "example' repo",
-    producer: "example producer",
-    sourcePath: () => "-a'$HOME.sql",
+void test("the same policy returns context-free decisions with a stable refusal code", () => {
+  assert.equal(EVIDENCE_SENSITIVE_REFUSED, "EVIDENCE_SENSITIVE_REFUSED");
+  assert.deepEqual(policy.inspectPath("stage/bad.sql"), {
+    ok: false,
+    version: 1,
+    file: "stage/bad.sql",
+    ruleId: "path.database",
+    alternative: "Drop the file from the submission or keep it ephemeral in the worktree.",
   });
-  const result = policy.inspectPath("stage/bad.sql");
-  assert.equal(result.ok, false);
-  assert.equal(result.file, "stage/bad.sql");
-  assert.match(result.nextAction, /^# Drop the file/u);
+  assert.deepEqual(policy.inspector("stage/bad.sql").finish(), policy.inspectPath("stage/bad.sql"));
+});
+
+void test("rejects known binary magic on update and remembers the decision", () => {
+  const inspector = composePolicies(
+    policy,
+    createSensitivityPolicy({ pathRules: [], contentRules: [] }),
+  ).inspector("partial.bin");
+  assert.equal(inspector.update(Buffer.from("PGD")), undefined);
+  const early = inspector.update(Buffer.from("MP"));
+  assert.ok(early);
+  assert.equal(early.ruleId, "content.postgres-binary");
+  assert.equal(inspector.update(Buffer.from("more")), early);
+  assert.equal(inspector.finish(), early);
+});
+
+void test("detects SQLite sidecars with names that do not identify the database engine", () => {
+  const cases = [
+    ["Default/Cookies-journal", "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", "content.sqlite-journal"],
+    ["Default/Cookies-wal", "\x37\x7f\x06\x82", "content.sqlite-wal"],
+    ["Default/Cookies-wal", "\x37\x7f\x06\x83", "content.sqlite-wal"],
+  ] as const;
+  for (const [file, header, ruleId] of cases) {
+    assert.equal(policy.inspectPath(file).ok, true);
+    const inspector = policy.inspector(file);
+    const refusal = inspector.update(Buffer.from(header, "latin1"));
+    assert.ok(refusal);
+    assert.equal(refusal.file, file);
+    assert.equal(refusal.ruleId, ruleId);
+  }
+});
+
+void test("rules provide recovery tailored to the restricted material", () => {
+  const encrypted = inspect([Buffer.from("\n-----BEGIN PGP MESSAGE-----")]);
+  assert.equal(encrypted.ok, false);
   assert.equal(
-    result.nextAction.split("\n")[1],
-    String.raw`swarmready evidence put './-a'\''$HOME.sql' --repo 'example'\'' repo' --producer 'example producer' --allow-sensitive --reason "<why>"`,
+    encrypted.alternative,
+    "Keep the encrypted file ephemeral or submit sanitized, unencrypted files.",
   );
-  assert.equal(policy.inspector("stage/bad.sql").finish().ok, false);
+  const credentials = inspect([Buffer.from("postgresql://u:secret@db/app")]);
+  assert.equal(credentials.ok, false);
+  assert.equal(
+    credentials.alternative,
+    "Redact the database credentials and submit the sanitized file.",
+  );
+});
+
+void test("preserves the first consumer refusal returned on update", () => {
+  const refusal = {
+    ok: false,
+    version: 1,
+    file: "output",
+    ruleId: "consumer.early",
+    alternative: "Drop the marker.",
+  } as const;
+  const inspector = composePolicies(policy, {
+    inspectPath: () => ({ ok: true }),
+    inspector: () => ({ update: () => refusal, finish: () => ({ ok: true }) }),
+  }).inspector("output");
+  assert.equal(inspector.update(Buffer.from("x")), refusal);
+  assert.equal(inspector.update(Buffer.from("PGDMP")), refusal);
+  assert.equal(inspector.finish(), refusal);
+});
+
+void test("applies the configured overlap to a bounded consumer regex", () => {
+  const maxPatternBytes = 8;
+  let maxWindow = 0;
+  const consumer = createSensitivityPolicy({
+    maxPatternBytes,
+    pathRules: [],
+    contentRules: [
+      {
+        id: "consumer.regex",
+        matches(window) {
+          maxWindow = Math.max(maxWindow, window.length);
+          return /marker/iu.test(window);
+        },
+      },
+    ],
+  }).inspector("notes");
+  consumer.update(Buffer.alloc(16 * 1024 - 3, 32));
+  consumer.update(Buffer.from("MAR"));
+  const refusal = consumer.update(Buffer.from("KER" + " ".repeat(16 * 1024 - 3)));
+  assert.equal(maxWindow, 16 * 1024 + maxPatternBytes);
+  assert.equal(refusal?.ruleId, "consumer.regex");
+  assert.equal(consumer.finish(), refusal);
+  assert.throws(
+    () => createSensitivityPolicy({ pathRules: [], contentRules: [], maxPatternBytes: 0 }),
+    RangeError,
+  );
+});
+
+void test("disambiguates a parameter split after the percent sign", () => {
+  const prefix = "INSERT INTO items VALUES (%";
+  const first = Buffer.from(" ".repeat(16 * 1024 - prefix.length) + prefix);
+  assert.deepEqual(inspect([first, Buffer.from("s)")]), { ok: true });
 });

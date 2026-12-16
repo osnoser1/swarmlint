@@ -21,48 +21,56 @@ import {
   ToolError,
   withMaintenanceLock,
 } from "./src/shared/index.ts";
+import { allowedMedia, paths, signatures } from "./src/test/guard-fixtures.ts";
 
 // Check the sensitivity guard with the same tables as the Node tests.
 function probeGuard(): void {
   const guard = composePolicies(
-    createCoreSensitivityPolicy({ repo: "example", producer: "probe" }),
-    createSensitivityPolicy(
-      {
-        pathRules: [],
-        contentRules: [
-          { id: "probe.marker", matches: (window) => window.includes("custom marker") },
-        ],
-      },
-      { repo: "example", producer: "probe" },
-    ),
+    createCoreSensitivityPolicy(),
+    createSensitivityPolicy({
+      pathRules: [],
+      contentRules: [{ id: "probe.marker", matches: (window) => window.includes("custom marker") }],
+    }),
   );
-  const pathDecision = guard.inspectPath("nested/.env");
-  if (
-    pathDecision.ok ||
-    pathDecision.ruleId !== "path.env" ||
-    !pathDecision.nextAction.includes("--allow-sensitive")
-  )
-    throw new Error("Check native sensitivity path rules and diagnostics.");
 
-  const archive = guard.inspector("archive");
-  archive.update(Buffer.from([0xfd, 0x37]));
-  archive.update(Buffer.from([0x7a, 0x58, 0x5a, 0x00]));
-  const archiveDecision = archive.finish();
-  if (archiveDecision.ok || archiveDecision.ruleId !== "content.archive.xz")
-    throw new Error("Check native sensitivity magic signatures.");
+  for (const [ruleId, positive, negative] of paths) {
+    const decision = guard.inspectPath(positive);
+    if (decision.ok || decision.ruleId !== ruleId || !guard.inspectPath(negative).ok)
+      throw new Error("Check native sensitivity path rule " + ruleId + " on " + positive + ".");
+  }
 
-  const sql = guard.inspector("query");
-  sql.update(Buffer.alloc(16 * 1024 - 2, 32));
-  sql.update(Buffer.from("INSERT INTO example VALUES (1);"));
-  const sqlDecision = sql.finish();
-  if (sqlDecision.ok || sqlDecision.ruleId !== "content.sql-insert")
-    throw new Error("Check native sensitivity signatures across windows.");
+  for (const [ruleId, positive, negative, atStart] of signatures) {
+    const inspector = guard.inspector("artifact");
+    if (!atStart) inspector.update(Buffer.alloc(16 * 1024 - 1, 32));
+    const signature = Buffer.from(positive, "latin1");
+    inspector.update(signature.subarray(0, 1));
+    inspector.update(signature.subarray(1));
+    const decision = inspector.finish();
+    const allowed = guard.inspector("artifact");
+    allowed.update(Buffer.from(negative, "latin1"));
+    if (decision.ok || decision.ruleId !== ruleId || !allowed.finish().ok)
+      throw new Error(
+        "Check native sensitivity content rule " + ruleId + " on " + JSON.stringify(positive) + ".",
+      );
+  }
+
+  for (const [extension, header] of allowedMedia) {
+    const media = guard.inspector("visual." + extension);
+    media.update(Buffer.from(header, "latin1"));
+    if (!media.finish().ok) throw new Error("Allow native media header " + extension + ".");
+  }
 
   const marker = guard.inspector("notes");
   marker.update(Buffer.from("custom marker"));
   const markerDecision = marker.finish();
   if (markerDecision.ok || markerDecision.ruleId !== "probe.marker")
     throw new Error("Check native consumer sensitivity rules.");
+
+  const archive = guard.inspector("archive");
+  archive.update(Buffer.from([0xfd, 0x37]));
+  const rejection = archive.update(Buffer.from([0x7a, 0x58, 0x5a, 0x00]));
+  if (!rejection || rejection.ruleId !== "content.archive.xz")
+    throw new Error("Check early native sensitivity refusal.");
 }
 
 // Modes: <root> exercises the runtime; contend <lock> expects LOCK_BUSY;
