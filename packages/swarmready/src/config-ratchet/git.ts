@@ -63,6 +63,41 @@ export function readBlob(commit: string, file: string): string | undefined {
   return git(["cat-file", "blob", location], fix);
 }
 
+export type TreeEntry = { mode: string; oid: string };
+
+export function treeEntries(
+  commit: string,
+  paths: Set<string>,
+  includeSymlinks: boolean,
+): Map<string, TreeEntry> {
+  const entries = new Map<string, TreeEntry>();
+  const tree = git(
+    ["ls-tree", "-rz", "--full-tree", commit],
+    "Cannot list tracked ignore files. Restore the Git tree or fetch the target history, then rerun.",
+  );
+  for (const entry of tree.split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (tab === -1) continue;
+    const path = entry.slice(tab + 1);
+    const [mode = "", , oid = ""] = entry.slice(0, tab).split(" ");
+    if (paths.has(path) || (includeSymlinks && mode === "120000")) entries.set(path, { mode, oid });
+  }
+  return entries;
+}
+
+export function readTreeBlob(entry: TreeEntry | undefined, path: string): string | undefined {
+  if (entry === undefined) return;
+  if (entry.mode !== "100644" && entry.mode !== "100755") {
+    throw new Error(
+      `${JSON.stringify(path)} must be a regular file. Commit the contents directly at this path.`,
+    );
+  }
+  return git(
+    ["cat-file", "blob", entry.oid],
+    `Cannot read ${JSON.stringify(path)}. Restore the Git object or fetch the target history, then rerun.`,
+  );
+}
+
 function treePaths(base: string, head: string, patterns: string[]): string[] {
   return git(
     [
