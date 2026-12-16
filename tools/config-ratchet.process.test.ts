@@ -458,6 +458,122 @@ void test("reports omission of a default plugin from an explicit list", async (t
   assert.equal(result.stderr.trimEnd().split("\n").length, 1);
 });
 
+void test("reports #295 and keeps its approval after rebasing over an unrelated override", async (t) => {
+  const rule = "eslint/no-debugger";
+  const legacy = { files: ["src/legacy/**"], rules: { "no-debugger": "off" } };
+  const general = { files: ["src/**"], rules: { "no-debugger": "error" } };
+  const docs = { files: ["docs/**"], rules: { "no-debugger": "warn" } };
+  const rules = { [guard]: ["error", { rules: [rule] }] };
+  const withOverrides = (...overrides: (typeof legacy)[]): Files => ({
+    [config]: JSON.stringify({ rules, overrides }, null, 2),
+  });
+  const cwd = await repository(t, withOverrides(docs, legacy, general));
+  await commit(cwd, withOverrides(docs, general, legacy));
+  const change = [
+    "override-order",
+    rule,
+    [[general.files, []], "error", []],
+    [[legacy.files, []], "off", []],
+  ];
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr.trimEnd().split("\n").length, 1);
+  assert.ok(result.stderr.includes(JSON.stringify(change)), result.stderr);
+  assert.ok(result.stderr.includes(allowlist), result.stderr);
+
+  const file = `${allowlist}/legacy-debugger.json`;
+  const reason = "Allow debugger statements in legacy code during migration.";
+  await commit(cwd, { [file]: { change, reason } });
+  assert.deepEqual(check(cwd), applied(file, change, reason));
+
+  const unrelated = { files: ["tools/**"], rules: { "no-debugger": "error" } };
+  git(cwd, "switch", "-q", "main");
+  await commit(cwd, withOverrides(unrelated, docs, legacy, general));
+  git(cwd, "switch", "-q", "change");
+  git(
+    cwd,
+    "-c",
+    "user.email=noreply@example.invalid",
+    "-c",
+    "user.name=Test",
+    "rebase",
+    "-q",
+    "main",
+  );
+  assert.deepEqual(check(cwd), applied(file, change, reason));
+});
+
+void test("allows swapping overrides that cannot weaken a protected rule", async (t) => {
+  const off = { [protectedRule]: "off" };
+  const error = { [protectedRule]: "error" };
+  for (const [name, first, second] of [
+    [
+      "disjoint directories",
+      { files: ["./src/**"], rules: off },
+      { files: ["test/**"], rules: error },
+    ],
+    ["disjoint extensions", { files: ["*.ts"], rules: off }, { files: ["*.js"], rules: error }],
+    [
+      "exact exclusion",
+      { files: ["src/**"], excludeFiles: ["src/legacy/**"], rules: off },
+      { files: ["src/legacy/**"], rules: error },
+    ],
+    [
+      "unprotected rule",
+      { files: ["src/**"], rules: { "no-debugger": "off" } },
+      { files: ["src/legacy/**"], rules: { "no-debugger": "error" } },
+    ],
+    [
+      "identical settings",
+      { files: ["src/**"], rules: error },
+      { files: ["src/legacy/**"], rules: error },
+    ],
+    [
+      "stronger severity",
+      { files: ["src/**"], rules: error },
+      { files: ["src/legacy/**"], rules: off },
+    ],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const cwd = await repository(t, { [config]: { overrides: [first, second] } });
+      await commit(cwd, { [config]: { overrides: [second, first] } });
+      assert.deepEqual(check(cwd), quiet);
+    });
+  }
+});
+
+void test("reports reordered options when glob overlap is uncertain", async (t) => {
+  const first = { files: ["{src,test}/**"], rules: { [protectedRule]: ["error", { max: 5 }] } };
+  const second = { files: ["src/**"], rules: { [protectedRule]: ["error", { max: 3 }] } };
+  const cwd = await repository(t, { [config]: { overrides: [first, second] } });
+  await commit(cwd, { [config]: { overrides: [second, first] } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(
+    result.stderr.includes(
+      JSON.stringify([
+        "override-order",
+        protectedRule,
+        [[second.files, []], "error", [{ max: 3 }]],
+        [[first.files, []], "error", [{ max: 5 }]],
+      ]),
+    ),
+    result.stderr,
+  );
+});
+
+void test("reports when reordering identical scopes drops a warning to off", async (t) => {
+  const files = ["src/**"];
+  const disabled = { files, rules: { [protectedRule]: "off" } };
+  const warning = { files, rules: { [protectedRule]: "warn" } };
+  const cwd = await repository(t, { [config]: { overrides: [disabled, warning] } });
+  await commit(cwd, { [config]: { overrides: [warning, disabled] } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr.trimEnd().split("\n").length, 1);
+  assert.ok(result.stderr.includes(JSON.stringify(["override", protectedRule, "off", files, []])));
+});
+
 void test("reports removal of an override's built-in plugin", async (t) => {
   const entry = { files: ["src/**"], rules: { [importRule]: "error" } };
   const cwd = await repository(t, {
