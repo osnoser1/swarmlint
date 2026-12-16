@@ -13,14 +13,14 @@ export const pathRules: readonly PathRule[] = [
     matches: (path) =>
       /(^|\/)(pg_version|wiredtiger|mongod\.lock)$/u.test(path) ||
       /(^|\/)pg_(wal|xlog)(\/|$)/u.test(path) ||
-      /\.(sqlite\d*(-(wal|shm|journal))?|db-(wal|shm|journal)|dump|bak|sql|bson|rdb|wt)$/u.test(
-        path,
-      ),
+      // SQLite sidecars keep the database name, which can lack an extension.
+      /-(journal|wal|shm)$/u.test(path) ||
+      /\.(sqlite\d*|dump|bak|sql|bson|rdb|wt)$/u.test(path),
   },
   {
     id: "path.opaque",
     alternative: DECRYPT,
-    matches: (path) => /\.(age|gpg|pgp|asc)$/u.test(path),
+    matches: (path) => /\.(age|gpg|pgp)$/u.test(path),
   },
   {
     id: "path.opaque",

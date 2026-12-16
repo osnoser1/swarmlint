@@ -15,6 +15,9 @@ export const paths: readonly PathFixture[] = [
   ]),
   ["path.database", "nested/pg_wal/0001", "nested/pg_wal-doc/0001"],
   ["path.database", "nested/pg_xlog/0001", "nested/pg_xlog-doc/0001"],
+  ...["Default/Cookies-journal", "Default/Login Data-wal", "Default/History-shm"].map<PathFixture>(
+    (file) => ["path.database", file, file + ".md"],
+  ),
   ["path.database", "app.sqlite", "notes.sqlite.md"],
   ["path.database", "app.sqlite3", "notes.sqlite3.json"],
   ...[
@@ -47,11 +50,13 @@ export const paths: readonly PathFixture[] = [
     "lz",
     "br",
   ].map<PathFixture>((ext) => ["path.opaque", "nested/file." + ext, "nested/file." + ext + ".txt"]),
-  ...["age", "gpg", "pgp", "asc"].map<PathFixture>((ext) => [
+  ...["age", "gpg", "pgp"].map<PathFixture>((ext) => [
     "path.opaque",
     "nested/file." + ext,
     "nested/file." + ext + ".txt",
   ]),
+  ["path.opaque", "nested/KEYS.gpg", "nested/KEYS.asc"],
+  ["path.opaque", "dist/app.tar.gz", "dist/app.tar.gz.asc"],
   ...[
     "docx",
     "docm",
@@ -194,7 +199,52 @@ export const signatures = [
     "Document COPY ... FROM stdin; here.",
     false,
   ],
+  [
+    "content.sql-copy",
+    "  RAISE NOTICE 'copy % rows', n;\nEND $$;\nCOPY public.cards (id, card) FROM stdin;",
+    "  RAISE NOTICE 'copy % rows', n;\nEND $$;\nCOPY public.cards (id, card) TO stdout;",
+    false,
+  ],
+  [
+    "content.sql-copy",
+    "    holder text DEFAULT 'Copy of x'\n);\nCOPY public.cards (id, holder) FROM stdin;",
+    "    holder text DEFAULT 'Copy of x'\n);\nCOPY public.cards (id, holder) TO stdout;",
+    false,
+  ],
+  [
+    "content.sql-copy",
+    'CREATE TABLE public."copy of customers" (\n    id integer\n);\n' +
+      'ALTER TABLE public."copy of customers" OWNER TO app;\n' +
+      'COPY public."copy of customers" (id) FROM stdin;',
+    'CREATE TABLE public."copy of customers" (\n    id integer\n);\n' +
+      'ALTER TABLE public."copy of customers" OWNER TO app;\n',
+    false,
+  ],
+  [
+    "content.sql-insert",
+    ") ENGINE=InnoDB COMMENT='insert into audit nightly';\nINSERT INTO `cards` VALUES (1,'4111');",
+    ") ENGINE=InnoDB COMMENT='insert into audit nightly';\nINSERT INTO `cards` VALUES (?,?);",
+    false,
+  ],
+  [
+    "content.sql-insert",
+    "CREATE TABLE `insert into log` (\n  `id` int\n);\nINSERT INTO `insert into log` VALUES (1);",
+    "CREATE TABLE `insert into log` (\n  `id` int\n);\nLOCK TABLES `insert into log` WRITE;",
+    false,
+  ],
   ["content.database-uri", "postgresql+psycopg2://u:secret@db/app", "postgres://u@h", false],
+  [
+    "content.database-uri",
+    "jdbc:sqlserver://db:1433;databaseName=app;user=sa;password=secret",
+    "jdbc:sqlserver://db:1433;databaseName=app;integratedSecurity=true",
+    false,
+  ],
+  [
+    "content.database-uri",
+    "postgres://user:secret@db/app",
+    "postgres://user:<password>@db/app",
+    false,
+  ],
   ["content.database-uri", "mysql+pymysql://u:secret@db/app", "https://u:p@h", false],
   ["content.database-uri", "mssql+pyodbc://u:secret@db/app", "postgres://u:@h", false],
   [
