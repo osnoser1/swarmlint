@@ -22,9 +22,11 @@ function policy(rules: Rules): Set<string> {
 
 type Outcome = Severity | "unset";
 type Scope = [files: string[], excludeFiles: string[]];
+type Assignment = [scope: Scope, severity: Severity, options: unknown[]];
 type Change =
   | ["rule", rule: string, head: Outcome]
   | ["override", rule: string, head: Outcome, ...Scope]
+  | ["override-order", rule: string, previousWinner: Assignment, nextWinner: Assignment]
   | ["options", rule: string, base: unknown[], head: unknown[], ...scope: [] | Scope]
   | ["plugin", plugin: string, ...scope: [] | Scope]
   | ["ignore-order", base: string[], head: string[]]
@@ -75,6 +77,93 @@ function comparableOptions(options: unknown[]): unknown[] {
   return options.length === 1 && object(first) && Object.keys(first).length === 0 ? [] : options;
 }
 
+function mayOverlap(left: string, right: string): boolean {
+  // Oxlint expands unanchored basename globs to **/<pattern> and strips a leading ./.
+  const normalize = (glob: string) =>
+    glob.startsWith("./") ? glob.slice(2) : glob.includes("/") ? glob : `**/${glob}`;
+  const a = normalize(left);
+  const b = normalize(right);
+  // Only prove disjointness from literal text anchored at the start or end.
+  // For other syntax, including negation and escapes, assume an overlap.
+  const simple = /^[\w./*-]+$/u;
+  if (!simple.test(a) || !simple.test(b)) return true;
+  if (!a.includes("*") && !b.includes("*")) return a === b;
+  const prefix = (glob: string) => glob.split("*", 1)[0] ?? "";
+  const suffix = (glob: string) => glob.slice(glob.lastIndexOf("*") + 1).replace(/^\//u, "");
+  const aPrefix = prefix(a);
+  const bPrefix = prefix(b);
+  if (!aPrefix.startsWith(bPrefix) && !bPrefix.startsWith(aPrefix)) return false;
+  const aSuffix = suffix(a);
+  const bSuffix = suffix(b);
+  return aSuffix.endsWith(bSuffix) || bSuffix.endsWith(aSuffix);
+}
+
+type RuleAssignments = Map<string, { index: number; assignment: Assignment }>;
+
+function orderedAssignments(overrides: Override[], ids: Set<string>): Map<string, RuleAssignments> {
+  const byRule = new Map<string, RuleAssignments>();
+  for (const [index, entry] of overrides.entries()) {
+    const scope = scopeOf(entry);
+    const key = JSON.stringify(scope);
+    for (const [rule, { severity, options }] of entry.rules) {
+      if (!ids.has(rule)) continue;
+      const assignments = byRule.get(rule) ?? new Map();
+      // Only the last assignment in the same scope can win for this rule.
+      assignments.delete(key);
+      assignments.set(key, {
+        index,
+        assignment: [scope, severity, severity === "off" ? [] : comparableOptions(options)],
+      });
+      byRule.set(rule, assignments);
+    }
+  }
+  return byRule;
+}
+
+const severityRank = { off: 0, warn: 1, error: 2 };
+
+function canWeaken(previous: Assignment, next: Assignment): boolean {
+  const [[oldFiles, oldExclusions], oldSeverity, oldOptions] = previous;
+  const [[newFiles, newExclusions], newSeverity, newOptions] = next;
+  const severityDropped = severityRank[newSeverity] < severityRank[oldSeverity];
+  const optionsChanged =
+    oldSeverity !== "off" &&
+    newSeverity !== "off" &&
+    canonicalJson(oldOptions) !== canonicalJson(newOptions);
+  if (!severityDropped && !optionsChanged) return false;
+  return oldFiles.some((a) =>
+    newFiles.some(
+      (b) => !newExclusions.includes(a) && !oldExclusions.includes(b) && mayOverlap(a, b),
+    ),
+  );
+}
+
+function* reorderedOverrides(base: Config, head: Config, ids: Set<string>): Generator<Change> {
+  const before = orderedAssignments(base.overrides, ids);
+  const after = orderedAssignments(head.overrides, ids);
+  for (const [rule, previous] of before) {
+    const current = after.get(rule);
+    if (current === undefined) continue;
+    const seen: { index: number; assignment: Assignment }[] = [];
+    for (const [key, { assignment: previousWinner }] of previous) {
+      const entry = current.get(key);
+      if (entry === undefined) continue;
+      // Keep the seen assignments in HEAD order. Only the tail can have moved
+      // from before the current scope in BASE to after it in HEAD.
+      let insertion = seen.length;
+      while (insertion > 0) {
+        const next = seen[insertion - 1];
+        if (next === undefined || next.index <= entry.index) break;
+        if (canWeaken(previousWinner, next.assignment)) {
+          yield ["override-order", rule, previousWinner, next.assignment];
+        }
+        insertion--;
+      }
+      seen.splice(insertion, 0, entry);
+    }
+  }
+}
+
 export function regressions(
   base: Config,
   head: Config,
@@ -90,6 +179,10 @@ export function regressions(
     for (const rule of policy(entry.rules)) oldPolicy.add(rule);
   }
   const ids = new Set([...oldPolicy, ...newPolicy]);
+  for (const entry of after.values()) {
+    if (!entry.rules.has(policyRule)) continue;
+    for (const rule of policy(entry.rules)) ids.add(rule);
+  }
   const protectedPlugins = new Set([...ids].map((rule) => rule.slice(0, rule.lastIndexOf("/"))));
   const output = new Map<string, Change>();
   const add = (change: Change) => output.set(canonicalJson(change), change);
@@ -146,7 +239,9 @@ export function regressions(
       const oldRule = old.get(rule) ?? base.rules.get(rule);
       const newRule = current.get(rule) ?? head.rules.get(rule);
       const severity = newRule?.severity ?? "unset";
-      const weakened = oldRule?.severity === "error" && severity !== "error";
+      const weakened =
+        (oldRule?.severity === "error" && severity !== "error") ||
+        (oldRule?.severity === "warn" && severity === "off");
       if (weakened) add(["override", rule, severity, ...scopeOf(entry)]);
       if (severity !== "off" && !(weakened && severity === "unset")) {
         compareOptions(rule, oldRule?.options ?? [], newRule?.options ?? [], ...scopeOf(entry));
@@ -161,6 +256,7 @@ export function regressions(
     }
   }
 
+  for (const change of reorderedOverrides(base, head, ids)) add(change);
   if (!onlyRemovesIgnores(base.ignorePatterns, head.ignorePatterns)) {
     add(["ignore-order", base.ignorePatterns, head.ignorePatterns]);
   }
@@ -181,6 +277,8 @@ export function describe(change: Change): string {
       return `options.${change[1]} disabled`;
     case "override":
       return `overrides sets ${JSON.stringify(change[1])} to ${change[2]} for files ${JSON.stringify(change[3])} excluding ${JSON.stringify(change[4])}`;
+    case "override-order":
+      return `override order can weaken ${JSON.stringify(change[1])} where the previous winning override${describeScope(change[2][0])} overlaps the next winning override${describeScope(change[3][0])}`;
     case "ignore-order":
       return "ignorePatterns changed beyond removing non-negated patterns in place";
     case "options": {
