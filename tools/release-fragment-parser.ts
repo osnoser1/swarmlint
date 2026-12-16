@@ -19,7 +19,7 @@ export interface Fragment {
   supersedes?: string;
 }
 
-export function parseFragment(file: string, content: string): Fragment {
+export function parseFragment(file: string, content: string, repair = fragmentHelp): Fragment {
   const envelope = /^---\n([\s\S]*?\n)---\n([\s\S]*)$/u.exec(content.replaceAll("\r\n", "\n"));
   const header = envelope?.[1] ?? "";
   const packageLine = /^package: ([^\n]*)\n/mu;
@@ -34,21 +34,21 @@ export function parseFragment(file: string, content: string): Fragment {
   const supersedes = match?.[3];
   const body = envelope?.[2]?.trim() ?? "";
   if (!isPackageName(packageName))
-    throw new Error(`${file}: set package to swarmready or swarmready-tools. ${fragmentHelp}`);
+    throw new Error(`${file}: set package to swarmready or swarmready-tools. ${repair}`);
   if (!fragmentPath.test(file) || !sections.includes(section) || body === "")
-    throw new Error(`${file}: invalid change fragment. ${fragmentHelp}`);
+    throw new Error(`${file}: invalid change fragment. ${repair}`);
   if (supersedes !== undefined && (!fragmentPath.test(supersedes) || supersedes === file))
     throw new Error(
-      `${file}: set supersedes to another pending fragment path, such as changes/<name>.md. ${fragmentHelp}`,
+      `${file}: set supersedes to another pending fragment path, such as changes/<name>.md. ${repair}`,
     );
   const extra = supersedes === undefined ? {} : { supersedes };
   if (bump === "skip" && supersedes !== undefined)
     throw new Error(
-      `${file}: a superseding fragment must use patch, minor, or major; to record another skip reason, omit supersedes. ${fragmentHelp}`,
+      `${file}: a superseding fragment must use patch, minor, or major; to record another skip reason, omit supersedes. ${repair}`,
     );
   if (bump === "skip") {
     if (wordCount(body) < 3)
-      throw new Error(`${file}: explain the skip in at least three words. ${fragmentHelp}`);
+      throw new Error(`${file}: explain the skip in at least three words. ${repair}`);
     return { file, packageName, level: -1, section, bullets: [], ...extra };
   }
   const bullets = body
@@ -65,7 +65,7 @@ export function parseFragment(file: string, content: string): Fragment {
     )
   )
     throw new Error(
-      `${file}: write changelog bullets with at least three meaningful words, without placeholders or HTML tags. ${fragmentHelp}`,
+      `${file}: write changelog bullets with at least three meaningful words, without placeholders or HTML tags. ${repair}`,
     );
   return { file, packageName, level: levels.indexOf(bump), section, bullets, ...extra };
 }

@@ -46,9 +46,9 @@ or a release-tagged repository URL, so installed changelogs remain usable.
 
 The check requires a fragment for each affected package. A change under
 `packages/swarmready/` or `packages/swarmready-tools/` requires a fragment for
-that package. Shared inputs such as `LICENSE`, `tsconfig.json`, and
-`pnpm-workspace.yaml` require a fragment for each package present. A change to
-`tools/package-assets.ts` requires a `swarmready` fragment.
+that package. Shared inputs such as `LICENSE`, `tsconfig.json`,
+`pnpm-workspace.yaml`, and `tools/package-assets.ts` require a fragment for
+each package present.
 Root-only pinned version bumps to lint, formatting, test, and check dependencies can pass
 without a fragment. The check still guards root build and install settings,
 the pnpm bootstrap lock, and the lockfile entries reachable from each
@@ -56,7 +56,8 @@ package and its build tools. A lockfile the check cannot trace
 is compared conservatively.
 To guard more `swarmready` inputs, add a root `release-fragments.json` with a
 `guarded_paths` array of exact paths or directory prefixes ending in `/`.
-CI reads the additional paths from the base commit.
+The file and its additional paths apply to `swarmready`. CI reads the paths
+from the base commit.
 
 Use `patch` for fixes, `minor` for compatible features, `major` for breaking
 changes, or `skip` for changes that need no release note. For `skip`, give a
@@ -72,12 +73,11 @@ Merged fragments are never edited in place. To correct the wording of a
 pending fragment before release, add a superseding fragment in a new PR:
 
 ```sh
-pnpm changes:add --package swarmready --supersedes changes/<name>.md minor Changed "Corrected release note."
+pnpm changes:add --supersedes changes/<name>.md minor Changed "Corrected release note."
 ```
 
-The new fragment records `supersedes: changes/<name>.md`; `--prepare` uses its
-bump, section, and bullets in place of the superseded fragment and consumes
-both. Use the same package as the superseded fragment. If two fragments
+The new fragment inherits the package and records `supersedes: changes/<name>.md`.
+`--prepare` uses the new bump, section, and bullets and consumes both fragments. If two fragments
 supersede the same one, both replace it. A superseding
 fragment cannot use `skip`, and supersedes loops are rejected. The merge queue
 re-runs the fragment check against the queue base, so an amendment whose target

@@ -487,7 +487,7 @@ await test("corrects a pending fragment through supersedes", (t) => {
   commit();
   write(original, "---\nbump: minor\nsection: Changed\n---\n\n- Edited in place instead.\n");
   git("add", "--", original);
-  fails(/pending fragment edited.*changes:add --package .*--supersedes/u, "--base", "HEAD");
+  fails(/pending fragment edited.*changes:add --supersedes/u, "--base", "HEAD");
   git("restore", "--staged", "--worktree", "--", original);
   fails(
     /changes\/missing\.md: not a pending fragment/u,
@@ -655,6 +655,16 @@ await test("infers a single package from committed and untracked branch paths", 
   const { root, git, write, commit, ok, fails } = fixture(t);
   const args = ["--add", "patch", "Fixed", "Repair release output."];
   fails(/pnpm changes:add --package <swarmready\|swarmready-tools>/u, ...args);
+  mkdirSync(path.join(root, "docs"));
+  write("docs/adopt.md", "# Adoption\n");
+  fails(/Touched directories: docs\/.*pnpm changes:add --package/u, ...args);
+  fails(
+    /--package does not apply to --base.*release-fragments\.ts --base <commit>/u,
+    "--base",
+    "HEAD",
+    "--package",
+    "swarmready",
+  );
   git("switch", "-qc", "topic");
   addToolsPackage(root, write);
   commit();
@@ -664,7 +674,10 @@ await test("infers a single package from committed and untracked branch paths", 
   assert.equal(ok("--base", "main"), "");
 
   write("packages/swarmready/topic.ts", "export {};\n");
-  fails(/pnpm changes:add --package <swarmready\|swarmready-tools>/u, ...args);
+  fails(
+    /Touched directories: packages\/swarmready\/, packages\/swarmready-tools\/.*pnpm changes:add --package/u,
+    ...args,
+  );
   fails(
     /packages\/swarmready\/topic\.ts: missing change fragment.*--package swarmready /u,
     "--base",
@@ -675,7 +688,7 @@ await test("infers a single package from committed and untracked branch paths", 
   assert.equal(ok("--base", "main"), "");
 });
 
-await test("requires both notes for shared inputs and scopes package-specific build files", (t) => {
+await test("requires a tools fragment for changes to the shared package-assets script", (t) => {
   const { root, git, write, commit, ok, fails } = fixture(t);
   addToolsPackage(root, write);
   write("LICENSE", "License\n");
@@ -686,7 +699,12 @@ await test("requires both notes for shared inputs and scopes package-specific bu
   );
   const note = ok("--add", "--package", "swarmready", "patch", "Fixed", "Repair package staging.");
   git("add", "--", note);
-  assert.equal(ok("--base", "HEAD"), "");
+  fails(
+    /tools\/package-assets\.ts: missing change fragment.*--package swarmready-tools /u,
+    "--base",
+    "HEAD",
+  );
+  git("restore", "--", "tools/package-assets.ts");
   write("LICENSE", "Updated license\n");
   fails(/LICENSE: missing change fragment.*--package swarmready-tools /u, "--base", "HEAD");
   const toolsNote = ok(
@@ -698,6 +716,25 @@ await test("requires both notes for shared inputs and scopes package-specific bu
     "Update shared license.",
   );
   git("add", "--", toolsNote);
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("requires a tools fragment when adding the tools package with a legacy fragment", (t) => {
+  const { root, git, write, ok, fails } = fixture(t);
+  addToolsPackage(root, write);
+  mkdirSync(path.join(root, "changes"));
+  write(
+    "changes/legacy.md",
+    "---\nbump: patch\nsection: Fixed\n---\n\n- Add first tools package.\n",
+  );
+  git("add", "--", toolsManifest, "changes/legacy.md");
+  fails(
+    /packages\/swarmready-tools\/package\.json: missing change fragment.*--package swarmready-tools /u,
+    "--base",
+    "HEAD",
+  );
+  const tools = ok("--add", "patch", "Fixed", "Add first tools package.");
+  git("add", "--", tools);
   assert.equal(ok("--base", "HEAD"), "");
 });
 
@@ -772,9 +809,8 @@ await test("rejects cross-package amendments from the CLI and staged files", (t)
   const { git, write, commit, ok, fails } = fixture(t);
   const note = ok("--add", "--package", "swarmready", "patch", "Fixed", "Repair plugin output.");
   commit();
-  const message = /from another package.*Set package: swarmready/u;
   fails(
-    message,
+    /from another package.*pnpm changes:add --package swarmready --supersedes changes\//u,
     "--add",
     "--package",
     "swarmready-tools",
@@ -790,7 +826,7 @@ await test("rejects cross-package amendments from the CLI and staged files", (t)
     `---\npackage: swarmready-tools\nbump: patch\nsection: Fixed\nsupersedes: ${note}\n---\n\n- Repair tools output.\n`,
   );
   git("add", "--", amendment);
-  fails(message, "--base", "HEAD");
+  fails(/from another package.*Set package: swarmready/u, "--base", "HEAD");
 });
 
 await test("cleans up skips for one package alongside pending notes for the other", (t) => {
@@ -827,4 +863,122 @@ await test("validates a tools release after a concurrent plugin release lands", 
   commit();
   git("merge", "--no-ff", "--no-edit", "tools-release");
   assert.equal(ok("--base", "HEAD^1"), "");
+});
+
+await test("limits the guarded-path config and its entries to swarmready", (t) => {
+  const { root, git, write, commit, ok, fails } = fixture(t);
+  addToolsPackage(root, write);
+  write("release-fragments.json", '{"guarded_paths":["extra-build-input.json"]}\n');
+  commit();
+  write("extra-build-input.json", "{}\n");
+  fails(
+    /extra-build-input\.json: missing change fragment.*--package swarmready /u,
+    "--base",
+    "HEAD",
+  );
+  write("release-fragments.json", '{"guarded_paths":[]}\n');
+  const note = ok(
+    "--add",
+    "--package",
+    "swarmready",
+    "skip",
+    "Changed",
+    "Update plugin build configuration.",
+  );
+  git("add", "--", note);
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("guards changes in the pnpm bootstrap document for both packages", (t) => {
+  const { root, git, write, commit, ok, fails } = fixture(t);
+  addToolsPackage(root, write);
+  const bootstrap = (version: string) => `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    packageManagerDependencies:
+      pnpm: {specifier: ${version}, version: ${version}}
+packages:
+  pnpm@${version}: {resolution: {integrity: sha512-pnpm}}
+snapshots:
+  pnpm@${version}: {}
+`;
+  const workspace = (tool: string) =>
+    dependencyLock(tool).replace("\npackages:\n", "\n  packages/swarmready-tools: {}\npackages:\n");
+  write("pnpm-lock.yaml", bootstrap("12.29.0") + workspace("4.10.0"));
+  commit();
+  write("pnpm-lock.yaml", bootstrap("12.29.0") + workspace("4.11.0"));
+  assert.equal(ok("--base", "HEAD"), "");
+  write("pnpm-lock.yaml", bootstrap("12.30.0") + workspace("4.11.0"));
+  fails(/pnpm-lock\.yaml: missing change fragment.*--package swarmready /u, "--base", "HEAD");
+  const plugin = ok(
+    "--add",
+    "--package",
+    "swarmready",
+    "skip",
+    "Changed",
+    "Update pnpm bootstrap version.",
+  );
+  git("add", "--", plugin);
+  fails(/pnpm-lock\.yaml: missing change fragment.*--package swarmready-tools /u, "--base", "HEAD");
+  const tools = ok(
+    "--add",
+    "--package",
+    "swarmready-tools",
+    "skip",
+    "Changed",
+    "Update pnpm bootstrap version.",
+  );
+  git("add", "--", tools);
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("infers the package from the superseded fragment without package changes", (t) => {
+  const { root, git, commit, ok, fails } = fixture(t);
+  const target = ok(
+    "--add",
+    "--package",
+    "swarmready-tools",
+    "patch",
+    "Fixed",
+    "Repair tools output.",
+  );
+  commit();
+  fails(/pnpm changes:add --supersedes changes\//u, "--add", "--supersedes", target, "patch");
+  fails(
+    /changelog bullets.*pnpm changes:add --supersedes changes\//u,
+    "--add",
+    "--supersedes",
+    target,
+    "patch",
+    "Fixed",
+    "TODO fill later",
+  );
+  const amendment = ok(
+    "--add",
+    "--supersedes",
+    target,
+    "patch",
+    "Fixed",
+    "Correct tools release wording.",
+  );
+  assert.match(readFileSync(path.join(root, amendment), "utf8"), /^package: swarmready-tools$/mu);
+  git("add", "--", amendment);
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("reports a separate cleanup command when a PR deletes skips from both packages", (t) => {
+  const { git, commit, ok, fails } = fixture(t);
+  const sw = ok("--add", "--package", "swarmready", "skip", "Changed", "Refactor plugin tests.");
+  const tools = ok(
+    "--add",
+    "--package",
+    "swarmready-tools",
+    "skip",
+    "Changed",
+    "Refactor tools tests.",
+  );
+  commit();
+  git("rm", "--", sw, tools);
+  fails(/--consume-skips --package <name> in a separate PR per package/u, "--base", "HEAD");
 });

@@ -30,7 +30,14 @@ Agent-orchestration recorded four rebases in one day (#165, across PRs #157, #15
 
 ## Cost
 
-Five runs of the Swarmready fixture's successful check took 0.051–0.059 s each, including Node startup and Git, with zero output tokens. The missing-fragment line used 42 tokens, the hand-edit line 39, the unstaged-fragment line 80, and the stale-release line 31. Inherited-fragment diagnostics used 109–131 tokens, including the restore command and exact base commit. Counts use `o200k_base` and fixture paths. Release preparation took 0.055 s and printed six tokens. Repeating preparation from the same inputs produced a byte-identical diff. Normal package PRs add no dependency or shared file. The package selector changed median check time from 60.2 ms to 61.6 ms over 20 interleaved runs on a package change with one staged fragment. Both versions were silent on success.
+Successful checks emit zero tokens. These medians include Node startup and Git across 20 interleaved runs per version with both packages present.
+
+| Fixture                                                       |     Main | Before lockfile cache | With lockfile cache |
+| ------------------------------------------------------------- | -------: | --------------------: | ------------------: |
+| Package change with one staged fragment                       |  63.7 ms |               68.3 ms |             67.0 ms |
+| Pinned root test dependency bump in the two-document lockfile | 109.6 ms |              130.9 ms |            109.5 ms |
+
+Counts use `o200k_base`, short fixture paths, and exclude the trailing newline. A missing fragment used 46 tokens, an unstaged fragment 28, an inherited edit 92, an inherited removal 58, a hand-edited changelog 35, and a stale release 39. Ambiguous package inference with no changed paths used 57 tokens, `--base` with `--package` used 31, and a skip cleanup spanning both packages used 53. Release preparation printed five tokens. Repeating preparation from the same inputs produced a byte-identical diff. Normal package PRs add no dependency or shared file.
 
 ## Exceptions
 
