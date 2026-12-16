@@ -1054,7 +1054,15 @@ void test("recovery keeps the receipt while the deletion journal may restore the
 void test("a keyed producer must return a JSON-safe result before publication", async (t) => {
   const { config, base } = fixture(t);
   const store = open(config);
-  const unsafe: unknown[] = [Number.NaN, [undefined], new Date(0), { a: Infinity }, 1n];
+  const unsafe: unknown[] = [
+    Number.NaN,
+    -0,
+    Object.create(null),
+    [undefined],
+    new Date(0),
+    { a: Infinity },
+    1n,
+  ];
   for (const [index, value] of unsafe.entries())
     await assert.rejects(
       store.withDurableRun({ ...options, idempotencyKey: "json-" + index }, async () => value),
@@ -1296,5 +1304,99 @@ for (const bad of ["symlink", "invalid UTF-8", "unknown version", "oversized"]) 
       truncateSync(path, 128 * 1024 * 1024);
     } else writeFileSync(path, JSON.stringify({ ...manifest, version: 3 }));
     await assert.rejects(retry(), code("EVIDENCE_IO"));
+  });
+}
+
+for (const field of ["reason", "ref", "actor", "combined", "escaped"]) {
+  void test(
+    "oversized " + field + " metadata is refused before staging without a key",
+    async (t) => {
+      const { base, config } = fixture(t);
+      const text = "x".repeat(2 * 1024 * 1024);
+      const pin = {
+        ref: field === "ref" ? text : field === "combined" ? text.slice(0, 600000) : "case",
+        reason:
+          field === "reason"
+            ? text
+            : field === "combined"
+              ? text.slice(0, 600000)
+              : field === "escaped"
+                ? "a" + "\n".repeat(600000)
+                : "proof",
+      };
+      let staged = false;
+      const store = open(config, {
+        checkpoint(step) {
+          if (step === "stage") staged = true;
+        },
+      });
+      await assert.rejects(
+        store.withDurableRun(
+          { ...options, pin, actor: { agentRunId: field === "actor" ? text : "worker" } },
+          async () => 0,
+        ),
+        code("EVIDENCE_INVALID_INPUT"),
+      );
+      assert.equal(staged, false);
+      for (const dir of ["incoming", "runs", "pins"]) assert.deepEqual(listed(join(base, dir)), []);
+    },
+  );
+}
+
+void test("a result larger than the receipt limit releases the key and publishes nothing", async (t) => {
+  const { config, base } = fixture(t);
+  const store = open(config);
+  const opts = { ...options, idempotencyKey: "large-result" };
+  await assert.rejects(
+    store.withDurableRun(opts, async () => "x".repeat(2 * 1024 * 1024)),
+    code("EVIDENCE_INVALID_INPUT"),
+  );
+  for (const dir of ["incoming", "runs", "idempotency"])
+    assert.deepEqual(listed(join(base, dir)), []);
+  assert.equal((await store.withDurableRun(opts, async () => 42)).result, 42);
+});
+
+void test("a manifest over the small record limit remains readable on replay", async (t) => {
+  const { config } = fixture(t);
+  const store = open(config);
+  const opts = { ...options, idempotencyKey: "large-manifest" };
+  const text = "x".repeat(2 * 1024 * 1024);
+  const run = await store.withDurableRun(opts, async ({ addExtension }) => {
+    addExtension("details", text);
+    return 1;
+  });
+  const replay = await store.withDurableRun(opts, async () => assert.fail());
+  assert.equal(replay.runId, run.runId);
+  assert.equal(replay.manifest.extensions.details, text);
+});
+
+for (const field of ["pinId", "runIds", "different run"]) {
+  void test("replay refuses a stored pin with invalid " + field + " before indexing", async (t) => {
+    const { config, base } = fixture(t);
+    const store = open(config, {
+      checkpoint(step) {
+        if (step === "published") throw new Error("interrupted");
+      },
+    });
+    const opts = { ...options, idempotencyKey: "bad-pin", pin: { ref: "case", reason: "proof" } };
+    const writeRun = () => store.withDurableRun(opts, async () => 1);
+    await assert.rejects(writeRun(), /interrupted/u);
+    const path = join(base, "idempotency", fingerprint(opts.idempotencyKey) + ".json");
+    const receipt = JSON.parse(readFileSync(path, "utf8")) as {
+      data: { unfinished: { pin: { pinId: string; runIds: string[] } } };
+    };
+    const pin = receipt.data.unfinished.pin;
+    if (field === "pinId") pin.pinId = "../unexpected";
+    else
+      pin.runIds =
+        field === "runIds"
+          ? []
+          : ["20000101T000000Z-00000000-0000-7000-8000-000000000000-00000000"];
+    writeFileSync(path, JSON.stringify(receipt));
+    await assert.rejects(writeRun(), code("EVIDENCE_RECOVERY_REQUIRED"));
+    assert.equal(existsSync(join(base, "unexpected.json")), false);
+    assert.deepEqual(listed(join(base, "pins")), []);
+    assert.deepEqual(listed(join(base, "links", "producer")), []);
+    assert.equal(listed(join(base, "incoming")).length, 1);
   });
 }
