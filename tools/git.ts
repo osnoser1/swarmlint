@@ -69,7 +69,9 @@ export async function runCommandAsync(
   args: string[],
   cwd: string,
   options: number | AsyncOptions = 0,
-): Promise<CommandResult & { executionError: boolean; timedOut: boolean }> {
+): Promise<
+  CommandResult & { executionError: boolean; timedOut: boolean; signal: NodeJS.Signals | null }
+> {
   const { timeout, input, maxBufferBytes = maxBuffer } = asyncOptions(options);
   return new Promise((resolve) => {
     const child =
@@ -127,6 +129,7 @@ export async function runCommandAsync(
         stderr: [stderr(), detail].filter(Boolean).join("\n"),
         executionError: timedOut || executionError !== undefined || status === null,
         timedOut,
+        signal,
       });
     }
     function drain(status: number | null, signal: NodeJS.Signals | null) {

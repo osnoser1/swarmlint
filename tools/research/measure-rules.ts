@@ -12,6 +12,7 @@ export type Runner = (command: string, args: string[], cwd: string) => CommandRe
 interface Candidate {
   id: string;
   options?: Record<string, unknown>;
+  disabled?: boolean;
 }
 
 interface MeasureValue {
@@ -73,11 +74,16 @@ export function ruleConfig(file: string): (candidate: Candidate) => string {
     return (candidate) =>
       `import base from ${base};\nimport { withCandidateRule } from ${helper};\nexport default withCandidateRule(base, ${JSON.stringify(candidate)});\n`;
   }
+  const raw = readRuleConfig(file);
+  return (candidate) => JSON.stringify(withCandidateRule(raw, candidate));
+}
+
+export function readRuleConfig(file: string): Record<string, unknown> {
   const raw = parseJsonc(readText(file), file);
   if (object(raw) !== raw) {
     throw new Error(`Invalid base config ${file}. Use a JSON or JSONC object.`);
   }
-  return (candidate) => JSON.stringify(withCandidateRule(raw, candidate));
+  return object(raw);
 }
 
 export function withCandidateRule(raw: unknown, candidate: Candidate): Record<string, unknown> {
@@ -92,7 +98,7 @@ export function withCandidateRule(raw: unknown, candidate: Candidate): Record<st
   return { ...base, rules };
 }
 
-function eslintAlias(id: string): string {
+export function eslintAlias(id: string): string {
   return normalizeRuleId(id).replace(/^eslint\//u, "");
 }
 
@@ -118,6 +124,7 @@ export function measureRule(
 }
 
 function setting(candidate: Candidate): string | unknown[] {
+  if (candidate.disabled === true) return "off";
   return candidate.options === undefined ? "error" : ["error", candidate.options];
 }
 
@@ -126,17 +133,7 @@ function countDiagnostics(
   result: CommandResult,
   perFunction: boolean,
 ): RuleMeasurement {
-  if (![0, 1].includes(result.status) || !result.stdout.trimStart().startsWith("{")) {
-    throw new Error(
-      `Oxlint failed for ${candidate.id}. ${commandDetails(result)} Check the base config and rule with oxlint --rules.`,
-    );
-  }
-  const output = object(parseJson(result.stdout, `Oxlint output for ${candidate.id}`));
-  if (!Array.isArray(output.diagnostics)) {
-    throw new Error(
-      `Oxlint omitted diagnostics for ${candidate.id}. Verify that your version supports -f json.`,
-    );
-  }
+  const output = lintOutput(result, candidate.id);
   const mine = output.diagnostics.map(object).filter((entry) => matches(entry.code, candidate.id));
   const files = new Map<string, number>();
   for (const entry of mine) {
@@ -150,6 +147,28 @@ function countDiagnostics(
   };
   if (perFunction) measurement.values = mine.map((entry) => metric(entry, candidate.id));
   return measurement;
+}
+
+export function lintOutput(
+  result: CommandResult,
+  rule: string,
+): { diagnostics: unknown[]; files: unknown; rules: unknown } {
+  if (![0, 1].includes(result.status) || !result.stdout.trimStart().startsWith("{")) {
+    throw new Error(
+      `Oxlint failed for ${rule}. ${commandDetails(result)} Check the base config and rule with oxlint --rules.`,
+    );
+  }
+  const output = object(parseJson(result.stdout, `Oxlint output for ${rule}`));
+  if (!Array.isArray(output.diagnostics)) {
+    throw new Error(
+      `Oxlint omitted diagnostics for ${rule}. Verify that your version supports -f json.`,
+    );
+  }
+  return {
+    diagnostics: output.diagnostics,
+    files: output.number_of_files,
+    rules: output.number_of_rules,
+  };
 }
 
 function matches(code: unknown, id: string): boolean {

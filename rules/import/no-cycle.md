@@ -44,7 +44,23 @@ One known false positive: Oxlint 1.97.0 reports two modules that re-export each 
 
 Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
-In three sibling repos with approximately 3,800, 4,000, and 26,000 TypeScript files, three isolated Oxlint 1.97.0 runs per setting gave median wall times of 244 vs 248 ms, 340 vs 338 ms, and 868 vs 865 ms for `import/no-cycle` vs `eqeqeq` alone, respectively: differences within noise. The first two repos had 0 reports; the largest had 90, mostly in vendored code. In this repository, three equivalent isolated runs gave medians of 44.6 vs 46.1 ms (−1.5 ms), also within startup noise. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
+In three sibling repos with approximately 3,800, 4,000, and 26,000 TypeScript files, three isolated Oxlint 1.97.0 runs per setting gave median wall times of 244 vs 248 ms, 340 vs 338 ms, and 868 vs 865 ms for `import/no-cycle` vs `eqeqeq` alone, respectively: differences within noise. The first two repos had 0 reports; the largest had 90, mostly in vendored code.
+
+The [paired benchmark](../../research/rule-timing.md) ran on `ef3b3f635ef7bcf90dc2353087b264783c47fdf6` ([PR #364](https://github.com/swarm-ax/swarmready/pull/364)) with Oxlint 1.97.0 and Node 26.15.0. Both commands used 9 pairs over 149 files, adding one rule to the same [zero-rule control configuration](../../research/isolated-rule-timing.json). All sides produced 0 diagnostics.
+
+| Rule enabled in isolation | Control median | Enabled median | Paired median and range         |
+| ------------------------- | -------------: | -------------: | ------------------------------- |
+| `import/no-cycle`         |      47.551 ms |      48.267 ms | +1.059 ms (−2.389 to +4.640 ms) |
+| `eslint/eqeqeq`           |      48.603 ms |      49.533 ms | +0.513 ms (−2.764 to +3.474 ms) |
+
+Both ranges cross zero. The enabled medians come from separate runs.
+
+```sh
+pnpm --silent research:rule-timing import/no-cycle --config research/isolated-rule-timing.json --pairs 9
+pnpm --silent research:rule-timing eslint/eqeqeq --config research/isolated-rule-timing.json --pairs 9
+```
+
+The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 
 The sibling snapshot counts above include a larger repository beyond the earlier snapshot set.
 

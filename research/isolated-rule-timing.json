@@ -1,0 +1,4 @@
+{
+  "plugins": ["eslint", "import"],
+  "categories": { "correctness": "off" }
+}
