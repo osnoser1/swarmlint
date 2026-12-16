@@ -14,7 +14,13 @@ pnpm exec swarmready-ci-classify --complete job-build.log job-tests.log > result
 
 The CLI writes one JSON record to stdout and one human summary to stderr. The record includes `classification`, `complete`, the winning class's signature IDs, and sorted, unique `testIds`. Test IDs are present only when `intermittent-test` wins. The classification is available to JavaScript via `import { classifyFailure } from "@swarm-ax/swarmready/ci-recovery"`. Pass `{ complete, logs }` with one string per failed job and `null` for unavailable logs. The classifier operates on these inputs alone. To use the same evidence as the workflow, pass `jobSteps` with the jobs API's ordered steps for each corresponding log.
 
-The built-in patterns cover explicit runner or package network failures, Docker registry failures, Git remote failures (including curl diagnostics from Git RPCs), disk exhaustion, container memory exhaustion, and an explicit test-runner marker. A recognized assertion or test failure after a transient signature in the same failing step takes precedence over the transient match. The patterns detect common markers such as `AssertionError` and TAP's `not ok`. Commands that recover and then report failures in other formats can still look transient, so use separate steps for setup and tests when possible. Emit the marker only when the test runner has evidence for an individual test, such as a failed test passing on its own in-process retry while the job still fails:
+The built-in patterns cover explicit runner or package network failures, Docker registry failures, Git remote failures (including curl diagnostics from Git RPCs), disk exhaustion, container memory exhaustion, and an explicit test-runner marker. A recognized assertion or test failure after a transient signature in the same failing step takes precedence over the transient match.
+
+The classifier strips ANSI terminal control sequences, including SGR colors, before checking for test-failure markers. It recognizes lines starting with `AssertionError`, `not ok` followed by a TAP test number, `FAIL` followed by whitespace, and `N test(s) failed`. It also recognizes standalone `ℹ fail N` and `N failed` lines with positive counts, as reported by the Node.js spec reporter and Playwright. For pytest, it recognizes `E` followed by whitespace and `assert` or `AssertionError` (including `--tb=short`), `FAILED path::test` or `FAILED path.py` entries, and summaries starting with a positive failure count such as `=== 3 failed, 1 passed in 0.01s ===` or `3 failed, 1 passed in 0.01s` (including `-q -rN`).
+
+A passing pytest rerun can still veto a retry when a traceback or captured output includes a recognized failure marker. This can occur with `--rerun-show-tracebacks` or when `-rA` or `-rP` displays captured output from a passing test. Commands that recover and then report failures in other formats can still look transient, so use separate steps for setup and tests when possible.
+
+Emit the marker only when the test runner has evidence for an individual test, such as a failed test passing on its own in-process retry while the job still fails:
 
 ```text
 SWARMREADY_INTERMITTENT_TEST tests/cart.test.ts::loads-cart
@@ -25,7 +31,9 @@ Use a permanent ID independent of attempt, worker, and matrix configuration. It 
 ### Network and runner signatures
 
 - `pnpm-connection` recognizes registry and tarball HTTP 5xx errors, the resolver network error code on a headline or a continuation line, and explicit connection failures in metadata fetch errors. pnpm also emits `ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR` for refused connections, nonexistent DNS names, and misconfigured TLS. Those failures are eligible for one automatic retry. HTTP 401 and 404 remain `functional-defect`. A bare `ERR_PNPM_META_FETCH_FAIL` or an offline cache miss supplies no transient evidence.
-- `git-remote-transient` recognizes HTTP 500, 502, 503, and 504 in Git remote access and RPC errors, as well as resets or timeouts in both contexts.
+- `git-remote-transient` recognizes HTTP 500, 502, 503, and 504 in Git remote access and RPC errors, as well as resets or timeouts in both contexts. Git RPC errors can omit the host, so a matching failure against a Git server started by the job can also trigger one automatic retry. Run tests of the job's Git server under a reporter that emits a recognized failure marker after the Git output to suppress that retry.
+
+Both signatures recognize diagnostics with ANSI terminal colors.
 
 GitHub Actions emits `The runner has received a shutdown signal` as a job-level annotation. The job log and step timeline cannot reliably attribute it to a failed step, so the shutdown notice alone does not qualify for a retry. The GitHub adapter skips cancelled runs before downloading logs.
 

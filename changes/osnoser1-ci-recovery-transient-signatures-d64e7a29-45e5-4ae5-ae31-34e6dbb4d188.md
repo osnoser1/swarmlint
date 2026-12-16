@@ -3,4 +3,4 @@ bump: patch
 section: Fixed
 ---
 
-- Recognize transient pnpm registry and Git HTTPS network failures in CI recovery.
+- Recognize transient pnpm registry and Git HTTP(S) network failures in CI recovery.
