@@ -269,17 +269,34 @@ void test("the sweep keeps pending and unreadable receipts and drops expired one
   const badOwner = join(dir, fingerprint("owner") + ".json");
   const owner = { pid: 1, processToken: null, startedAt: "yesterday" };
   writeFileSync(badOwner, JSON.stringify({ version: 1, state: "pending", ...request, owner }));
+  // Recovery leaves the owner on a completed receipt; it must stay valid too.
+  const completedAt = new Date().toISOString();
+  const recovered = { version: 1, state: "completed", ...request, reservation: "r", completedAt };
+  const goodOwner = { pid: 1, processToken: null, startedAt: completedAt };
+  writeFileSync(
+    join(dir, fingerprint("recovered") + ".json"),
+    JSON.stringify({ ...recovered, owner: goodOwner }),
+  );
+  const badCompleted = join(dir, fingerprint("completed owner") + ".json");
+  writeFileSync(badCompleted, JSON.stringify({ ...recovered, owner }));
+  const badPending = join(dir, fingerprint("pending time") + ".json");
+  const pending = { state: "pending", owner: goodOwner, completedAt: "yesterday" };
+  writeFileSync(badPending, JSON.stringify({ ...recovered, ...pending }));
+  await assert.rejects(reserveReceipt(dir, "completed owner", request, { lock }), {
+    code: "UNREADABLE_RECORD",
+  });
   const leftover = join(dir, ".x.json.00000000-0000-0000-0000-000000000000.tmp");
   writeFileSync(leftover, "");
   utimesSync(leftover, 0, 0);
   const now = Date.now() + 7 * 86400000;
   const early = sweepReceipts(dir, { now: now - 60000 });
   assert.equal(early.removed, 0);
-  assert.deepEqual(early.unreadable.toSorted(), [future, unreadable, ...badTimes, badOwner].sort());
-  assert.equal(sweepReceipts(dir, { now: now + 365 * 86400000 }).removed, 1);
+  const damaged = [future, unreadable, ...badTimes, badOwner, badCompleted, badPending];
+  assert.deepEqual(early.unreadable.toSorted(), damaged.sort());
+  assert.equal(sweepReceipts(dir, { now: now + 365 * 86400000 }).removed, 2);
   assert.deepEqual(
     readdirSync(dir).filter((name) => name.endsWith(".json")).length,
-    8,
+    10,
     "pending and unreadable receipts remain",
   );
   assert.ok(!readdirSync(dir).some((name) => name.endsWith(".tmp")));

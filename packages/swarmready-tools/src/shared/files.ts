@@ -108,10 +108,10 @@ export function isTimestamp(value: unknown): value is string {
   );
 }
 
-export function unreadableRecord(path: string): ToolError {
+export function unreadableRecord(path: string, problem = "Cannot parse " + path + "."): ToolError {
   return new ToolError(
     "UNREADABLE_RECORD",
-    "Cannot parse " + path + ".",
+    problem,
     "Inspect it, then move it aside: mv " + shellQuote(path) + " " + shellQuote(path + ".invalid"),
   );
 }

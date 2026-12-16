@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readdirSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -54,11 +54,30 @@ type Receipt =
   | (ReceiptRequest & { state: "completed"; completedAt: string; data?: unknown });
 
 function parse(path: string): Receipt | undefined {
-  const record = readRecord(path);
+  // lstat tells a receipt that vanished from an entry that can never be one.
+  // Reading a symlink would follow it, and reading a FIFO would block.
+  let record: Record<string, unknown> | undefined;
+  try {
+    if (!lstatSync(path).isFile()) throw unreadableRecord(path, path + " is not a regular file.");
+    record = readRecord(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    if (code === "EACCES" || code === "EPERM")
+      throw unreadableRecord(path, "Cannot read " + path + ".");
+    throw error;
+  }
   if (record === undefined) return undefined;
   const { state, command, fingerprint: hash, completedAt, reservation, effects } = record;
-  if (typeof command === "string" && typeof hash === "string") {
-    const owner = parseOwner(record.owner);
+  // Any owner or timestamp present must be valid, whatever the state, so a
+  // damaged receipt is reported and kept instead of swept.
+  const owner = parseOwner(record.owner);
+  if (
+    typeof command === "string" &&
+    typeof hash === "string" &&
+    (record.owner === undefined || owner !== undefined) &&
+    (completedAt === undefined || isTimestamp(completedAt))
+  ) {
     if (state === "pending" && owner !== undefined && typeof reservation === "string")
       return { state, command, fingerprint: hash, reservation, owner, effects, record };
     if (state === "completed" && isTimestamp(completedAt))
@@ -154,6 +173,8 @@ function handle(
   };
 }
 
+const attempts = 5;
+
 // Reserve a key with a pending receipt created no-clobber. A completed receipt
 // replays; a live owner's pending receipt yields EVIDENCE_IN_PROGRESS.
 export async function reserveReceipt(
@@ -186,7 +207,15 @@ export async function reserveReceipt(
       completedAt: new Date().toISOString(),
       data,
     });
-  for (;;) {
+  // Each pass either reserves, replays, fails or sees another process change
+  // the receipt. Stop after a few changes instead of looping forever.
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > attempts)
+      throw new ToolError(
+        "EVIDENCE_IN_PROGRESS",
+        "The receipt of key " + key + " changed " + attempts + " times while reserving it.",
+        "Retry the same command.",
+      );
     if (atomicWrite(path, pending(), "create"))
       return handle(path, key, reservation, pending, completed);
     const receipt = inspect(path, key, expected);

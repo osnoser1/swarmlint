@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 
 import { withMaintenanceLock } from "./lock.ts";
-import { fingerprint, reserveReceipt } from "./receipts.ts";
+import { fingerprint, reserveReceipt, sweepReceipts } from "./receipts.ts";
 
 const request = { command: "put", fingerprint: "f".repeat(64) };
 
@@ -248,4 +257,70 @@ try {
     replay: true,
     data: { effect: "A" },
   });
+});
+
+// A reservation loop that never ends blocks its process, so these run in a
+// child that the test kills after a deadline.
+function reserveInChild(dir: string, keys: string[], prelude = "") {
+  const source = `${prelude}
+const { reserveReceipt, withMaintenanceLock } = await import("./index.ts");
+const [dir, ...keys] = process.argv.slice(1);
+for (const key of keys) {
+  try {
+    const reserved = await reserveReceipt(dir, key, ${JSON.stringify(request)}, {
+      lock: (work) => withMaintenanceLock(dir + "/lock.sqlite", work),
+    });
+    console.log(reserved.replay ? "replay" : "reserved");
+  } catch (error) {
+    console.log(error.code + " " + error.message);
+  }
+}`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", source, dir, ...keys], {
+    cwd: import.meta.dirname,
+    encoding: "utf8",
+    timeout: 20000,
+  });
+  assert.equal(result.status, 0, "the reservation did not finish: " + result.stderr);
+  return result.stdout.trim().split("\n");
+}
+
+void test("entries that cannot be receipts are reported instead of looping or followed", (t) => {
+  const dir = temporary(t);
+  const path = (key: string) => join(dir, fingerprint(key) + ".json");
+  symlinkSync(join(dir, "missing"), path("dangling"));
+  mkdirSync(path("directory"));
+  const target = join(dir, "elsewhere.json");
+  const completedAt = new Date(0).toISOString();
+  writeFileSync(
+    target,
+    JSON.stringify({ version: 1, state: "completed", ...request, completedAt }),
+  );
+  symlinkSync(target, path("linked"));
+  const keys = ["dangling", "directory", "linked"];
+  const outcomes = reserveInChild(dir, keys);
+  assert.deepEqual(
+    outcomes,
+    keys.map((key) => "UNREADABLE_RECORD " + path(key) + " is not a regular file."),
+  );
+  const swept = sweepReceipts(dir, { now: Date.now() + 365 * 86400000 });
+  assert.deepEqual(swept, { removed: 0, unreadable: keys.map(path).sort() });
+  if (process.getuid?.() !== 0) {
+    writeFileSync(path("private"), "{}");
+    chmodSync(path("private"), 0);
+    assert.deepEqual(reserveInChild(dir, ["private"]), [
+      "UNREADABLE_RECORD Cannot read " + path("private") + ".",
+    ]);
+  }
+});
+
+void test("a receipt that keeps vanishing ends the reservation after a few attempts", (t) => {
+  const dir = temporary(t);
+  // Every no-clobber create reports EEXIST, yet nothing is left to read.
+  const prelude = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+fs.linkSync = () => { throw Object.assign(new Error("exists"), { code: "EEXIST" }); };
+syncBuiltinESMExports();`;
+  assert.deepEqual(reserveInChild(dir, ["key"], prelude), [
+    "EVIDENCE_IN_PROGRESS The receipt of key key changed 5 times while reserving it.",
+  ]);
 });
