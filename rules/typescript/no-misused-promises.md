@@ -36,7 +36,7 @@ Name the promise used as a condition. Await it before testing its resolved value
 
 ## Evidence
 
-With only `checksConditionals` enabled, the [round-1 review of #339](https://github.com/swarm-ax/swarmready/pull/339) found that `typescript/strict-boolean-expressions`, already in base, reported all 9 tested sites. The conditional check added no detection at those sites. The [reproduction study](https://github.com/swarm-ax/swarmready/issues/336) found 1 true positive, also caught by TypeScript TS2801; its earlier false positive did not recur in Oxlint 1.94. With full default options, the [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) adjudicated 6 of 8 reports as false positives.
+With only `checksConditionals` enabled, the [round-1 review of #339](https://github.com/swarm-ax/swarmready/issues/336#issuecomment-7755175082) found that `typescript/strict-boolean-expressions`, already in base, reported all 9 tested sites. The conditional check added no detection at those sites. The [reproduction study](https://github.com/swarm-ax/swarmready/issues/336#issuecomment-7755175082) found 1 true positive, also caught by TypeScript TS2801; its earlier false positive did not recur in Oxlint 1.94. With full default options, the [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) adjudicated 6 of 8 reports as false positives.
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/no-misused-promises).
 
