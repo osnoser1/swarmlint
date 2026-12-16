@@ -18,9 +18,12 @@ import {
 const name = "swarmready-config-ratchet";
 const usage = `Usage: ${name} --base <target-ref> [--config <repo-relative-json-path>]`;
 
-/** Keep one output line per entry: JSON leaves U+2028 and U+2029 unescaped. */
+/** Keep one output line per entry: JSON leaves U+0085, U+2028 and U+2029 unescaped. */
 function oneLine(text: string): string {
-  return text.replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  return text.replaceAll(
+    /[\u0085\u2028\u2029]/gu,
+    (char) => `\\u${char.codePointAt(0)?.toString(16).padStart(4, "0")}`,
+  );
 }
 
 function exceptions(
