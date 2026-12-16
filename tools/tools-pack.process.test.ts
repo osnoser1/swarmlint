@@ -1,20 +1,26 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { repositoryRoot, runCommand } from "./git.ts";
 
+// pnpm installs bins as shell shims and npm as symlinks; the alias must work under both.
+const installers = {
+  npm: ["install", "--offline", "--no-audit", "--no-fund", "--ignore-scripts"],
+  pnpm: ["add", "--offline", "--ignore-scripts", "--store-dir", "store"],
+};
+
 void test(
   "packed tools expose schema and evidence alias",
   { skip: process.env.SWARMREADY_PACK_IT !== "1" },
-  (t) => {
+  async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "tools-pack-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    function run(command: string, args: string[], cwd = dir) {
+    function run(command: string, args: string[], cwd: string, status = 0) {
       const result = runCommand(command, args, cwd);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(result.status, status, result.stdout + result.stderr);
       return result.stdout;
     }
     run(
@@ -24,21 +30,24 @@ void test(
     );
     const archive = readdirSync(dir).find((file) => file.endsWith(".tgz"));
     assert.ok(archive !== undefined);
-    writeFileSync(join(dir, "package.json"), "{}");
-    run("npm", [
-      "install",
-      "--offline",
-      "--no-audit",
-      "--no-fund",
-      "--ignore-scripts",
-      "./" + archive,
-    ]);
-    const bin = join(dir, "node_modules", ".bin", "swarmready");
-    const schema = JSON.parse(run(bin, ["schema"])) as { tools: { name: string }[] };
-    assert.ok(schema.tools.some((tool) => tool.name === "evidence"));
-    for (const tool of schema.tools) assert.ok(Buffer.byteLength(JSON.stringify(tool)) < 1024);
-    const alias = bin + "-evidence";
-    assert.equal(run(alias, ["--help"]), run(bin, ["evidence", "--help"]));
-    assert.equal(run(alias, ["--help", "--json"]), run(bin, ["evidence", "--help", "--json"]));
+    for (const [installer, args] of Object.entries(installers)) {
+      await t.test(installer, () => {
+        const project = join(dir, installer);
+        mkdirSync(project);
+        writeFileSync(join(project, "package.json"), "{}");
+        run(installer, [...args, join(dir, archive)], project);
+        const bin = join(project, "node_modules", ".bin", "swarmready");
+        const schema = JSON.parse(run(bin, ["schema"], project)) as { tools: { name: string }[] };
+        assert.ok(schema.tools.some((tool) => tool.name === "evidence"));
+        for (const tool of schema.tools) assert.ok(Buffer.byteLength(JSON.stringify(tool)) < 1024);
+        const alias = bin + "-evidence";
+        for (const flags of [["--help"], ["--help", "--json"]])
+          assert.equal(run(alias, flags, project), run(bin, ["evidence", ...flags], project));
+        const { error } = JSON.parse(run(alias, ["put", "--json"], project, 1)) as {
+          error: { code: string };
+        };
+        assert.equal(error.code, "EVIDENCE_NOT_IMPLEMENTED");
+      });
+    }
   },
 );

@@ -1,0 +1,57 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+export interface Owner {
+  pid: number;
+  processToken: string | null;
+  startedAt: string;
+}
+
+// The start time tells a live owner apart from a process that reused its PID.
+export function processToken(pid: number): string | null {
+  try {
+    if (process.platform === "darwin")
+      return (
+        execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+          encoding: "utf8",
+          env: { ...process.env, LC_ALL: "C" },
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim() || null
+      );
+    const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function currentOwner(): Owner {
+  return {
+    pid: process.pid,
+    processToken: processToken(process.pid),
+    startedAt: new Date().toISOString(),
+  };
+}
+
+export function parseOwner(value: unknown): Owner | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { pid, processToken: token, startedAt } = value as Record<string, unknown>;
+  // A zero or negative PID would address a process group.
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  if ((typeof token !== "string" && token !== null) || typeof startedAt !== "string")
+    return undefined;
+  return { pid, processToken: token, startedAt };
+}
+
+// Unknown tokens count as alive, so callers never take over a running owner.
+export function ownerAlive(owner: Owner): boolean {
+  try {
+    process.kill(owner.pid, 0);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    if (code !== "EPERM") throw error;
+  }
+  const token = processToken(owner.pid);
+  return token === null || owner.processToken === null || token === owner.processToken;
+}

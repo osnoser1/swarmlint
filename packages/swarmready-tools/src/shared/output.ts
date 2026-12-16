@@ -10,6 +10,11 @@ export class ToolError extends Error {
   }
 }
 
+// Quote a value for a POSIX shell command in a nextAction.
+export function shellQuote(value: string): string {
+  return /^[\w./@%+=:,-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
 export function requirePlatform(platform: NodeJS.Platform = process.platform): void {
   if (platform !== "linux" && platform !== "darwin")
     throw new ToolError(

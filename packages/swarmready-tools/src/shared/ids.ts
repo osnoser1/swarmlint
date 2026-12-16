@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import { atomicWrite, readOptional } from "./files.ts";
-import { ToolError } from "./output.ts";
+import { shellQuote, ToolError } from "./output.ts";
 
 export function hostId(root: string): string {
   const path = join(root, "host-id");
@@ -15,8 +15,11 @@ export function hostId(root: string): string {
   if (id === undefined || !/^[a-f0-9]{32}$/u.test(id))
     throw new ToolError(
       "INVALID_HOST_ID",
-      "Invalid host identity.",
-      "Restore " + path + " from backup.",
+      path + " does not hold 32 lowercase hex digits.",
+      "Move it aside to create a new host identity: mv " +
+        shellQuote(path) +
+        " " +
+        shellQuote(path + ".invalid"),
     );
   return id;
 }

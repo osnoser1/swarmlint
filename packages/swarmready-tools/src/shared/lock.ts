@@ -1,37 +1,29 @@
-import {
-  closeSync,
-  fstatSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readdirSync,
-  renameSync,
-  rmdirSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-  type BigIntStats,
-} from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, basename } from "node:path";
+import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { ToolError } from "./output.ts";
+import { atomicWrite, readRecord } from "./files.ts";
+import { shellQuote, ToolError } from "./output.ts";
+import { currentOwner, ownerAlive, parseOwner, type Owner } from "./process.ts";
 
 interface Database {
   exec(sql: string): void;
   close(): void;
 }
 
-async function sqlite(path: string): Promise<Database | undefined> {
-  const require = createRequire(import.meta.url);
+async function sqlite(path: string): Promise<Database> {
   try {
-    if (process.versions.bun !== undefined)
+    // Only Bun reaches this branch; native builds run the node:sqlite path.
+    if (process.versions.bun !== undefined) {
+      const require = createRequire(import.meta.url);
       return new (require("bun:sqlite") as { Database: new (path: string) => Database }).Database(
         path,
       );
+    }
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(path);
+    // Closures keep the receiver, which a native method reference loses.
     return { exec: (sql: string) => db.exec(sql), close: () => db.close() };
   } catch (error) {
     if (
@@ -39,124 +31,86 @@ async function sqlite(path: string): Promise<Database | undefined> {
         (error as NodeJS.ErrnoException).code ?? "",
       )
     )
-      return undefined;
+      throw new ToolError(
+        "SQLITE_UNAVAILABLE",
+        "This runtime has neither node:sqlite nor bun:sqlite.",
+        "Install Node.js 22.17 or later, then rerun the command.",
+      );
     throw error;
   }
 }
 
-function removeOwner(dir: string, name: string, identity: BigIntStats): void {
-  const file = join(dir, name);
-  const current = statSync(file, { bigint: true, throwIfNoEntry: false });
-  if (current?.ino !== identity.ino || current.dev !== identity.dev) return;
-  unlinkSync(file);
-  // A contender may already have replaced the empty directory.
+// The owner record only explains contention. SQLite alone decides who holds
+// the lock, so a stale record from a crashed holder never blocks anyone.
+function ownerRecord(path: string): string {
+  return path + ".owner.json";
+}
+
+function liveOwner(path: string): Owner | undefined {
   try {
-    rmdirSync(dir);
-  } catch (error) {
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? ""))
-      throw error;
+    const owner = parseOwner(readRecord(ownerRecord(path)));
+    return owner !== undefined && ownerAlive(owner) ? owner : undefined;
+  } catch {
+    return undefined;
   }
 }
 
-function recover(dir: string): void {
-  try {
-    const [name] = readdirSync(dir);
-    if (name === undefined || !/^\d+-[A-Za-z0-9]+$/u.test(name)) return;
-    const fd = openSync(join(dir, name), "r");
-    try {
-      const identity = fstatSync(fd, { bigint: true });
-      try {
-        process.kill(Number.parseInt(name, 10), 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") removeOwner(dir, name, identity);
-        else if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
-      }
-    } finally {
-      closeSync(fd);
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
+function busy(path: string): ToolError {
+  const owner = liveOwner(path);
+  return owner === undefined
+    ? new ToolError(
+        "LOCK_BUSY",
+        "Maintenance lock " + path + " is held by an unknown process.",
+        "Find the holder with lsof " + shellQuote(path) + ", then retry after it exits.",
+      )
+    : new ToolError(
+        "LOCK_BUSY",
+        "Maintenance lock " +
+          path +
+          " is held by PID " +
+          owner.pid +
+          " since " +
+          owner.startedAt +
+          ".",
+        "Retry after PID " + owner.pid + " exits; check it with ps -p " + owner.pid + ".",
+      );
 }
 
-// Publish a nonempty directory atomically. A stale reaper can only unlink the
-// unique owner name it observed, even if another contender wins after stat.
-function tryFile(dir: string): (() => void) | undefined {
-  const temp = mkdtempSync(dir + ".");
-  const name = process.pid + "-" + basename(temp).slice(-6);
-  let published = false;
-  try {
-    const fd = openSync(join(temp, name), "wx", 0o600);
-    try {
-      const identity = fstatSync(fd, { bigint: true });
-      try {
-        renameSync(temp, dir);
-      } catch (error) {
-        if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? ""))
-          throw error;
-        recover(dir);
-        return undefined;
-      }
-      published = true;
-      return () => removeOwner(dir, name, identity);
-    } finally {
-      closeSync(fd);
-    }
-  } finally {
-    if (!published) rmSync(temp, { recursive: true, force: true });
-  }
-}
-
+// BEGIN IMMEDIATE takes the SQLite write lock, which the OS releases when the
+// holder dies. Waiting polls so other async work keeps running.
 export async function withMaintenanceLock<T>(
   path: string,
   work: () => T | Promise<T>,
-  options: { waitMs?: number; backend?: "sqlite" | "file" } = {},
+  options: { waitMs?: number } = {},
 ): Promise<T> {
   const wait = options.waitMs ?? 5000;
   if (!Number.isFinite(wait) || wait < 0) throw new RangeError("Use a finite, nonnegative waitMs.");
   const deadline = performance.now() + wait;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const db = options.backend === "file" ? undefined : await sqlite(path);
-  if (options.backend === "sqlite" && db === undefined)
-    throw new ToolError(
-      "SQLITE_UNAVAILABLE",
-      "SQLite unavailable.",
-      "Use Node.js with node:sqlite enabled.",
-    );
-
+  const db = await sqlite(path);
   try {
-    db?.exec("PRAGMA busy_timeout=0");
+    db.exec("PRAGMA busy_timeout=0");
     for (;;) {
-      let ready = true;
       try {
-        db?.exec("BEGIN IMMEDIATE");
+        db.exec("BEGIN IMMEDIATE");
+        break;
       } catch (error) {
         const failure = error as { errcode?: number; code?: string };
         if (failure.errcode !== 5 && failure.code !== "SQLITE_BUSY") throw error;
-        ready = false;
-      }
-      if (ready) {
-        // Share the file gate with processes whose runtime lacks SQLite.
-        const release = tryFile(path + ".lock");
-        if (release !== undefined) {
-          try {
-            return await work();
-          } finally {
-            release();
-          }
-        }
-        db?.exec("ROLLBACK");
       }
       const remaining = deadline - performance.now();
-      if (remaining <= 0)
-        throw new ToolError(
-          "LOCK_BUSY",
-          "Maintenance lock busy at " + path + ".",
-          "Retry after maintenance finishes.",
-        );
+      if (remaining <= 0) throw busy(path);
       await delay(Math.min(25, remaining));
     }
+    const record = ownerRecord(path);
+    try {
+      atomicWrite(record, JSON.stringify({ version: 1, ...currentOwner() }));
+      return await work();
+    } finally {
+      rmSync(record, { force: true });
+      db.exec("ROLLBACK");
+    }
   } finally {
-    db?.close();
+    db.close();
   }
 }

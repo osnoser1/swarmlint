@@ -1,6 +1,9 @@
 packages:
   - packages/*
 engineStrict: true
+# scriptc's postinstall marks compiler helpers in other packages executable.
+# A side-effects cache hit skips it and leaves them unusable.
+sideEffectsCache: false
 allowBuilds:
   node@runtime:26.15.0: true
   scriptc@0.5.2: true

@@ -12,6 +12,12 @@ Evidence storage is pending [#400](https://github.com/swarm-ax/swarmready/issues
 
 Add one lowercase module per tool in `src/tools/` with `schema` and `run` exports.
 Build, test, lint and `pnpm check:native` generate the sorted static registry.
-The coverage gate rejects scriptc blockers and Node divergences. To run the
-linked smoke tests, put Clang on PATH and run
+To add an alias, add `src/aliases/<tool>.ts` and a `swarmready-<tool>` bin that
+points at `./dist/aliases/<tool>.js`. pnpm installs bins as shims that hide the
+invoked name, so only native links may rely on it.
+
+`pnpm check:native` runs `scriptc coverage` with Node islands off on every
+compiled `bin` and `exports` target and on each `native-*probe.ts`, and rejects
+blockers and Node divergences. A new entry point joins the gate through
+`package.json`. To run the linked smoke tests, put Clang on PATH and run
 `pnpm --filter @swarm-ax/swarmready-tools exec node native-smoke.ts` from the workspace root.

@@ -51,7 +51,8 @@
         "tools/**/*.process.test.ts",
         "packages/swarmready/src/test/rule-harness.ts",
         "packages/swarmready-tools/src/shared/git.ts",
-        "packages/swarmready-tools/src/shared/lock.process.test.ts"
+        "packages/swarmready-tools/src/shared/process.ts",
+        "packages/swarmready-tools/src/**/*.process.test.ts"
       ],
       "rules": {
         "eslint/no-restricted-imports": "off"
