@@ -7,3 +7,11 @@ Run `swarmready schema` to discover tools or `swarmready help evidence --json`
 for machine-readable help. The alias `swarmready-evidence --help` opens the same help.
 
 Evidence storage is pending [#400](https://github.com/swarm-ax/swarmready/issues/400).
+
+## Development
+
+Add one lowercase module per tool in `src/tools/` with `schema` and `run` exports.
+Build, test, lint and `pnpm check:native` generate the sorted static registry.
+The coverage gate rejects scriptc blockers and Node divergences. To run the
+linked smoke tests, put Clang on PATH and run
+`pnpm --filter @swarm-ax/swarmready-tools exec node native-smoke.ts` from the workspace root.

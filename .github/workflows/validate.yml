@@ -30,6 +30,18 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
+      - name: Check native coverage and run native smoke tests
+        run: |
+          pnpm check:native
+          if ! command -v clang >/dev/null; then
+            python3 -m venv "$RUNNER_TEMP/native-tools"
+            bin="$RUNNER_TEMP/native-tools/bin"
+            "$bin/pip" install ziglang==0.16.0
+            printf '%s\n' '#!/bin/bash' 'exec "$(dirname "$0")/python-zig" cc "${@//x86_64-unknown-linux-gnu/x86_64-linux-gnu}"' > "$bin/clang"
+            chmod +x "$bin/clang"
+            export PATH="$bin:$PATH"
+          fi
+          pnpm --filter @swarm-ax/swarmready-tools exec node native-smoke.ts
       - name: Check pull request changelog fragments
         if: github.event_name == 'pull_request'
         run: node tools/release-fragments.ts --base HEAD^1

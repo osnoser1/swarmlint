@@ -25,7 +25,7 @@ interface Envelope {
   command: string;
   data: unknown;
   warnings: string[];
-  error: Pick<ToolError, "code" | "message" | "nextAction"> | null;
+  error: { code: string; message: string; nextAction: string } | null;
 }
 export function envelope(
   command: string,

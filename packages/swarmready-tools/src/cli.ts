@@ -1,29 +1,17 @@
 #!/usr/bin/env node
-import { readdirSync } from "node:fs";
-import { basename, extname } from "node:path";
+import { basename } from "node:path";
 
+import { registry } from "./registry.generated.ts";
 import { emit, envelope, requirePlatform, ToolError } from "./shared/output.ts";
 
 interface Tool {
   schema: {
     name: string;
     description: string;
-    commands: readonly unknown[];
-    flags: readonly string[];
+    commands: string[];
+    flags: string[];
   };
   run(args: string[]): unknown;
-}
-
-async function registry() {
-  const dir = new URL("./tools/", import.meta.url);
-  const tools = new Map<string, Tool>();
-  for (const file of readdirSync(dir).sort()) {
-    const extension = extname(import.meta.filename);
-    if (!file.endsWith(extension) || file.split(".").length !== 2) continue;
-    const tool = (await import(new URL(file, dir).href)) as Tool;
-    tools.set(tool.schema.name, tool);
-  }
-  return tools;
 }
 
 const [, bin = "", ...args] = process.argv;
@@ -33,7 +21,8 @@ const json = args.includes("--json");
 const [command = "help", ...rest] = args.filter((arg) => arg !== "--json");
 try {
   requirePlatform();
-  const tools = await registry();
+  const tools = new Map<string, Tool>();
+  for (const tool of registry) tools.set(tool.schema.name, tool);
   const schema = {
     commands: ["schema", "help <tool>"],
     flags: ["--json", "--help"],

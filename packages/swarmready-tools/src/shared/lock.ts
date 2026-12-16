@@ -22,14 +22,17 @@ interface Database {
   exec(sql: string): void;
   close(): void;
 }
-type Driver = new (path: string) => Database;
 
-function sqlite(): Driver | undefined {
+async function sqlite(path: string): Promise<Database | undefined> {
   const require = createRequire(import.meta.url);
   try {
     if (process.versions.bun !== undefined)
-      return (require("bun:sqlite") as { Database: Driver }).Database;
-    return (require("node:sqlite") as { DatabaseSync: Driver }).DatabaseSync;
+      return new (require("bun:sqlite") as { Database: new (path: string) => Database }).Database(
+        path,
+      );
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(path);
+    return { exec: (sql: string) => db.exec(sql), close: () => db.close() };
   } catch (error) {
     if (
       ["ERR_UNKNOWN_BUILTIN_MODULE", "MODULE_NOT_FOUND"].includes(
@@ -113,14 +116,14 @@ export async function withMaintenanceLock<T>(
   if (!Number.isFinite(wait) || wait < 0) throw new RangeError("Use a finite, nonnegative waitMs.");
   const deadline = performance.now() + wait;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const Driver = options.backend === "file" ? undefined : sqlite();
-  if (options.backend === "sqlite" && Driver === undefined)
+  const db = options.backend === "file" ? undefined : await sqlite(path);
+  if (options.backend === "sqlite" && db === undefined)
     throw new ToolError(
       "SQLITE_UNAVAILABLE",
       "SQLite unavailable.",
       "Use Node.js with node:sqlite enabled.",
     );
-  const db = Driver === undefined ? undefined : new Driver(path);
+
   try {
     db?.exec("PRAGMA busy_timeout=0");
     for (;;) {
