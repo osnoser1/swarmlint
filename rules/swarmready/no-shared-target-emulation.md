@@ -2,7 +2,7 @@
 id: swarmready/no-shared-target-emulation
 kind: lint
 verdict: adopt
-applies-to: [browser-tests]
+applies-to: [project-specific]
 blocking: true
 ---
 
@@ -40,7 +40,7 @@ Enable the rule only for the test and support files of a project that shares bro
 }
 ```
 
-The default methods are `Emulation.setTouchEmulationEnabled`, `Emulation.setEmitTouchEventsForMouse`, and `Emulation.clearDeviceMetricsOverride`. Supply `methods` as an array to replace that list. `allowedFiles` matches exact paths or path suffixes on directory boundaries; `allowedFunctions` matches function declarations, named function expressions, and functions assigned to variables. Restrict each exemption to the owner of restoration. This rule is absent from all generated presets.
+The default methods are `Emulation.setTouchEmulationEnabled`, `Emulation.setEmitTouchEventsForMouse`, and `Emulation.clearDeviceMetricsOverride`. Supply `methods` as an array to replace that list; an empty array disables all method reports. `allowedFiles` matches exact paths or path suffixes on directory boundaries; `allowedFunctions` matches function declarations, named function expressions, and functions assigned to variables. Restrict each exemption to the owner of restoration. This rule is absent from all generated presets.
 
 ## Message contract
 
@@ -52,7 +52,7 @@ In a sibling repo, the three commands accounted for 5 defects and 4 latent risks
 
 ## Cost
 
-On a synthetic 12-file fixture with 1,224 calls, Oxlint 1.97.0 with one thread and `--debug=timings --format default` reported 7.930 ms across 1,224 rule callbacks when enabled, versus zero callbacks when disabled: a callback-time delta of +7.930 ms. This excludes startup and the cost of creating per-test contexts; those costs were not measured.
+Using the [reproducible callback timing procedure](../../research/rule-callback-timings.md) on 157 repository files, Oxlint 1.97.0 and Node 26.15.0 with one thread, the median over seven runs after warm-up was 2.654 ms (range 2.287–3.593 ms) for 9,423 callbacks. Disabled, the rule has no callbacks, so the callback-time delta is +2.654 ms. This excludes startup, parsing, and per-test context provisioning.
 
 ## Exceptions
 
@@ -60,4 +60,4 @@ Per-test contexts, CDP protocol tests, and isolated groups can use target-wide c
 
 ## Bypass
 
-Include support modules in the override and audit dynamic CDP method names and helper exemptions. The rule resolves local constants but cannot identify a dynamic method or prove the origin of every `send` receiver. Check shared-target behavior with a fixture that samples pointer and viewport state across tests.
+Include support modules in the override and audit dynamic CDP method names and helper exemptions. The rule resolves only local constants; imported constants, constant-object properties, dynamic methods, destructured `send`, and `.bind` or `.call` are not detected. A non-CDP receiver such as `ws.send("Emulation.setTouchEmulationEnabled")` is reported. `allowedFunctions` does not exempt class methods. Check shared-target behavior with a fixture that samples pointer and viewport state across tests.

@@ -64,3 +64,30 @@ rule.invalid(
   `test('touch', async () => { const context = await browser.newContext(); const session = await context.newCDPSession(page); try { await session.send('Emulation.setTouchEmulationEnabled'); } finally { context.close(); } });`,
   fix,
 );
+
+rule.invalid(
+  "flags a static template literal",
+  "session.send(`Emulation.setTouchEmulationEnabled`);",
+  fix,
+);
+rule.invalid("flags optional send", `session?.send('Emulation.setTouchEmulationEnabled');`, fix);
+ruleHarness("no-shared-target-emulation", { allowedFiles: ["tests/support/restore.ts"] }, false, {
+  path: "xtests/support/restore.ts",
+}).invalid(
+  "requires a directory boundary for allowed files",
+  `session.send('Emulation.clearDeviceMetricsOverride');`,
+  fix,
+);
+ruleHarness("no-shared-target-emulation", { allowedFunctions: ["restoreMetrics"] }).valid(
+  "allows a configured arrow function",
+  `const restoreMetrics = () => session.send('Emulation.clearDeviceMetricsOverride');`,
+);
+ruleHarness("no-shared-target-emulation", { methods: [] }).valid(
+  "allows an empty method list",
+  `session.send('Emulation.setTouchEmulationEnabled');`,
+);
+rule.invalid(
+  "flags a stored CDP session",
+  `const session = await page.context().newCDPSession(page); session.send('Emulation.setTouchEmulationEnabled');`,
+  fix,
+);
