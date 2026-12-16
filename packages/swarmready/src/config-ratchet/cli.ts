@@ -18,6 +18,14 @@ import {
 const name = "swarmready-config-ratchet";
 const usage = `Usage: ${name} --base <target-ref> [--config <repo-relative-json-path>]`;
 
+/** Keep one output line per entry: JSON leaves U+0085, U+2028 and U+2029 unescaped. */
+function oneLine(text: string): string {
+  return text.replaceAll(
+    /[\u0085\u2028\u2029]/gu,
+    (char) => `\\u${char.codePointAt(0)?.toString(16).padStart(4, "0")}`,
+  );
+}
+
 function exceptions(
   directory: string,
   changes: ReturnType<typeof regressions>,
@@ -34,7 +42,9 @@ function exceptions(
       );
     }
     if (changes.delete(canonicalJson(change))) {
-      console.log(`${name}: applied ${JSON.stringify(file)}: ${canonicalJson({ change, reason })}`);
+      console.log(
+        oneLine(`${name}: applied ${JSON.stringify(file)}: ${canonicalJson({ change, reason })}`),
+      );
     }
   }
 }
@@ -51,7 +61,9 @@ function reportRegressions(
     const change = changes.get(key);
     if (change === undefined) continue;
     console.error(
-      `${JSON.stringify(config)}: ${name}: ${describe(change)}. Restore the policy or put the exception in reviewed configuration by adding a new .json file under ${JSON.stringify(directory)}. Replace "..." with your reason in ${canonicalJson({ change, reason: "..." })}`,
+      oneLine(
+        `${JSON.stringify(config)}: ${name}: ${describe(change)}. Restore the policy or put the exception in reviewed configuration by adding a new .json file under ${JSON.stringify(directory)}. Replace "..." with your reason in ${canonicalJson({ change, reason: "..." })}`,
+      ),
     );
   }
   if (changes.size > 0) process.exitCode = 1;
