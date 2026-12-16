@@ -47,6 +47,19 @@ A sibling repo's PR #1001 followed an incident in which a broad name match
 stopped another session's processes. It put the ownership guidance in
 `AGENTS.md`.
 
+A search of local agent conversations on two machines (2026-02-11 to
+2026-12-16) found 6 shell-command cases: in 4, an agent stopped processes
+by name or pattern and hit another session's queue runner, two Playwright
+processes in a neighboring worktree, an API server in another worktree,
+or concurrent builds; 2 more were risks without an identified victim. It
+also found 2 defects and 1 latent risk in TypeScript tooling that signaled
+processes found by an inherited environment marker. One stopped a shared
+emulator network daemon, which took down at least two other device
+reservations. No case came from `pkill`, `killall` or a port-based
+terminator called from JavaScript, and process ownership needs runtime
+identity, so this stays guidance and a shell guard rather than a lint
+rule.
+
 ## Cost
 
 The host-hygiene section in that sibling repo measured 242 bytes across
