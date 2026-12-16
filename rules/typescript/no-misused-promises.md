@@ -50,7 +50,25 @@ The macOS trace report recorded 2 tool calls and 2 turns across 2 sites with mea
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
-In this repository (147 files), Oxlint 1.97.0 with type-aware linting ran nine alternating pairs toggling only this rule with `checksConditionals: true`, `checksSpreads: false`, `checksVoidReturn: false`. The paired median difference was +2.9 ms (range −5.7 to +14.9 ms) over a 145-rule configuration that also enabled `import/no-cycle`, and +10.4 ms (range −106.3 to +58.9 ms) over `node-cli.source` plus `strict` (151 rules). Both comparisons had pairs in both directions: no stable timing difference. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
+The [paired benchmark](../../research/rule-timing.md) ran on `ef3b3f635ef7bcf90dc2353087b264783c47fdf6` with Oxlint 1.97.0 and Node 26.15.0. Each comparison used 9 pairs over 149 files with type-aware linting and enabled only this rule. The strict comparison used the built plugin shared by `node-cli` and `strict`.
+
+| Control                  | Rules before → after | Diagnostics before → after | Wall-time medians before → after | Paired median and range           |
+| ------------------------ | -------------------: | -------------------------: | -------------------------------: | --------------------------------- |
+| `.oxlintrc.json`         |            145 → 146 |                      0 → 0 |             267.436 → 266.323 ms | −1.945 ms (−30.859 to +75.688 ms) |
+| `node-cli` plus `strict` |            148 → 149 |                      1 → 1 |             240.418 → 246.937 ms | +3.471 ms (−16.797 to +17.214 ms) |
+
+Both ranges cross zero.
+
+```sh
+pnpm --silent research:rule-timing typescript/no-misused-promises \
+  --options '{"checksConditionals":true,"checksSpreads":false,"checksVoidReturn":false}' \
+  --config .oxlintrc.json --pairs 9
+pnpm --silent research:rule-timing typescript/no-misused-promises \
+  --options '{"checksConditionals":true,"checksSpreads":false,"checksVoidReturn":false}' \
+  --preset node-cli --preset strict --pairs 9
+```
+
+The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 
 Another sibling repo disables the void-return check. With default options, Oxlint 1.97.0 reported 115 diagnostics there.
 
