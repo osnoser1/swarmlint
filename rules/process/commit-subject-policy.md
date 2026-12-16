@@ -20,7 +20,13 @@ Configure the optional [squash subject type policy](commit-subject-types.md) ind
 
 Stay silent on success. Report one line per rejected commit with its ID and a repair command. For a blocked merge, run `git rebase --force-rebase --no-rebase-merges <base>`. For a marker, run `git rebase -i --autosquash <base>` by default and in ranges without merges.
 
-When merges are allowed and the range contains a merge, every marker diagnostic gives the same branch-wide repair with the resolved base revision from the checked range. To check locally, run `git fetch` and use the remote-tracking target ref, such as `origin/main`, as the base. Start the repair with a clean worktree and index on the PR branch. Replace `<type>: <subject>` in the printed command with a valid squash subject, including any configured commit type. The command soft-resets to a merge base and runs `git commit --allow-empty -m` with that subject, preserving the original HEAD tree and honoring hooks and signing. If the commit fails, the command restores the original tip and exits with an error. Run the repair once, then rerun the check.
+When merges are allowed, an empty range fails the check. Verify the range endpoints and use `git reflog` to find the previous tip if the branch moved. This mode also rejects repair subjects that still contain the subject template.
+
+When the allowed range contains a merge, each marker diagnostic gives the same branch-wide repair with the resolved base SHA. To check locally, run `git fetch` and use the remote-tracking target ref, such as `origin/main`, as the base.
+
+1. On the PR branch with a clean worktree and index, replace `<type>: <subject>` with a valid conventional subject using any configured commit type. Write that one line to the file located by `git rev-parse --git-path SWARMREADY_SQUASH_MSG`.
+2. Run the printed command in Bash, POSIX sh, Zsh, or PowerShell 7. It uses `git commit-tree -F` with the original HEAD tree and the merge base as the only parent. It then soft-resets to that commit and runs `git commit --amend --only --allow-empty --no-edit` to run hooks and apply configured signing while excluding previously staged changes.
+3. If commit creation fails, HEAD stays at the original tip. If the amend fails or is interrupted, HEAD retains the identical-tree commit and the amend still needs to succeed. Resolve the error and rerun `git commit --amend --only --allow-empty --no-edit`. After the command succeeds, rerun the check before pushing.
 
 With criss-cross merges, `git merge-base` picks one of several merge bases. Using that base as the new commit's parent can introduce a landing conflict. GitHub and the merge queue reject the conflict.
 

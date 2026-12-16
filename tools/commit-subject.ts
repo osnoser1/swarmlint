@@ -10,13 +10,17 @@ const mergeUsage = defaultUsage.replace("[--pr-title", "[--allow-merge-commits] 
 const conventional = /^([a-z][a-z0-9-]*)(?:\([^()\r\n]+\))?!?: \S/u;
 const revert = /^(?:Revert|Reapply) "[^\r\n]+"$/u;
 const autosquash = /^(?:fixup|squash|amend)!/u;
+const squashPlaceholder = /^(?:<type>: |[^:]+: <subject>$)/u;
 const rangeFormat = /^[\w./@{}^~+:-]+\.\.[\w./@{}^~+:-]+$/u;
 
 const autosquashFix = "Fold the temporary commit with git rebase -i --autosquash <base>.";
 
 function squashBranchFix(base: string): string {
-  const repair = `git reset --soft "$(git merge-base ${base} HEAD)" && { git commit --allow-empty -m '<type>: <subject>' || { git reset --soft ORIG_HEAD; false; }; }`;
-  return `On a clean branch, run ${repair}. Replace '<type>: <subject>' with a valid squash subject.`;
+  const subjectPath = "git rev-parse --git-path SWARMREADY_SQUASH_MSG";
+  // Require a revision even when a failed substitution produces no output.
+  const newCommit = `git commit-tree 'HEAD^{tree}' -p "$(git merge-base ${base} HEAD)^{commit}" -F "$(${subjectPath})"`;
+  const repair = `git reset --soft "$(${newCommit})^{commit}" && git commit --amend --only --allow-empty --no-edit`;
+  return `Replace <type>: <subject> with a valid conventional subject and save it in the file located by ${subjectPath}. On the clean PR branch, run ${repair}`;
 }
 
 function typeProblem(subject: string, types: Set<string>): string | undefined {
@@ -70,11 +74,17 @@ function rangeProblems(
     }
     throw new Error("Git could not read the range. Fetch both endpoints and retry.");
   }
+  if (allowMergeCommits && result.stdout === "") {
+    return [
+      `swarmready-check(${check}): The range has no introduced commits. Verify both endpoints and use git reflog to find the previous tip if the branch was moved.`,
+    ];
+  }
   const records = result.stdout.split("\0");
-  const hasAllowedMerge =
+  const mergeRepair =
     baseRevision !== undefined &&
-    records.some((field, index) => index % 3 === 1 && field.includes(" "));
-  const foldMarker = hasAllowedMerge ? squashBranchFix(baseRevision) : autosquashFix;
+    records.some((field, index) => index % 3 === 1 && field.includes(" "))
+      ? squashBranchFix(baseRevision)
+      : undefined;
   const problems: string[] = [];
   for (let index = 0; index + 2 < records.length; index += 3) {
     const [commit = "", parents = "", subject = ""] = records.slice(index, index + 3);
@@ -84,7 +94,11 @@ function rangeProblems(
       problem =
         "Rebase the branch onto the base with git rebase --force-rebase --no-rebase-merges <base> to replay its changes without the merge commit.";
     } else if (autosquash.test(subject)) {
-      problem = foldMarker;
+      problem = mergeRepair ?? autosquashFix;
+    } else if (allowMergeCommits && squashPlaceholder.test(subject)) {
+      problem =
+        mergeRepair ??
+        "Run git rebase -i <base> and select reword to replace the placeholder with a valid conventional subject.";
     }
     if (problem !== undefined) problems.push(`swarmready-check(${check}): ${commit}: ${problem}`);
   }

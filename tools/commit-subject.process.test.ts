@@ -189,6 +189,28 @@ await test("linear marker diagnostics and default usage match the original outpu
   });
 });
 
+await test("only the opt-in range check rejects an empty range", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-empty-range-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  git(cwd, "init", "-b", "main");
+  git(cwd, "config", "user.name", "Fixture");
+  git(cwd, "config", "user.email", ["fixture", "example.org"].join("@"));
+  git(cwd, "commit", "--allow-empty", "-m", "Base");
+
+  const args = [cli, "--commit-range", "main..HEAD"];
+  assert.deepEqual(runCommand(process.execPath, args, cwd), {
+    status: 0,
+    stdout: "",
+    stderr: "",
+  });
+  assert.deepEqual(runCommand(process.execPath, [...args, "--allow-merge-commits"], cwd), {
+    status: 1,
+    stdout: "",
+    stderr:
+      "swarmready-check(commit-subject): The range has no introduced commits. Verify both endpoints and use git reflog to find the previous tip if the branch was moved.\n",
+  });
+});
+
 await test("the printed repair preserves trees across merge histories", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "swarmready-merge-repair-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -200,6 +222,10 @@ await test("the printed repair preserves trees across merge histories", async (t
     "octopus with its own changes",
     "fixup before a base merge",
     "commit-msg hook rejects the repair",
+    "pre-commit hook moves ORIG_HEAD and rejects the repair",
+    "missing base revision",
+    "unfilled repair subject",
+    "autosquash marker used as the repair subject",
   ];
   for (const [index, scenario] of cases.entries()) {
     await t.test(scenario, () => {
@@ -273,7 +299,6 @@ await test("the printed repair preserves trees across merge histories", async (t
       const before = git(cwd, "rev-parse", "HEAD^{tree}");
       const baseRef = scenario === "marked merge with advanced base" ? "main^" : "main";
       const base = git(cwd, "rev-parse", baseRef);
-      const mergeRepair = `git reset --soft "$(git merge-base ${base} HEAD)" && { git commit --allow-empty -m '<type>: <subject>' || { git reset --soft ORIG_HEAD; false; }; }`;
       const args = [
         cli,
         "--commit-range",
@@ -281,53 +306,84 @@ await test("the printed repair preserves trees across merge histories", async (t
         "--allow-merge-commits",
         "--pr-title=fix: preserve the feature",
       ];
-      const env = { ...process.env, SWARMREADY_COMMIT_TYPES: "fix", GIT_EDITOR: "true" };
+      const env = {
+        ...process.env,
+        SWARMREADY_COMMIT_TYPES: scenario === "unfilled repair subject" ? "" : "fix",
+        GIT_EDITOR: "true",
+      };
       const failure = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
       assert.equal(failure.status, 1, failure.stderr);
       assert.equal(failure.stdout, "");
       const lines = failure.stderr.trimEnd().split("\n");
+      const command = lines[0]?.match(/\. On the clean PR branch, run (.+)$/u)?.[1];
+      assert.ok(command !== undefined, failure.stderr);
       assert.deepEqual(
         lines,
         markers.map(
           (id) =>
-            `swarmready-check(commit-subject): ${id}: On a clean branch, run ${mergeRepair}. Replace '<type>: <subject>' with a valid squash subject.`,
+            `swarmready-check(commit-subject): ${id}: Replace <type>: <subject> with a valid conventional subject and save it in the file located by git rev-parse --git-path SWARMREADY_SQUASH_MSG. On the clean PR branch, run ${command}`,
         ),
       );
-      const command = lines[0]?.match(/: On a clean branch, run (.+)\. Replace /u)?.[1];
-      assert.ok(command !== undefined, failure.stderr);
+      assert.ok(command.includes(`git merge-base ${base} HEAD`), command);
 
-      const rejectRepair = scenario === "commit-msg hook rejects the repair";
-      if (rejectRepair) {
+      const rejectMessage = scenario === "commit-msg hook rejects the repair";
+      const moveOrigHead = scenario === "pre-commit hook moves ORIG_HEAD and rejects the repair";
+      if (rejectMessage || moveOrigHead) {
         const hooks = path.join(cwd, ".git", "hooks");
         git(cwd, "config", "core.hooksPath", hooks);
         writeFileSync(
-          path.join(hooks, "commit-msg"),
-          "#!/bin/sh\necho 'repair rejected by commit-msg' >&2\nexit 1\n",
+          path.join(hooks, rejectMessage ? "commit-msg" : "pre-commit"),
+          rejectMessage
+            ? "#!/bin/sh\necho 'repair rejected by commit-msg' >&2\nexit 1\n"
+            : "#!/bin/sh\ngit reset --hard HEAD || exit 2\necho 'repair rejected after reset' >&2\nexit 1\n",
           { mode: 0o755 },
         );
       }
+      const subject =
+        scenario === "unfilled repair subject"
+          ? "<type>: <subject>"
+          : scenario === "autosquash marker used as the repair subject"
+            ? "fixup! fix: change the feature"
+            : `fix: don't expand "$(git branch --show-current)"`;
+      const subjectFile = git(cwd, "rev-parse", "--git-path", "SWARMREADY_SQUASH_MSG");
+      writeFileSync(path.resolve(cwd, subjectFile), subject + "\n");
+      const missingBase = scenario === "missing base revision";
       const result = spawnSync(
         "sh",
-        ["-c", command.replace("<type>: <subject>", "fix: preserve the feature")],
+        ["-c", missingBase ? command.replace(base, "0".repeat(base.length)) : command],
         { cwd, encoding: "utf8", env },
       );
       assert.equal(git(cwd, "rev-parse", "HEAD^{tree}"), before);
-      if (rejectRepair) {
-        assert.equal(result.status, 1, result.stderr);
-        assert.match(result.stderr, /repair rejected by commit-msg/u);
+      assert.equal(git(cwd, "status", "--porcelain"), "");
+      const after = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
+      if (missingBase) {
+        assert.equal(result.status, 128, result.stderr);
         assert.equal(git(cwd, "rev-parse", "HEAD"), oldTip);
-        assert.equal(git(cwd, "status", "--porcelain"), "");
-        const retry = spawnSync(process.execPath, args, { cwd, encoding: "utf8", env });
-        assert.equal(retry.status, 1, retry.stderr);
-        assert.equal(retry.stderr, failure.stderr);
+        assert.equal(after.status, 1, after.stderr);
+        assert.equal(after.stderr, failure.stderr);
         return;
       }
-      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.status, rejectMessage || moveOrigHead ? 1 : 0, result.stderr);
+      if (rejectMessage) assert.match(result.stderr, /repair rejected by commit-msg/u);
+      if (moveOrigHead) {
+        assert.match(result.stderr, /repair rejected after reset/u);
+        assert.equal(git(cwd, "rev-parse", "ORIG_HEAD"), git(cwd, "rev-parse", "HEAD"));
+      }
+      assert.equal(git(cwd, "log", "-1", "--format=%s"), subject);
       assert.equal(
         git(cwd, "rev-list", "--parents", "-1", "HEAD"),
         `${git(cwd, "rev-parse", "HEAD")} ${parent}`,
       );
-      const after = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
+      if (scenario === "unfilled repair subject") {
+        assert.equal(after.status, 1, after.stderr);
+        assert.match(after.stderr, /valid conventional subject/u);
+        return;
+      }
+      if (scenario === "autosquash marker used as the repair subject") {
+        assert.equal(after.status, 1, after.stderr);
+        assert.match(after.stderr, /Fold the temporary commit/u);
+        return;
+      }
       assert.equal(after.status, 0, after.stderr);
       assert.equal(after.stdout + after.stderr, "");
     });
