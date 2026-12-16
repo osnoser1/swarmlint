@@ -534,6 +534,25 @@ void test("disabling a protected rule with options needs only the severity excep
   }
 });
 
+void test("deleting a protected rule with options needs only the severity exception", async (t) => {
+  const cwd = await repository(t, {
+    [config]: { rules: { [protectedRule]: ["error", { max: 3 }] } },
+  });
+  const change = ["rule", protectedRule, "unset"] as const;
+  await commit(cwd, { [config]: { rules: {} } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr.trimEnd().split("\n").length, 1, result.stderr);
+  assert.ok(result.stderr.includes(JSON.stringify(change)));
+  await commit(cwd, {
+    [`${allowlist}/rule.json`]: { change, reason: "Allow the published signature." },
+  });
+  assert.deepEqual(
+    check(cwd),
+    applied(`${allowlist}/rule.json`, [...change], "Allow the published signature."),
+  );
+});
+
 void test("a single empty rule options object is equivalent to omitting options", async (t) => {
   const [plain, empty] = ["error", ["error", {}]];
   const cwd = await repository(t, {
