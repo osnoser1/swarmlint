@@ -152,16 +152,16 @@ void test("rejects known binary magic on update and remembers the decision", () 
   assert.equal(inspector.finish(), early);
 });
 
-void test("detects SQLite sidecars with names that do not identify the database engine", () => {
+void test("detects SQLite sidecars by magic when a copy drops the sidecar suffix", () => {
   const cases = [
-    ["Default/Cookies-journal", "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", "content.sqlite-journal"],
-    ["Default/Cookies-wal", "\x37\x7f\x06\x82", "content.sqlite-wal"],
-    ["Default/Cookies-wal", "\x37\x7f\x06\x83", "content.sqlite-wal"],
+    ["\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", "content.sqlite-journal"],
+    ["\x37\x7f\x06\x82", "content.sqlite-wal"],
+    ["\x37\x7f\x06\x83", "content.sqlite-wal"],
   ] as const;
-  for (const [file, header, ruleId] of cases) {
-    assert.equal(policy.inspectPath(file).ok, true);
-    const inspector = policy.inspector(file);
-    const refusal = inspector.update(Buffer.from(header, "latin1"));
+  const file = "captured/Cookies";
+  assert.equal(policy.inspectPath(file).ok, true);
+  for (const [header, ruleId] of cases) {
+    const refusal = policy.inspector(file).update(Buffer.from(header, "latin1"));
     assert.ok(refusal);
     assert.equal(refusal.file, file);
     assert.equal(refusal.ruleId, ruleId);
