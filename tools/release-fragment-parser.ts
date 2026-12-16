@@ -8,21 +8,33 @@ export interface Fragment {
   level: number;
   section: string;
   bullets: string[];
+  supersedes?: string;
 }
 
 export function parseFragment(file: string, content: string): Fragment {
-  const match = /^---\nbump: (patch|minor|major|skip)\nsection: ([A-Za-z]+)\n---\n([\s\S]*)$/u.exec(
-    content.replaceAll("\r\n", "\n"),
-  );
+  const match =
+    /^---\nbump: (patch|minor|major|skip)\nsection: ([A-Za-z]+)\n(?:supersedes: (\S+)\n)?---\n([\s\S]*)$/u.exec(
+      content.replaceAll("\r\n", "\n"),
+    );
   const bump = match?.[1] ?? "";
   const section = match?.[2] ?? "";
-  const body = match?.[3]?.trim() ?? "";
+  const supersedes = match?.[3];
+  const body = match?.[4]?.trim() ?? "";
   if (!fragmentPath.test(file) || !sections.includes(section) || body === "")
     throw new Error(`${file}: invalid change fragment. ${fragmentHelp}`);
+  if (supersedes !== undefined && (!fragmentPath.test(supersedes) || supersedes === file))
+    throw new Error(
+      `${file}: set supersedes to another pending fragment path, such as changes/<name>.md. ${fragmentHelp}`,
+    );
+  const extra = supersedes === undefined ? {} : { supersedes };
+  if (bump === "skip" && supersedes !== undefined)
+    throw new Error(
+      `${file}: a superseding fragment must use patch, minor, or major; to record another skip reason, omit supersedes. ${fragmentHelp}`,
+    );
   if (bump === "skip") {
     if (wordCount(body) < 3)
       throw new Error(`${file}: explain the skip in at least three words. ${fragmentHelp}`);
-    return { file, level: -1, section, bullets: [] };
+    return { file, level: -1, section, bullets: [], ...extra };
   }
   const bullets = body
     .split("\n")
@@ -40,7 +52,7 @@ export function parseFragment(file: string, content: string): Fragment {
     throw new Error(
       `${file}: write changelog bullets with at least three meaningful words, without placeholders or HTML tags. ${fragmentHelp}`,
     );
-  return { file, level: levels.indexOf(bump), section, bullets };
+  return { file, level: levels.indexOf(bump), section, bullets, ...extra };
 }
 
 function placeholderBullet(line: string): boolean {
@@ -61,4 +73,30 @@ function wordCount(text: string): number {
 
 export function fragments(files: string[], read: Read): Fragment[] {
   return files.sort().map((file) => parseFragment(file, read(file)));
+}
+
+/** Drop pending fragments that another pending fragment supersedes. */
+export function effectiveFragments(pending: Fragment[]): Fragment[] {
+  const present = new Set(pending.map(({ file }) => file));
+  const target = new Map(pending.map(({ file, supersedes }) => [file, supersedes]));
+  for (const { file } of pending) {
+    const seen = new Set<string>();
+    for (
+      let current: string | undefined = file;
+      current !== undefined;
+      current = target.get(current)
+    ) {
+      if (seen.has(current))
+        throw new Error(
+          `${file}: supersedes chain loops through ${[...seen].join(", ")}. Point supersedes at the original fragment only.`,
+        );
+      seen.add(current);
+    }
+  }
+  const superseded = new Set(
+    pending.flatMap(({ supersedes }) =>
+      supersedes !== undefined && present.has(supersedes) ? [supersedes] : [],
+    ),
+  );
+  return pending.filter(({ file }) => !superseded.has(file));
 }

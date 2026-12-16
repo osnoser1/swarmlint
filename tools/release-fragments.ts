@@ -4,7 +4,12 @@ import path from "node:path";
 
 import { parseOptions, reportCliError } from "./diagnostic.ts";
 import { gitFiles, repositoryRoot, runCommand } from "./git.ts";
-import { fragments, parseFragment, type Fragment } from "./release-fragment-parser.ts";
+import {
+  effectiveFragments,
+  fragments,
+  parseFragment,
+  type Fragment,
+} from "./release-fragment-parser.ts";
 import { changesBuildInput, MissingYamlError } from "./release-inputs.ts";
 
 const directory = "changes/";
@@ -29,8 +34,9 @@ const defaultGuardedPaths = [
 ];
 const sections = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
 const addCommand = "pnpm changes:add <bump> <section> <summary>";
+const amendCommand = "pnpm changes:add --supersedes <fragment> <bump> <section> <summary>";
 const usage =
-  "node tools/release-fragments.ts [--base <commit> | --prepare | --consume-skips | --add <bump> <section> <summary>]";
+  "node tools/release-fragments.ts [--base <commit> | --prepare | --consume-skips | --add [--supersedes <fragment>] <bump> <section> <summary>]";
 const fragmentHelp = `Run ${addCommand}. See RELEASING.md.`;
 
 type Read = (file: string) => string;
@@ -62,7 +68,11 @@ function worktreeReader(root: string): Read {
   };
 }
 
-function add(root: string, [bump, section, summary, ...extra]: string[]) {
+function add(
+  root: string,
+  [bump, section, summary, ...extra]: string[],
+  supersedes: string | undefined,
+) {
   if (bump === undefined || section === undefined || summary === undefined || extra.length > 0)
     throw new Error(fragmentHelp);
   const branch = git(root, ["branch", "--show-current"]).trim().toLowerCase();
@@ -81,7 +91,12 @@ function add(root: string, [bump, section, summary, ...extra]: string[]) {
           .filter(Boolean)
           .map((line) => `- ${line}`)
           .join("\n");
-  const content = `---\nbump: ${bump}\nsection: ${section}\n---\n\n${body}\n`;
+  if (supersedes !== undefined && !gitFiles(root, ["--", supersedes]).includes(supersedes))
+    throw new Error(
+      `${supersedes}: not a pending fragment. Pass a tracked path under ${directory}.`,
+    );
+  const header = supersedes === undefined ? "" : `supersedes: ${supersedes}\n`;
+  const content = `---\nbump: ${bump}\nsection: ${section}\n${header}---\n\n${body}\n`;
   parseFragment(file, content);
   mkdirSync(path.join(root, directory), { recursive: true });
   writeFileSync(path.join(root, file), content, { flag: "wx" });
@@ -104,7 +119,8 @@ function bumpedVersion(version: string, level: number): string {
     .join(".");
 }
 
-function releaseFiles(pending: Fragment[], read: Read) {
+function releaseFiles(all: Fragment[], read: Read) {
+  const pending = effectiveFragments(all);
   const level = Math.max(-1, ...pending.map((fragment) => fragment.level));
   if (level < 0) throw new Error(`No releasable fragments. ${fragmentHelp}`);
   const previous = read(changelog);
@@ -159,15 +175,16 @@ function checkRelease(
     );
   if (changed.join("\0") === expected.join("\0")) {
     const notes = fragments(consumed, baseRead);
-    if (notes.some(({ level }) => level >= 0)) {
+    if (effectiveFragments(notes).some(({ level }) => level >= 0)) {
       const release = releaseFiles(notes, baseRead);
       const mismatch = Object.entries(release.files).find(
         ([file, content]) => read(file) !== content,
       );
       if (mismatch === undefined) {
         if (refs.base === refs.tip && consumed.length === pending.length) return;
+        const left = pending.find((file) => !consumed.includes(file));
         throw new Error(
-          "The base advanced. Regenerate the release from current main with node tools/release-fragments.ts --prepare.",
+          `${left === undefined ? "The base advanced" : `${left}: not consumed; the base advanced or the release was edited`}. Regenerate the release from a clean checkout of current main with node tools/release-fragments.ts --prepare.`,
         );
       }
       throw new Error(
@@ -285,15 +302,41 @@ function check(root: string, ref: string, read: Read) {
   }
   const updated = changed.filter((file) => file.startsWith(directory));
   const added = new Set(paths(git(root, [...diff, "--diff-filter=A", base, "--", directory])));
+  const basePending = new Set(
+    paths(git(root, ["ls-tree", "-rz", "--name-only", base, "--", directory])),
+  );
   for (const file of updated) {
     if (added.has(file)) {
-      parseFragment(file, read(file));
+      const released = git(root, [
+        "log",
+        "--diff-filter=D",
+        "--format=%h",
+        "-n",
+        "1",
+        base,
+        "--",
+        file,
+      ]).trim();
+      if (released !== "")
+        throw new Error(
+          `${file}: already deleted by commit ${released}, so its note was released or cleaned up. Drop it: rebase a stale branch onto current main, or for a re-applied change run ${addCommand} to record a new note.`,
+        );
+      const { supersedes } = parseFragment(file, read(file));
+      if (supersedes !== undefined && !basePending.has(supersedes) && !added.has(supersedes))
+        throw new Error(
+          `${file}: supersedes ${supersedes}, which is not pending on ${base}. Point supersedes at a pending fragment.`,
+        );
       continue;
     }
     throw new Error(
-      `${file}: pending fragment edited. Restore it with git restore --source=${base} --staged --worktree -- ${file} and run ${addCommand} for this PR.`,
+      `${file}: pending fragment edited. Restore it with git restore --source=${base} --staged --worktree -- ${file}; to correct its wording, run ${amendCommand} for this PR.`,
     );
   }
+  if (added.size > 0)
+    effectiveFragments([
+      ...fragments([...basePending], (file) => git(root, ["show", `${base}:${file}`])),
+      ...fragments([...added], read),
+    ]);
   const unstagedFiles = untracked();
   if (changed.includes(configFile) && gitFiles(root, ["--", configFile]).includes(configFile))
     parseGuardedPaths(read(configFile));
@@ -341,6 +384,7 @@ if (import.meta.main) {
           prepare: { type: "boolean" },
           "consume-skips": { type: "boolean" },
           add: { type: "boolean" },
+          supersedes: { type: "string" },
         },
       },
       usage,
@@ -353,8 +397,8 @@ if (import.meta.main) {
       values.prepare !== true &&
       values["consume-skips"] !== true
     )
-      add(root, positionals);
-    else if (positionals.length > 0 || values.add === true)
+      add(root, positionals, values.supersedes);
+    else if (positionals.length > 0 || values.add === true || values.supersedes !== undefined)
       throw new Error(`Choose exactly one mode. Usage: ${usage}`);
     else if (
       values.prepare === true &&

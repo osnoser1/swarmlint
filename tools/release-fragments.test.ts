@@ -435,3 +435,121 @@ await test("requires a fragment for package contents and resolved build inputs",
     else rmSync(path.join(root, file));
   }
 });
+
+await test("corrects a pending fragment through supersedes", (t) => {
+  const { root, git, write, commit, ok, fails } = fixture(t);
+  const original = ok("--add", "minor", "Changed", "The strict preset no longer enables it.");
+  const other = ok("--add", "patch", "Fixed", "Repair release output.");
+  commit();
+  write(original, "---\nbump: minor\nsection: Changed\n---\n\n- Edited in place instead.\n");
+  git("add", "--", original);
+  fails(/pending fragment edited.*changes:add --supersedes/u, "--base", "HEAD");
+  git("restore", "--staged", "--worktree", "--", original);
+  fails(
+    /changes\/missing\.md: not a pending fragment/u,
+    "--add",
+    "--supersedes",
+    "changes/missing.md",
+    "patch",
+    "Fixed",
+    "Repair release output.",
+  );
+  const amend = ok(
+    "--add",
+    "--supersedes",
+    original,
+    "minor",
+    "Changed",
+    "No preset enables the rule.",
+  );
+  assert.match(
+    readFileSync(path.join(root, amend), "utf8"),
+    new RegExp(`^supersedes: ${original}$`, "mu"),
+  );
+  git("add", "--", amend);
+  assert.equal(ok("--base", "HEAD"), "");
+  commit();
+
+  assert.equal(ok("--prepare"), "0.3.0");
+  const changelog = readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /- No preset enables the rule\./u);
+  assert.doesNotMatch(changelog, /no longer enables/u);
+  assert.match(changelog, /- Repair release output\./u);
+  const status = runCommand("git", ["status", "--porcelain"], root);
+  assert.deepEqual(
+    status.stdout.trimEnd().split("\n").sort(),
+    ["M  CHANGELOG.md", `D  ${amend}`, `D  ${original}`, `D  ${other}`, `M  ${manifest}`].sort(),
+  );
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("rejects a supersedes target that is not pending", (t) => {
+  const { root, git, write, fails } = fixture(t);
+  mkdirSync(path.join(root, "changes"));
+  const file = "changes/amend.md";
+  for (const target of ["changes/missing.md", file, "README.md"]) {
+    write(
+      file,
+      `---\nbump: patch\nsection: Fixed\nsupersedes: ${target}\n---\n\n- Repair release output.\n`,
+    );
+    git("add", "--", file);
+    fails(/supersedes/u, "--base", "HEAD");
+  }
+});
+
+await test("rejects skip amendments and supersedes loops", (t) => {
+  const { root, git, write, commit, ok, fails } = fixture(t);
+  const original = ok("--add", "minor", "Changed", "Original release wording here.");
+  commit();
+  fails(
+    /must use patch, minor, or major.*omit supersedes/u,
+    "--add",
+    "--supersedes",
+    original,
+    "skip",
+    "Changed",
+    "Skip the original note.",
+  );
+  mkdirSync(path.join(root, "changes"), { recursive: true });
+  write(
+    "changes/a.md",
+    "---\nbump: minor\nsection: Changed\nsupersedes: changes/b.md\n---\n\n- First looping note here.\n",
+  );
+  write(
+    "changes/b.md",
+    "---\nbump: patch\nsection: Fixed\nsupersedes: changes/a.md\n---\n\n- Second looping note here.\n",
+  );
+  git("add", "--", "changes/a.md", "changes/b.md");
+  fails(/changes\/a\.md: supersedes chain loops/u, "--base", "HEAD");
+});
+
+await test("rejects an amendment whose target a release consumed first", (t) => {
+  const { git, commit, ok, fails } = fixture(t);
+  const original = ok("--add", "minor", "Changed", "Original release wording here.");
+  commit();
+  git("switch", "-qc", "amend");
+  ok("--add", "--supersedes", original, "minor", "Changed", "Corrected release wording here.");
+  commit();
+  git("switch", "main");
+  ok("--prepare");
+  commit();
+  git("merge", "--no-ff", "--no-edit", "amend");
+  fails(new RegExp(`supersedes ${original}, which is not pending`, "u"), "--base", "HEAD~1");
+});
+
+await test("rejects a fragment that a release already consumed", (t) => {
+  const { git, commit, ok, fails } = fixture(t);
+  git("switch", "-qc", "first");
+  const original = ok("--add", "minor", "Changed", "Original release wording here.");
+  commit();
+  git("switch", "-qc", "stacked");
+  ok("--add", "--supersedes", original, "minor", "Changed", "Corrected release wording here.");
+  commit();
+  git("switch", "main");
+  git("merge", "--squash", "first");
+  git("commit", "-qm", "Squash first");
+  ok("--prepare");
+  commit();
+  git("merge", "--no-ff", "--no-edit", "stacked");
+  fails(new RegExp(`${original}: already deleted by commit`, "u"), "--base", "HEAD~1");
+});

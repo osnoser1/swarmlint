@@ -55,6 +55,23 @@ fragments appear first; fragments in each group are ordered by filename.
 After staging the fragment, check with
 `node tools/release-fragments.ts --base origin/main`.
 
+Merged fragments are never edited in place. To correct the wording of a
+pending fragment before release, add a superseding fragment in a new PR:
+
+```sh
+pnpm changes:add --supersedes changes/<name>.md minor Changed "Corrected release note."
+```
+
+The new fragment records `supersedes: changes/<name>.md`; `--prepare` uses its
+bump, section, and bullets in place of the superseded fragment and consumes
+both. If two fragments supersede the same one, both replace it. A superseding
+fragment cannot use `skip`, and supersedes loops are rejected. The merge queue
+re-runs the fragment check against the queue base, so an amendment whose target
+a release already consumed, a fragment a release already consumed that a
+stale branch re-adds, or a release that misses a newer fragment, fails there.
+A fragment path that main already deleted cannot be added again: when you
+re-apply a reverted change, record a new note with `pnpm changes:add`.
+
 ## Tag releases
 
 Ship a release whenever `main` contains a releasable change.
