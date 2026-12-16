@@ -77,7 +77,17 @@ const runGroup = "##[group]Run ";
 const postCleanup = "Post job cleanup.";
 const jobCleanup = "Cleaning up orphan processes";
 const nonzeroExit = /^Process completed with exit code -?[1-9]\d*\.?\s*$/u;
-const functionalFailure = /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b)/u;
+const functionalFailure =
+  /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b|(?:ℹ fail [1-9]\d*|[1-9]\d* failed)\s*$)/u;
+const pytestFailure =
+  /^\s*(?:FAILED (?:\S+?::\S|.+?\.py(?:\s|$))|={2,} +[1-9]\d* failed\b[^=]*={2,}\s*$|[1-9]\d* failed(?:, \d+ [a-z]+)* in \d+\.\d+s(?: \([\d:]+\))?\s*$)/u;
+const pytestAssertion = /^\s*E[ \t]+(?:assert|AssertionError)\b/u;
+// CSI, OSC and other ESC sequences. Each scan uses disjoint runs and stops at the next introducer.
+const terminalControl =
+  // oxlint-disable-next-line eslint/no-control-regex -- Match terminal control bytes.
+  /(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]|(?:\u001B\]|\u009D)[^\u0007\u001B\u009B-\u009D]*(?:\u0007|\u001B\\|\u009C)|\u001B[ -/]*[0-Z\\^-~]/gu;
+// oxlint-disable-next-line eslint/no-control-regex -- Match the CSI, OSC and ESC introducers.
+const terminalIntroducer = /[\u001B\u009B\u009D]/u;
 const stableTestId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/u;
 
 interface LogStep {
@@ -230,8 +240,17 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
   let sawTransient = false;
   for (const line of lines) {
     const hadTransient = sawTransient;
-    if (hadTransient && functionalFailure.test(line)) {
-      return { classification: "functional-defect" as const, ids: [], testIds };
+    if (hadTransient) {
+      const output = terminalIntroducer.test(line) ? line.replace(terminalControl, "") : line;
+      // Keep raw-line vetoes that ANSI normalization could hide.
+      if (
+        functionalFailure.test(output) ||
+        (output !== line && functionalFailure.test(line)) ||
+        pytestFailure.test(output) ||
+        pytestAssertion.test(output)
+      ) {
+        return { classification: "functional-defect" as const, ids: [], testIds };
+      }
     }
     for (const { id, classification, pattern } of table) {
       const match = pattern.exec(line);
