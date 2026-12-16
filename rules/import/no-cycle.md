@@ -1,11 +1,9 @@
 ---
 id: import/no-cycle
 kind: lint
-verdict: strict
-promote-when: a flagged cycle whose initialization failure is reproduced in a fixture or documented in a public incident
-tracking-issue: https://github.com/swarm-ax/swarmready/issues/332
+verdict: adopt
 applies-to: [javascript, typescript]
-blocking: false
+blocking: true
 ---
 
 ## Agent failure it prevents
@@ -32,7 +30,7 @@ Name the import and show the cycle. Move shared contracts into a leaf module or 
 
 ## Evidence
 
-The [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) found 46 sites, 0 defects, and 4 latent risks; two cycles were created and fixed before merge.
+The [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) adjudicated 4 latent cycles and 0 false positives; 2 were value-import cycles created by agents and fixed before merge. Eight Node ESM loads of those cycles initialized successfully, so these were latent risks rather than reproduced failures. TypeScript compilation and tests do not generally detect cycles. A [public incident](https://github.com/vitejs/vite/discussions/9686) documents mutually importing configuration and route modules failing at production initialization; extracting shared data resolved it.
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/import/no-cycle). [The engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json) explicitly enforces it. Two sibling repos also enforce this rule. One checks new edges separately in value and value-plus-type dependency graphs.
 
@@ -44,9 +42,9 @@ The study did not report a per-rule agent cost per report for this rule.
 
 Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
-Isolated runtime for this rule was not measured. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
+In three sibling repos with approximately 3,800, 4,000, and 26,000 TypeScript files, three isolated Oxlint 1.97.0 runs per setting gave median wall times of 244 vs 248 ms, 340 vs 338 ms, and 868 vs 865 ms for `import/no-cycle` vs `eqeqeq` alone, respectively: differences within noise. The first two repos had 0 reports; the largest had 90, mostly in vendored code. In this repository, three equivalent isolated runs gave medians of 44.6 vs 46.1 ms (−1.5 ms), also within startup noise. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 
-Oxlint 1.97.0 reported 0 diagnostics in every sibling snapshot.
+The sibling snapshot counts above include a larger repository beyond the earlier snapshot set.
 
 ## Exceptions
 

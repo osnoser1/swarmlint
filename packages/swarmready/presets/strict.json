@@ -25,7 +25,6 @@
         "null": "ignore"
       }
     ],
-    "import/no-cycle": "error",
     "typescript/ban-ts-comment": [
       "error",
       {
@@ -33,14 +32,6 @@
         "ts-nocheck": true,
         "ts-expect-error": "allow-with-description",
         "minimumDescriptionLength": 10
-      }
-    ],
-    "typescript/no-misused-promises": [
-      "error",
-      {
-        "checksConditionals": true,
-        "checksSpreads": false,
-        "checksVoidReturn": false
       }
     ],
     "typescript/only-throw-error": "error",

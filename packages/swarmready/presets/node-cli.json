@@ -34,6 +34,7 @@
       }
     ],
     "import/no-commonjs": "error",
+    "import/no-cycle": "error",
     "swarmready/descriptor-lock-identity": "error",
     "swarmready/no-direct-process-group-signals": "error",
     "swarmready/no-policy-suppression": "error",

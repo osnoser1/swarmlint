@@ -1,9 +1,7 @@
 ---
 id: typescript/no-misused-promises
 kind: lint
-verdict: strict
-promote-when: with checksConditionals only, most reports are true positives and one is a reproduced defect that tsc TS2801 misses
-tracking-issue: https://github.com/swarm-ax/swarmready/issues/336
+verdict: discourage
 applies-to: [typescript]
 blocking: false
 ---
@@ -12,11 +10,11 @@ blocking: false
 
 An agent uses a promise directly as a condition, so the branch does not reflect its resolved value.
 
-This rule is enabled according to its catalog verdict.
+Consider this rule only when its additional checks address a documented need.
 
 ## Configuration
 
-The generated preset for this verdict uses this setting.
+The previous opt-in preset used only the conditional check:
 
 ```json oxlint
 {
@@ -38,7 +36,7 @@ Name the promise used as a condition. Await it before testing its resolved value
 
 ## Evidence
 
-The [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) found 39 sites and 1 defect; 6 of 8 adjudicated reports were false positives in other checks.
+With only `checksConditionals` enabled, the [round-1 review of #339](https://github.com/swarm-ax/swarmready/pull/339) found that `typescript/strict-boolean-expressions`, already in base, reported all 9 tested sites. The conditional check added no detection at those sites. The [reproduction study](https://github.com/swarm-ax/swarmready/issues/336) found 1 true positive, also caught by TypeScript TS2801; its earlier false positive did not recur in Oxlint 1.94. With full default options, the [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) adjudicated 6 of 8 reports as false positives.
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/typescript/no-misused-promises).
 
@@ -52,7 +50,7 @@ The macOS trace report recorded 2 tool calls and 2 turns across 2 sites with mea
 
 Oxlint 1.97.0 reported 0 diagnostics at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
-Isolated runtime for this rule was not measured. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
+In this repository, three isolated Oxlint 1.97.0 runs with type-aware linting had median wall times of 123.8 ms with the previous conditional-only setting and 114.9 ms with it disabled (+8.9 ms). These short runs are sensitive to startup noise. The 42-rule overlay showed no stable timing difference: paired medians were +18.0 ms and −3.3 ms across two runs with the engine dependencies installed, with 11 pairs per run. See the [engine overlay benchmark](../../research/engine-rule-overlay-timings.md) for the reproduction and the dependency-free comparison.
 
 Another sibling repo disables the void-return check. With default options, Oxlint 1.97.0 reported 115 diagnostics there.
 
