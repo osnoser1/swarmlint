@@ -158,6 +158,44 @@ await test("a later assertion vetoes a transient signature in the same step", ()
   );
 });
 
+// Excerpts captured from failing runs of each reporter. Keep Vitest's SGR bytes.
+for (const reporter of ["vitest", "pytest", "node-spec", "playwright", "node-tap"]) {
+  await test(`a later ${reporter} failure vetoes a transient signature`, () => {
+    const log = failedStep(`npm error code ECONNRESET\n${fixture(`${reporter}-failure`)}`);
+    const result = classifyFailure({ complete: true, logs: [log] });
+    assert.equal(result.classification, "functional-defect");
+    assert.deepEqual(result.signatures, []);
+  });
+}
+
+await test("each pytest failure marker vetoes a transient signature on its own", () => {
+  for (const line of fixture("pytest-failure").trimEnd().split("\n")) {
+    const log = failedStep(`npm error code ECONNRESET\n${line}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+    );
+  }
+});
+
+await test("passing summaries and unrelated failure text preserve a transient classification", () => {
+  const log = failedStep(
+    [
+      "npm error code ECONNRESET",
+      "ℹ fail 0",
+      "✖ Download failed",
+      "  1 passed",
+      "  0 failed",
+      "  1 failed to download a package",
+      "FAILED to contact the registry",
+      "========================= 1 passed in 0.01s ==========================",
+    ].join("\n"),
+  );
+  const result = classifyFailure({ complete: true, logs: [log] });
+  assert.equal(result.classification, "infrastructure");
+  assert.deepEqual(result.signatures, ["npm-connection"]);
+});
+
 await test("log-only samples cannot ignore a final step with no conclusion marker", () => {
   const log =
     failedStep("npm error code ECONNRESET") +

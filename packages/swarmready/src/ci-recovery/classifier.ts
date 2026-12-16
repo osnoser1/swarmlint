@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from "node:util";
+
 const precedence = [
   "infrastructure",
   "environment",
@@ -77,7 +79,10 @@ const runGroup = "##[group]Run ";
 const postCleanup = "Post job cleanup.";
 const jobCleanup = "Cleaning up orphan processes";
 const nonzeroExit = /^Process completed with exit code -?[1-9]\d*\.?\s*$/u;
-const functionalFailure = /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b)/u;
+const functionalFailure =
+  /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b|(?:ℹ fail [1-9]\d*|[1-9]\d* failed)\s*$)/u;
+const pytestFailure =
+  /^\s*(?:E {7}AssertionError\b|FAILED .+?\.py(?:::|\s|$)|={2,} +[1-9]\d* failed\b[^=]*={2,}\s*$)/u;
 const stableTestId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/u;
 
 interface LogStep {
@@ -230,8 +235,11 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
   let sawTransient = false;
   for (const line of lines) {
     const hadTransient = sawTransient;
-    if (hadTransient && functionalFailure.test(line)) {
-      return { classification: "functional-defect" as const, ids: [], testIds };
+    if (hadTransient) {
+      const output = stripVTControlCharacters(line);
+      if (functionalFailure.test(output) || pytestFailure.test(output)) {
+        return { classification: "functional-defect" as const, ids: [], testIds };
+      }
     }
     for (const { id, classification, pattern } of table) {
       const match = pattern.exec(line);
