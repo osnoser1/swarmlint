@@ -57,7 +57,7 @@ function check(cwd: string, ...args: string[]) {
 function applied(file: string, change: unknown[], reason: string) {
   return {
     status: 0,
-    stdout: `swarmready-config-ratchet: applied ${JSON.stringify(file)}: ${JSON.stringify({ change, reason })}\n`,
+    stdout: `swarmready-config-ratchet: applied ${JSON.stringify(file)}: ${JSON.stringify({ change, reason }).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")}\n`,
     stderr: "",
   };
 }
@@ -551,6 +551,46 @@ void test("deleting a protected rule with options needs only the severity except
     check(cwd),
     applied(`${allowlist}/rule.json`, [...change], "Allow the published signature."),
   );
+});
+
+void test("prints one line per applied exception fragment", async (t) => {
+  const off = { [protectedRule]: "off" };
+  const [a, b] = [{ files: ["a/**"] }, { files: ["b/**"] }];
+  const changes = [
+    ["override", protectedRule, "off", a.files, []],
+    ["override", protectedRule, "off", b.files, []],
+  ];
+  const cwd = await repository(t, { [config]: { rules: { [protectedRule]: "error" } } });
+  await commit(cwd, {
+    [config]: {
+      rules: { [protectedRule]: "error" },
+      overrides: [
+        { ...a, rules: off },
+        { ...b, rules: off },
+      ],
+    },
+  });
+  const separated = "Allow the\u2028published\u2029signature.";
+  await commit(cwd, {
+    [`${allowlist}/b.json`]: { change: changes[1], reason: "Allow the second scope." },
+  });
+  const mixed = check(cwd);
+  assert.equal(mixed.status, 1, mixed.stderr);
+  assert.equal(
+    mixed.stdout,
+    applied(`${allowlist}/b.json`, changes[1] ?? [], "Allow the second scope.").stdout,
+  );
+  assert.equal(mixed.stderr.trimEnd().split("\n").length, 1, mixed.stderr);
+  assert.ok(mixed.stderr.includes(JSON.stringify(changes[0])));
+  await commit(cwd, { [`${allowlist}/a.json`]: { change: changes[0], reason: separated } });
+  const both = check(cwd);
+  assert.equal(both.status, 0, both.stderr);
+  assert.equal(both.stderr, "");
+  const lines = both.stdout.split(/\r?\n|\r|\u2028|\u2029/u).filter(Boolean);
+  assert.deepEqual(lines, [
+    applied(`${allowlist}/a.json`, changes[0] ?? [], separated).stdout.trimEnd(),
+    applied(`${allowlist}/b.json`, changes[1] ?? [], "Allow the second scope.").stdout.trimEnd(),
+  ]);
 });
 
 void test("a single empty rule options object is equivalent to omitting options", async (t) => {
