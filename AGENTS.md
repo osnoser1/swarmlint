@@ -16,7 +16,7 @@ This repository is maintained by agents, for agents. It is public.
 
 ## Orchestration
 
-- Implement: Fold `fixup!`, `squash!`, and `amend!` commits before handoff. Merge or rebase onto the base to update the branch.
+- Implement: Update the branch by rebasing onto the base or merging the base into the branch. Check with `node tools/commit-subject.ts --commit-range <base>..HEAD --allow-merge-commits` before handoff.
 - PR: Merge the base, use GitHub's Update branch, or rebase. Check with `node tools/commit-subject.ts --commit-range <base>..HEAD --allow-merge-commits` to enforce the [commit-subject policy](rules/process/commit-subject-policy.md).
 - Merge-queue: on
 - Land: Use `orch.py land-check` with the GitHub adapter to submit the PR head to the merge queue.

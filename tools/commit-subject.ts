@@ -12,6 +12,8 @@ const autosquash = /^(?:fixup|squash|amend)!/u;
 const rangeFormat = /^[\w./@{}^~+:-]+\.\.[\w./@{}^~+:-]+$/u;
 
 const autosquashFix = "Fold the temporary commit with git rebase -i --autosquash <base>.";
+const mergeMarkerFix =
+  "Reword the merge with git rebase -i --rebase-merges <base> by changing its merge -C to merge -c. If it is HEAD, run git commit --amend.";
 
 function typeProblem(subject: string, types: Set<string>): string | undefined {
   if (types.size === 0 || revert.test(subject)) return undefined;
@@ -54,12 +56,13 @@ function rangeProblems(
   for (let index = 0; index + 2 < records.length; index += 3) {
     const [commit = "", parents = "", subject = ""] = records.slice(index, index + 3);
     const merge = parents.includes(" ");
-    if (merge && allowMergeCommits) continue;
-    const problem = merge
-      ? "Rebase the branch onto the base with git rebase --force-rebase --no-rebase-merges <base> to replay its changes without the merge commit."
-      : autosquash.test(subject)
-        ? autosquashFix
-        : undefined;
+    let problem: string | undefined;
+    if (merge && !allowMergeCommits) {
+      problem =
+        "Rebase the branch onto the base with git rebase --force-rebase --no-rebase-merges <base> to replay its changes without the merge commit.";
+    } else if (autosquash.test(subject)) {
+      problem = merge ? mergeMarkerFix : autosquashFix;
+    }
     if (problem !== undefined) problems.push(`swarmready-check(${check}): ${commit}: ${problem}`);
   }
   if (problems.length > 0) return problems;

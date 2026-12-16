@@ -137,12 +137,32 @@ await test("range mode can allow a base merge while checking autosquash markers 
   assert.equal(wrongTitle.status, 1);
   assert.match(wrongTitle.stderr, /Edit the pull request title/u);
 
+  git(cwd, "switch", "-c", "fixup-before-base-merge", "feature^1");
   git(cwd, "commit", "--allow-empty", "-m", "fixup! fix: preserve the change");
-  for (const flags of [args, allowMerges]) {
-    const fixup = runCommand(process.execPath, flags, cwd);
+  git(cwd, "merge", "--no-edit", "main");
+  assertFixupRejected();
+
+  git(cwd, "switch", "-c", "side", "feature");
+  git(cwd, "commit", "--allow-empty", "-m", "fixup! fix: preserve the change");
+  git(cwd, "switch", "-c", "fixup-on-side", "feature");
+  git(cwd, "merge", "--no-ff", "--no-edit", "side");
+  assertFixupRejected();
+
+  git(cwd, "switch", "-c", "fixup-after-base-merge", "feature");
+  git(cwd, "commit", "--allow-empty", "-m", "fixup! fix: preserve the change");
+  assertFixupRejected();
+
+  git(cwd, "switch", "feature");
+  git(cwd, "commit", "--amend", "--allow-empty", "-m", "fixup! Merge main into feature");
+  const markedMerge = runCommand(process.execPath, allowMerges, cwd);
+  assert.equal(markedMerge.status, 1);
+  assert.match(markedMerge.stderr, /git commit --amend/u);
+
+  function assertFixupRejected() {
+    const fixup = runCommand(process.execPath, allowMerges, cwd);
     assert.equal(fixup.status, 1);
     assert.match(fixup.stderr, /git rebase -i --autosquash <base>\./u);
-    assert.equal(fixup.stderr.trim().split("\n").length, flags === args ? 2 : 1);
+    assert.equal(fixup.stderr.trim().split("\n").length, 1);
   }
 });
 
@@ -159,6 +179,13 @@ await test("message mode detects markers after Git cleanup and ignores scissors 
     stdout: "",
     stderr: "",
   });
+  const incompatible = runCommand(
+    process.execPath,
+    [cli, "--message", message, "--allow-merge-commits"],
+    cwd,
+  );
+  assert.equal(incompatible.status, 2);
+  assert.match(incompatible.stderr, /Usage:/u);
   await writeFile(message, "; comment\n\nfixup! Preserve the change\n");
   const temporary = runCommand(process.execPath, [cli, "--message", message], cwd);
   assert.equal(temporary.status, 1);
