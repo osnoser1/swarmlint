@@ -296,7 +296,7 @@ function inspect(ctx: Ingest, key: string, decision: Inspection) {
         [source, "--repo", ctx.repo, "--producer", ctx.producer].map(shellQuote).join(" ") +
         ' --allow-sensitive --reason "<why>"';
   const error = new ToolError(
-    "EVIDENCE_SENSITIVE_REFUSED",
+    "EVIDENCE_RESTRICTED",
     "Sensitive evidence refused: " + key + " (" + decision.ruleId + ").",
     (decision.alternative || "Remove the file or submit a sanitized copy.") + override,
   );

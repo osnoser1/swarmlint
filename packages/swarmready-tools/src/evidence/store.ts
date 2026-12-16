@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   atomicWrite,
@@ -17,12 +18,18 @@ import {
   currentOwner,
   hostId,
   pinId,
-  readOptional,
   requirePlatform,
   runId,
   ToolError,
 } from "../shared/index.ts";
-import { journaled, PRODUCER, recordCounters, settle, threshold } from "./accounting.ts";
+import {
+  removeDelta,
+  journaled,
+  PRODUCER,
+  recordCounters,
+  settle,
+  threshold,
+} from "./accounting.ts";
 import { checkChain, importFiles, ingest, realBase, type Dir, type Hooks } from "./ingest.ts";
 import {
   bindRepo,
@@ -39,6 +46,7 @@ import {
   subdir,
   type Binding,
 } from "./layout.ts";
+import { manifestFor, MAX_RECORD_BYTES } from "./records.ts";
 import { locked, reserve, RUN_ID, STAGE, type Effects, type Outcome } from "./reservation.ts";
 import type {
   CommittedRun,
@@ -138,12 +146,13 @@ function stagePath(base: string, name: unknown) {
 function recover(base: string, effects: Effects): Outcome | undefined {
   const stage = stagePath(base, effects.stage);
   const id = typeof effects.runId === "string" && RUN_ID.test(effects.runId) ? effects.runId : "";
-  const json = id !== "" ? readOptional(join(base, "runs", id, "manifest.json")) : undefined;
-  if (json !== undefined) {
-    index(base, JSON.parse(json) as EvidenceManifestV2, effects.pin ?? null, true);
+  const manifest = id !== "" ? manifestFor(base, id) : undefined;
+  if (manifest !== undefined) {
+    index(base, manifest, effects.pin ?? null, true);
     if (stage !== undefined) discard(stage);
     return {
       runId: id,
+      resultJson: effects.resultJson,
       result: effects.result,
       ...(effects.failure === undefined ? {} : { failure: effects.failure }),
     };
@@ -158,7 +167,7 @@ function recover(base: string, effects: Effects): Outcome | undefined {
     );
   if (id !== "") {
     rmSync(join(base, "links", "by-day", day(id), id + ".json"), { force: true });
-    rmSync(join(base, "status-deltas", id + ".json"), { force: true });
+    removeDelta(base, id);
   }
   if (stage !== undefined) discard(stage);
   return undefined;
@@ -249,21 +258,21 @@ function plan(
   };
 }
 
-/** Whether a keyed result survives a JSON round trip unchanged. */
-function jsonSafe(value: unknown, seen = new Set<object>()): boolean {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value !== "object" || seen.has(value)) return false;
-  if (Object.getOwnPropertySymbols(value).length > 0) return false;
-  seen.add(value);
-  const proto: unknown = Object.getPrototypeOf(value);
-  const safe = Array.isArray(value)
-    ? Object.keys(value).length === value.length &&
-      value.every((item: unknown) => jsonSafe(item, seen))
-    : (proto === Object.prototype || proto === null) &&
-      Object.values(value).every((item: unknown) => jsonSafe(item, seen));
-  seen.delete(value);
-  return safe;
+// Never hand a caller-owned object to the receipt serializer. A getter or a
+// custom toJSON could otherwise return a different value on each plan.
+function snapshotResult(value: unknown): { json: string; copy: unknown } {
+  try {
+    const json = JSON.stringify(value);
+    const copy: unknown = JSON.parse(json);
+    if (isDeepStrictEqual(copy, value)) return { json, copy };
+  } catch {
+    // Unserializable and lossy values both fail before publication.
+  }
+  refuse(
+    "EVIDENCE_INVALID_INPUT",
+    "Keyed producer result does not survive JSON.",
+    "Return null, booleans, finite numbers, strings, arrays or plain objects, or omit idempotencyKey.",
+  );
 }
 
 function describeError(error: unknown): string {
@@ -461,12 +470,12 @@ async function write<T>(
       if (options.commitOnError !== true || paths) throw error;
       failure = { error };
     }
-    // A replay must return what this call returns, so refuse lossy results now.
-    if (key !== undefined && failure === undefined && result !== undefined && !jsonSafe(result))
-      usage(
-        "Keyed producer result does not survive JSON.",
-        "Return null, booleans, finite numbers, strings, arrays or plain objects, or omit idempotencyKey.",
-      );
+    let resultJson: string | undefined;
+    if (key !== undefined && failure === undefined && result !== undefined) {
+      const snapshot = snapshotResult(result);
+      resultJson = snapshot.json;
+      result = snapshot.copy as T;
+    }
     cancelled(signal);
     // A lingering writer still holds the producer path; walk an unpredictable name.
     const walk = join(stage, "walk-" + randomUUID());
@@ -507,6 +516,12 @@ async function write<T>(
     };
     const pin = options.pin ? plan(options.pin, host, now, id, metadata.actor) : null;
     const json = JSON.stringify(manifest);
+    if (Buffer.byteLength(json) > MAX_RECORD_BYTES)
+      refuse(
+        "EVIDENCE_INVALID_INPUT",
+        "Evidence manifest exceeds the record limit.",
+        "Split the run into smaller file sets or reduce extension metadata.",
+      );
     const fd = openSync(join(committed, "manifest.json"), "wx", 0o400);
     try {
       writeFileSync(fd, json);
@@ -531,7 +546,7 @@ async function write<T>(
     // A keyed failure is recorded too, so a retry replays it instead of
     // publishing a second diagnostic run.
     const failed = failure === undefined ? undefined : { message: describeError(failure.error) };
-    planned = { runId: id, result, pin, ...(failed === undefined ? {} : { failure: failed }) };
+    planned = { runId: id, resultJson, pin, ...(failed === undefined ? {} : { failure: failed }) };
     reservation?.plan({ stage: stageName, ...planned });
     const record = summary(manifest);
     recorded = id;
@@ -557,7 +572,7 @@ async function write<T>(
     await hooks.checkpoint?.("indexed");
     reservation?.complete({
       runId: id,
-      result,
+      resultJson,
       ...(failed === undefined ? {} : { failure: failed }),
     });
     phase = "done";
@@ -584,7 +599,7 @@ async function write<T>(
         const id = recorded;
         quietly(() => {
           rmSync(join(base, "links", "by-day", day(id), id + ".json"), { force: true });
-          rmSync(join(base, "status-deltas", id + ".json"), { force: true });
+          removeDelta(base, id);
         });
       }
       quietly(() => discard(stage));
@@ -594,7 +609,7 @@ async function write<T>(
         else
           reservation?.complete({
             runId: planned.runId,
-            result: planned.result,
+            resultJson: planned.resultJson,
             ...(planned.failure === undefined ? {} : { failure: planned.failure }),
             unfinished: { stage: stageName, pin: planned.pin },
           });
@@ -611,7 +626,14 @@ async function write<T>(
   warnings.push(...(await settle(base, repo, config)));
   if (failure) {
     const error = failure.error instanceof Error ? failure.error : new Error(String(failure.error));
-    throw Object.assign(error, { runId: run.runId });
+    try {
+      Object.assign(error, { runId: run.runId });
+    } catch {
+      throw Object.assign(producerFailed(run.runId, { message: describeError(failure.error) }), {
+        cause: failure.error,
+      });
+    }
+    throw error;
   }
   return run;
 }

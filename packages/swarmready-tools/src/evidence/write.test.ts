@@ -14,6 +14,7 @@ import {
   statfsSync,
   symlinkSync,
   unlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -349,7 +350,7 @@ void test("a dead writer's pending receipt is recovered, or kept with EVIDENCE_R
   assert.equal((JSON.parse(readFileSync(path, "utf8")) as { state: string }).state, "pending");
   writeFileSync(manifest, text);
   const run = await store.withDurableRun(opts, async () => ++calls);
-  assert.deepEqual([calls, run.runId], [1, published]);
+  assert.deepEqual([calls, run.runId, run.result], [1, published, 1]);
   assert.equal(readdirSync(join(base, "pins")).length, 1);
   assert.deepEqual(readdirSync(join(base, "incoming")), []);
 });
@@ -471,7 +472,7 @@ void test("the path guard sees put source directories that the stored path omits
     await assert.rejects(
       store.putFiles(put, [...paths]),
       (error: ToolError & { file?: string }) => {
-        assert.equal(error.code, "EVIDENCE_SENSITIVE_REFUSED");
+        assert.equal(error.code, "EVIDENCE_RESTRICTED");
         assert.equal(error.name, "RestrictedEvidenceError");
         assert.equal(error.nextAction, nextAction);
         return true;
@@ -483,7 +484,7 @@ void test("the path guard sees put source directories that the stored path omits
       writeFileSync(join(dir, ".secrets", "key"), "value");
     }),
     (error: ToolError) =>
-      error.code === "EVIDENCE_SENSITIVE_REFUSED" &&
+      error.code === "EVIDENCE_RESTRICTED" &&
       error.nextAction === "Copy a redacted file outside .secrets and put that.",
   );
   for (const name of ["incoming", "runs", "blobs"])
@@ -849,7 +850,7 @@ void test("a returned policy refusal stops reuse of already stored bytes", async
     },
   });
   await assert.rejects(write(restricted), {
-    code: "EVIDENCE_SENSITIVE_REFUSED",
+    code: "EVIDENCE_RESTRICTED",
     file: "nested/file",
     ruleId: "restricted",
     nextAction: "Submit redacted text.",
@@ -891,7 +892,7 @@ void test("a guard-shaped policy is accepted and an early update refusal stops t
   };
   const accepted: SensitivityPolicy = guard;
   await assert.rejects(write(open({ ...config, policy: accepted })), {
-    code: "EVIDENCE_SENSITIVE_REFUSED",
+    code: "EVIDENCE_RESTRICTED",
     file: "nested/file",
     ruleId: "token",
     nextAction: "Redact it.",
@@ -969,7 +970,7 @@ void test("a symlinked put base is inspected at its real path", async (t) => {
   symlinkSync(secrets, link);
   await assert.rejects(
     store.putFiles({ ...options, base: link }, ["api-token"]),
-    code("EVIDENCE_SENSITIVE_REFUSED"),
+    code("EVIDENCE_RESTRICTED"),
   );
   for (const name of ["incoming", "runs", "blobs"]) assert.deepEqual(listed(join(base, name)), []);
 });
@@ -1057,7 +1058,7 @@ void test("a keyed producer must return a JSON-safe result before publication", 
   for (const [index, value] of unsafe.entries())
     await assert.rejects(
       store.withDurableRun({ ...options, idempotencyKey: "json-" + index }, async () => value),
-      code("EVIDENCE_USAGE"),
+      code("EVIDENCE_INVALID_INPUT"),
     );
   assert.deepEqual(listed(join(base, "runs")), []);
   const result = { list: [1, "two", null, true], nested: { n: -1.5 } };
@@ -1158,3 +1159,142 @@ void test("the intent names the change-request link, which is withdrawn if the r
   assert.equal(intent.changeRequest, "pr-7");
   assert.deepEqual(listed(join(base, "links", "change-request", "pr-7")), []);
 });
+
+for (const queue of ["status-deltas", "diagnostics"]) {
+  for (const invalid of [
+    "version after fold",
+    "negative quantity",
+    "mismatched identity",
+    "fractional quantity",
+  ]) {
+    void test(queue + " preserves and reports " + invalid, async (t) => {
+      const { base, config } = fixture(t);
+      const store = open(config, {
+        link() {
+          throw Object.assign(new Error("EMLINK"), { code: "EMLINK" });
+        },
+      });
+      const { runId } = await write(store);
+      const dir = join(base, queue);
+      const path = join(dir, readdirSync(dir).join(""));
+      const entry = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const status = join(base, "status.json");
+      if (invalid === "version after fold") {
+        fold(base, store.repo, 256);
+        entry.version = 2;
+      } else if (invalid === "mismatched identity") {
+        if (queue === "diagnostics") entry.eventId = runId;
+        else entry.runId = randomUUID();
+      } else {
+        entry[queue === "diagnostics" ? "value" : "logicalBytes"] =
+          invalid === "negative quantity" ? -1000 : 1.5;
+      }
+      const text = JSON.stringify(entry);
+      writeFileSync(path, text);
+      const before = existsSync(status) ? readFileSync(status, "utf8") : undefined;
+      assert.throws(
+        () => fold(base, store.repo, 256),
+        (error: unknown) =>
+          code("EVIDENCE_IO")(error) && error instanceof Error && error.message.includes(path),
+      );
+      assert.equal(readFileSync(path, "utf8"), text);
+      assert.equal(existsSync(status) ? readFileSync(status, "utf8") : undefined, before);
+    });
+  }
+}
+
+for (const kind of ["hidden toJSON", "changing getter"]) {
+  void test("keyed results refuse a " + kind + " before publication", async (t) => {
+    const { base, config } = fixture(t);
+    let reads = 0;
+    const value =
+      kind === "hidden toJSON"
+        ? Object.defineProperty({ value: 1 }, "toJSON", { value: () => ({ value: 99 }) })
+        : {
+            get value() {
+              return ++reads;
+            },
+          };
+    await assert.rejects(
+      open(config).withDurableRun({ ...options, idempotencyKey: "lossy" }, async () => value),
+      code("EVIDENCE_INVALID_INPUT"),
+    );
+    assert.deepEqual(listed(join(base, "runs")), []);
+    assert.deepEqual(listed(join(base, "idempotency")), []);
+  });
+}
+
+void test("keyed results serialize once and return the same detached data on retry", async (t) => {
+  const { config, base } = fixture(t);
+  const store = open(config);
+  const opts = { ...options, idempotencyKey: "stable" };
+  let calls = 0;
+  const value = Object.defineProperty({ value: 1 }, "toJSON", {
+    value() {
+      calls++;
+      return { value: 1 };
+    },
+  });
+  const first = await store.withDurableRun(opts, async () => value);
+  value.value = 99;
+  assert.deepEqual(first.result, { value: 1 });
+  assert.deepEqual(
+    (await store.withDurableRun(opts, async () => assert.fail())).result,
+    first.result,
+  );
+  assert.equal(calls, 1);
+  const receipt = JSON.parse(
+    readFileSync(join(base, "idempotency", fingerprint("stable") + ".json"), "utf8"),
+  ) as { data: { resultJson: string } };
+  assert.equal(receipt.data.resultJson, '{"value":1}');
+});
+
+void test("a frozen producer error keeps the published run ID and original cause", async (t) => {
+  const { base, config } = fixture(t);
+  const store = open(config);
+  const original = Object.freeze(new Error("producer"));
+  const attempt = () =>
+    store.withDurableRun(
+      { ...options, idempotencyKey: "frozen", commitOnError: true },
+      async () => {
+        throw original;
+      },
+    );
+  await assert.rejects(
+    attempt(),
+    (error: ToolError & { runId?: string }) =>
+      error.code === "EVIDENCE_PRODUCER_FAILED" &&
+      error.cause === original &&
+      error.runId === listed(join(base, "runs"))[0],
+  );
+  const [runId] = listed(join(base, "runs"));
+  assert.ok(runId !== undefined);
+  await assert.rejects(attempt(), { code: "EVIDENCE_PRODUCER_FAILED", runId });
+});
+
+for (const bad of ["symlink", "invalid UTF-8", "unknown version", "oversized"]) {
+  void test("a retry refuses a manifest with " + bad, async (t) => {
+    const { root, config } = fixture(t);
+    const store = open(config);
+    const retry = () =>
+      store.withDurableRun({ ...options, idempotencyKey: "metadata" }, async () => 42);
+    const { directory, manifest } = await retry();
+    const path = join(directory, "manifest.json");
+    renameSync(path, join(root, "original"));
+    if (bad === "symlink") symlinkSync(join(root, "original"), path);
+    else if (bad === "invalid UTF-8")
+      writeFileSync(
+        path,
+        Buffer.concat([
+          Buffer.from(JSON.stringify(manifest).slice(0, -1) + ',"extra":"'),
+          Buffer.from([0xff]),
+          Buffer.from('"}'),
+        ]),
+      );
+    else if (bad === "oversized") {
+      writeFileSync(path, JSON.stringify(manifest));
+      truncateSync(path, 128 * 1024 * 1024);
+    } else writeFileSync(path, JSON.stringify({ ...manifest, version: 3 }));
+    await assert.rejects(retry(), code("EVIDENCE_IO"));
+  });
+}

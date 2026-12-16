@@ -27,7 +27,7 @@ are refused. The policy sees each stored path and, for a put, each real source
 path.
 
 Failures throw a `ToolError` with an `EVIDENCE_*` code and a `nextAction`.
-Policy refusals use `EVIDENCE_SENSITIVE_REFUSED` and name the policy's
+Policy refusals use `EVIDENCE_RESTRICTED` and name the policy's
 alternative. Only a put that names one regular file also gets the reviewed
 `--allow-sensitive` command.
 
