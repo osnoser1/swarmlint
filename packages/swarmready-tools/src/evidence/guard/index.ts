@@ -6,7 +6,7 @@ import { textRules } from "./text.ts";
 export {
   composePolicies,
   createSensitivityPolicy,
-  EVIDENCE_SENSITIVE_REFUSED,
+  EVIDENCE_RESTRICTED,
   type ContentRule,
   type HeaderRule,
   type PathRule,

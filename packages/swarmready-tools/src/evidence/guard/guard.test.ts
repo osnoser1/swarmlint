@@ -6,7 +6,7 @@ import {
   composePolicies,
   createCoreSensitivityPolicy,
   createSensitivityPolicy,
-  EVIDENCE_SENSITIVE_REFUSED,
+  EVIDENCE_RESTRICTED,
 } from "./index.ts";
 
 const policy = createCoreSensitivityPolicy();
@@ -144,7 +144,7 @@ void test("core refusals survive composition and consumer rules can refuse paths
 });
 
 void test("the same policy returns context-free decisions with a stable refusal code", () => {
-  assert.equal(EVIDENCE_SENSITIVE_REFUSED, "EVIDENCE_SENSITIVE_REFUSED");
+  assert.equal(EVIDENCE_RESTRICTED, "EVIDENCE_RESTRICTED");
   assert.deepEqual(policy.inspectPath("stage/bad.sql"), {
     ok: false,
     version: 1,

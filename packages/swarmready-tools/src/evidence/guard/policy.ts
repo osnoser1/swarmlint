@@ -5,7 +5,7 @@ const DEFAULT_PATTERN_BYTES = 4 * 1024;
 const DEFAULT_ALTERNATIVE =
   "Drop the file from the submission or keep it ephemeral in the worktree.";
 
-export const EVIDENCE_SENSITIVE_REFUSED = "EVIDENCE_SENSITIVE_REFUSED";
+export const EVIDENCE_RESTRICTED = "EVIDENCE_RESTRICTED";
 
 interface SensitivityRule {
   readonly id: string;

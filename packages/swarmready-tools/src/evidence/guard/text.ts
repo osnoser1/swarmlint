@@ -75,13 +75,23 @@ function databaseCredential(text: string, _offset: number, final: boolean): bool
   const schemes =
     /\b(postgres(ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb|couchbases?)(\+[a-z0-9_]+)?:(\/\/|\\\/\\\/)/giu;
   let checkedUntil = 0;
+  // Reuse the next delimiter across overlapping candidates. In a Latin-1
+  // window, \s would also split UTF-8 sequences containing the byte 0xa0.
+  const stops = /[@\t\n\v\f\r ]/gu;
+  let stop = -1;
   while (schemes.exec(text)) {
     const start = schemes.lastIndex;
     if (at >= 0) {
       if (at < start) at = text.indexOf("@", start);
       const user = /^[^:\s/@?#]*:/u.exec(text.slice(start));
-      if (user && at >= start && isCredential(text.slice(start + user[0].length, at), true))
-        return true;
+      if (user && at >= start) {
+        const from = start + user[0].length;
+        if (stop < from) {
+          stops.lastIndex = from;
+          stop = stops.exec(text)?.index ?? text.length;
+        }
+        if (stop === at && isCredential(text.slice(from, at), true)) return true;
+      }
     }
 
     // A run of repeated schemes shares one parameter scan.
@@ -121,11 +131,11 @@ export const textRules: readonly ContentRule[] = [
       ),
   },
   // Refuse a listed database URI with a nonempty password in userinfo or a
-  // ?password=, &password= (query), or ;password= (JDBC) parameter. All bytes
-  // are password data up to @ in userinfo, or &, #, whitespace, or EOF in
-  // parameters. Only JDBC also ends a value at semicolon. Exempt only empty
-  // values and whole <...> documentation tokens. Keep every databaseUris row
-  // green when changing these delimiters.
+  // ?password=, &password= (query), or ;password= (JDBC) parameter. Userinfo
+  // ends at @ or ASCII whitespace. Only @ completes a userinfo password.
+  // Parameters end at &, #, whitespace, or EOF. Only JDBC also ends a value
+  // at a semicolon. Exempt only empty values and whole <...> documentation
+  // tokens. Keep every databaseUris row green when changing these delimiters.
   {
     id: "content.database-uri",
     alternative: "Redact the database credentials and submit the sanitized file.",
