@@ -6,10 +6,11 @@ import { readTreeBlob, treeEntries, type TreeEntry } from "./git.ts";
 
 const manifest = "package.json";
 const defaultIgnore = ".eslintignore";
-const flag = /^--(ignore-path|ignore-pattern|no-ignore)(?:=(.*))?$/su;
+const flag = /^--(ignore-path|ignore-pattern|no-ignore|disable-nested-config)(?:=(.*))?$/su;
 const separator = /^[;&|()<>\n]$/u;
 
-type Flags = { patterns: string[]; paths: Set<string>; noIgnore: Set<string | null> };
+type Flag = { name: string; value: string | null; count: number };
+type Flags = Map<string, Flag>;
 
 function patternChanges(base: string[], head: string[]) {
   const known = new Set(base);
@@ -42,48 +43,44 @@ function scriptWords(script: string): string[] {
     /#[^\r\n]*|[;&|()<>\n]|(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s;&|()<>'"\\])+/gu;
   return [...source.matchAll(tokens)]
     .filter(([token]) => !token.startsWith("#"))
-    .map(([token]) => shellWord(token));
+    .map(([token]) => token);
 }
 
-function invokesScript(words: string[], names: Set<string>): boolean {
-  return words.some((word, index) => {
-    const next = words[index + 1];
-    if (next === undefined) return false;
-    if (word === "npm") return next === "run" || next === "run-script";
-    return word === "pnpm" && (next === "run" || names.has(next));
-  });
-}
-
-function ignoreFlags(script: string, names: Set<string>): Flags {
-  const flags: Flags = { patterns: [], paths: new Set(), noIgnore: new Set() };
+function* ignoreFlags(script: string): Generator<[name: string, value: string | null]> {
   const words = scriptWords(script);
-  if (!/\boxlint\b/u.test(script) && !invokesScript(words, names)) return flags;
-
-  for (const [index, word] of words.entries()) {
-    const [, kind, attached] = flag.exec(word) ?? [];
+  for (let index = 0; index < words.length; index++) {
+    const [, kind, attached] = flag.exec(shellWord(words[index] ?? "")) ?? [];
     if (kind === undefined) continue;
-    if (kind === "no-ignore") {
-      flags.noIgnore.add(attached ?? null);
+    const name = "--" + kind;
+    if (kind === "no-ignore" || kind === "disable-nested-config") {
+      yield [name, attached ?? null];
       continue;
     }
-    const value = attached ?? words[index + 1];
-    if (value === undefined || (attached === undefined && separator.test(value))) continue;
-    if (kind === "ignore-path") flags.paths.add(value.replace(/^(?:\.\/)+/u, ""));
-    else flags.patterns.push(value);
+    if (attached !== undefined) {
+      yield [name, attached];
+      continue;
+    }
+    const next = words[index + 1];
+    if (next === undefined || separator.test(next)) continue;
+    yield [name, shellWord(next)];
+    index++;
   }
-  return flags;
 }
 
-function lintScripts(entry: TreeEntry | undefined, strict: boolean): Map<string, Flags> {
-  const result = new Map<string, Flags>();
+function scriptFlags(entry: TreeEntry | undefined, strict: boolean): Flags {
+  const result: Flags = new Map();
   try {
     const source = readTreeBlob(entry, manifest);
     if (source === undefined) return result;
     const scripts = parseObject(source, manifest)["scripts"];
     if (!object(scripts)) return result;
-    const names = new Set(Object.keys(scripts));
-    for (const [name, script] of Object.entries(scripts)) {
-      if (typeof script === "string") result.set(name, ignoreFlags(script, names));
+    for (const script of Object.values(scripts)) {
+      if (typeof script !== "string") continue;
+      for (const [name, value] of ignoreFlags(script)) {
+        const key = canonicalJson([name, value]);
+        const count = (result.get(key)?.count ?? 0) + 1;
+        result.set(key, { name, value, count });
+      }
     }
   } catch (error) {
     if (strict) throw error;
@@ -91,45 +88,26 @@ function lintScripts(entry: TreeEntry | undefined, strict: boolean): Map<string,
   return result;
 }
 
-function difference<T>(values: Set<T> | undefined, other: Set<T> | undefined): T[] {
-  return [...(values ?? [])].filter((value) => other?.has(value) !== true);
-}
-
-function flagChanges(before: Map<string, Flags>, after: Map<string, Flags>): Change[] {
+function flagChanges(before: Flags, after: Flags): Change[] {
   const changes: Change[] = [];
-  for (const [name, current] of after) {
-    const old = before.get(name);
-    const previous = old?.patterns ?? [];
-    const { added, orderChanged } = patternChanges(previous, current.patterns);
-    for (const pattern of added) changes.push(["lint-ignore-pattern", name, pattern]);
-    if (orderChanged) changes.push(["lint-ignore-order", name, previous, current.patterns]);
-    for (const path of difference(current.paths, old?.paths)) {
-      changes.push(["lint-ignore-path", name, path]);
-    }
-    for (const path of difference(old?.paths, current.paths)) {
-      changes.push(["lint-ignore-path-removed", name, path]);
-    }
-    for (const value of difference(current.noIgnore, old?.noIgnore)) {
-      changes.push(["lint-no-ignore", name, value]);
-    }
-    for (const value of difference(old?.noIgnore, current.noIgnore)) {
-      changes.push(["lint-no-ignore-removed", name, value]);
-    }
+  for (const [key, { name, value }] of new Map([...before, ...after])) {
+    const previous = before.get(key)?.count ?? 0;
+    const current = after.get(key)?.count ?? 0;
+    if (current > previous) changes.push(["lint-flag-added", name, value]);
+    if (current < previous) changes.push(["lint-flag-removed", name, value]);
   }
   return changes;
 }
 
-function ignoreMatcher(scripts: Map<string, Flags>) {
+function ignoreMatcher(flags: Iterable<Flag>) {
   const names = new Set([defaultIgnore]);
   const literalPaths = new Set<string>();
-  for (const { paths } of scripts.values()) {
-    for (const path of paths) {
-      if (/[$\x60*?[\x5c~]/u.test(path) || posix.isAbsolute(path)) continue;
-      const file = posix.normalize(path);
-      if (file === ".." || file.startsWith("../")) continue;
-      if (path.includes("/")) literalPaths.add(file);
-      else names.add(file);
-    }
+  for (const { name, value } of flags) {
+    if (name !== "--ignore-path" || value === null || posix.isAbsolute(value)) continue;
+    const file = posix.normalize(value);
+    if (file === ".." || file.startsWith("../")) continue;
+    if (value.includes("/")) literalPaths.add(file);
+    else names.add(file);
   }
   return (file: string) => names.has(posix.basename(file)) || literalPaths.has(file);
 }
@@ -146,8 +124,10 @@ export function* externalIgnores(
   if (changed.size === 0) return;
   const manifestChanged = changed.has(manifest);
   const headEntries = treeEntries(head, new Set([...changed, manifest]), true);
-  const scripts = lintScripts(headEntries.get(manifest), manifestChanged);
-  const isIgnoreFile = ignoreMatcher(scripts);
+  const after = scriptFlags(headEntries.get(manifest), manifestChanged);
+  const baseEntries = manifestChanged ? treeEntries(base, changed, false) : undefined;
+  const before = scriptFlags(baseEntries?.get(manifest), false);
+  const isIgnoreFile = ignoreMatcher([...before.values(), ...after.values()]);
   for (const [file, entry] of headEntries) {
     if (entry.mode === "120000" && isIgnoreFile(file)) {
       throw new Error(
@@ -159,17 +139,13 @@ export function* externalIgnores(
 
   const files = [...changed].filter(isIgnoreFile).sort();
   if (!manifestChanged && files.length === 0) return;
-  const baseEntries = treeEntries(
-    base,
-    new Set(manifestChanged ? [...files, manifest] : files),
-    false,
-  );
+  const previousEntries = baseEntries ?? treeEntries(base, new Set(files), false);
   if (manifestChanged) {
-    const changes = flagChanges(lintScripts(baseEntries.get(manifest), false), scripts);
+    const changes = flagChanges(before, after);
     if (changes.length > 0) yield [manifest, changesByKey(changes)];
   }
   for (const file of files) {
-    const previous = ignoreLines(baseEntries.get(file), file);
+    const previous = ignoreLines(previousEntries.get(file), file);
     const current = ignoreLines(headEntries.get(file), file);
     const { added, orderChanged } = patternChanges(previous, current);
     const changes: Change[] = [...added].map((pattern) => ["ignore-line", pattern]);

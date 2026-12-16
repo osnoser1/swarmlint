@@ -32,13 +32,7 @@ export type Change =
   | ["ignore-order", base: string[], head: string[]]
   | ["ignore-line", pattern: string]
   | ["ignore-line-order", base: string[], head: string[]]
-  | [
-      "lint-ignore-pattern" | "lint-ignore-path" | "lint-ignore-path-removed",
-      script: string,
-      value: string,
-    ]
-  | ["lint-no-ignore" | "lint-no-ignore-removed", script: string, value: string | null]
-  | ["lint-ignore-order", script: string, base: string[], head: string[]]
+  | ["lint-flag-added" | "lint-flag-removed", flag: string, value: string | null]
   | ["protected", rule: string, ...scope: [] | Scope]
   | ["setting", setting: TypeOption];
 
@@ -294,19 +288,13 @@ export function describe(change: Change): string {
       return `added ignore pattern ${JSON.stringify(change[1])}`;
     case "ignore-line-order":
       return "ignore lines were reordered, duplicated, or lost a negation";
-    case "lint-ignore-pattern":
-    case "lint-ignore-path":
-      return `scripts[${JSON.stringify(change[1])}] added --${change[0].slice("lint-".length)} ${JSON.stringify(change[2])}`;
-    case "lint-ignore-path-removed":
-      return `scripts[${JSON.stringify(change[1])}] removed --ignore-path ${JSON.stringify(change[2])}`;
-    case "lint-no-ignore":
-    case "lint-no-ignore-removed": {
-      const action = change[0] === "lint-no-ignore" ? "added" : "removed";
-      const flag = change[2] === null ? "--no-ignore" : JSON.stringify(`--no-ignore=${change[2]}`);
-      return `scripts[${JSON.stringify(change[1])}] ${action} ${flag}`;
+    case "lint-flag-added":
+    case "lint-flag-removed": {
+      const [kind, flag, value] = change;
+      const action = kind === "lint-flag-added" ? "added" : "removed";
+      const argument = value === null ? flag : flag + " " + JSON.stringify(value);
+      return `root scripts ${action} ${argument}`;
     }
-    case "lint-ignore-order":
-      return `scripts[${JSON.stringify(change[1])}] reordered or duplicated --ignore-pattern flags or removed a negation`;
     case "options": {
       const [, rule, , , ...scope] = change;
       return `rule options changed for ${JSON.stringify(rule)}${describeScope(scope)}`;

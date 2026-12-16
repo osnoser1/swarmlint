@@ -954,7 +954,7 @@ void test("requires per-pattern exceptions for committed ignore files", async (t
   }
 });
 
-void test("requires per-flag exceptions for Oxlint invocations in lint scripts", async (t) => {
+void test("requires per-flag exceptions across root package scripts", async (t) => {
   const manifest = "package.json";
   const base = {
     "lint:types": "oxlint --ignore-pattern 'generated/**' .",
@@ -967,17 +967,12 @@ void test("requires per-flag exceptions for Oxlint invocations in lint scripts",
     [manifest]: JSON.stringify({ scripts: base }, null, 2) + "\n",
   });
   await commit(cwd, {
-    [manifest]: { scripts: { ...base, lint: "pnpm exec oxlint --ignore-path lint/old ." } },
-  });
-  assert.deepEqual(check(cwd), quiet);
-
-  await commit(cwd, {
     [manifest]:
       JSON.stringify(
         {
           scripts: {
             ...base,
-            lint: 'pnpm   exec oxlint --ignore-path=lint/old --ignore-pattern="dist/**" . && echo "oxlint --ignore-pattern example"',
+            lint: 'pnpm   exec oxlint --ignore-path=./lint/old --ignore-pattern="dist/**" . && echo "oxlint --ignore-pattern example"',
           },
         },
         null,
@@ -993,7 +988,7 @@ void test("requires per-flag exceptions for Oxlint invocations in lint scripts",
         {
           scripts: {
             ...base,
-            lint: "pnpm exec oxlint --ignore-path=lint/new --ignore-pattern 'src/**' .",
+            lint: "pnpm exec oxlint --ignore-path=lint/new --ignore-pattern 'dist/**' --ignore-pattern 'src/**' .",
           },
         },
         null,
@@ -1002,10 +997,10 @@ void test("requires per-flag exceptions for Oxlint invocations in lint scripts",
   });
   const result = check(cwd);
   const directory = ".swarmready/config-ratchet/package.json";
-  const pattern = ["lint-ignore-pattern", "lint", "src/**"];
-  const path = ["lint-ignore-path", "lint", "lint/new"];
+  const pattern = ["lint-flag-added", "--ignore-pattern", "src/**"];
+  const path = ["lint-flag-added", "--ignore-path", "lint/new"];
   assert.equal(result.status, 1, result.stderr);
-  const removed = ["lint-ignore-path-removed", "lint", "lint/old"];
+  const removed = ["lint-flag-removed", "--ignore-path", "./lint/old"];
   for (const change of [pattern, path, removed]) {
     const lines = result.stderr
       .trimEnd()
@@ -1071,8 +1066,8 @@ void test("reports new ignore sources and a removed negation", async (t) => {
   assert.equal(added.stderr.trimEnd().split("\n").length, 5, added.stderr);
   assert.match(added.stderr, /^"\.eslintignore":.*\["ignore-line","src\/\*\*"\]/mu);
   assert.match(added.stderr, /^"custom\.ignore":.*\["ignore-line","lib\/\*\*"\]/mu);
-  assert.match(added.stderr, /\["lint-ignore-path","lint","custom\.ignore"\]/u);
-  assert.match(added.stderr, /\["lint-ignore-pattern","lint","dist\/\*\*"\]/u);
+  assert.match(added.stderr, /\["lint-flag-added","--ignore-path","custom\.ignore"\]/u);
+  assert.match(added.stderr, /\["lint-flag-added","--ignore-pattern","dist\/\*\*"\]/u);
 
   git(cwd, "branch", "-f", "main", "HEAD");
   await commit(cwd, { ".eslintignore": "src/**\n" });
@@ -1117,7 +1112,8 @@ void test("external ignore review detects alternate launchers and forwarded flag
       await commit(cwd, { "package.json": { scripts: { ...scripts, lint } } });
       const result = check(cwd);
       assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /\["lint-ignore-pattern","lint","src\/\*\*"\]/u);
+      assert.match(result.stderr, /root scripts added --ignore-pattern "src\/\*\*"/u);
+      assert.match(result.stderr, /\["lint-flag-added","--ignore-pattern","src\/\*\*"\]/u);
     });
   }
   await t.test("detects the no-ignore switch as a literal flag", async (t) => {
@@ -1128,7 +1124,7 @@ void test("external ignore review detects alternate launchers and forwarded flag
     await commit(cwd, { "package.json": { scripts: { lint: "npx -y oxlint --no-ignore ." } } });
     const result = check(cwd);
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /\["lint-no-ignore","lint",null\]/u);
+    assert.match(result.stderr, /\["lint-flag-added","--no-ignore",null\]/u);
   });
   await t.test("changing the launcher keeps the custom file covered", async (t) => {
     const cwd = await repository(t, {
@@ -1148,8 +1144,8 @@ void test("external ignore review detects alternate launchers and forwarded flag
 
 void test("external ignore review detects flag removals that activate existing ignores", async (t) => {
   for (const [flag, change] of [
-    ["--ignore-path lint.ignore", ["lint-ignore-path-removed", "lint", "lint.ignore"]],
-    ["--no-ignore", ["lint-no-ignore-removed", "lint", null]],
+    ["--ignore-path lint.ignore", ["lint-flag-removed", "--ignore-path", "lint.ignore"]],
+    ["--no-ignore", ["lint-flag-removed", "--no-ignore", null]],
   ] as const) {
     await t.test(flag, async (t) => {
       const cwd = await repository(t, {
@@ -1212,4 +1208,98 @@ void test("external ignore review tolerates a broken base or unchanged manifest"
   const broken = check(cwd);
   assert.equal(broken.status, 2, broken.stderr);
   assert.match(broken.stderr, /"package\.json": invalid JSON object/u);
+});
+
+void test("root flag multiset detects flags independent of the script launcher", async (t) => {
+  for (const launcher of ["npm -s run x", "node --run x"]) {
+    await t.test(launcher, async (t) => {
+      const cwd = await repository(t, {
+        [config]: {},
+        "package.json": { scripts: { lint: "npm run x", x: "oxlint ." } },
+      });
+      await commit(cwd, {
+        "package.json": {
+          scripts: { lint: launcher + " -- --ignore-pattern src/**", x: "oxlint ." },
+        },
+      });
+      const result = check(cwd);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /\["lint-flag-added","--ignore-pattern","src\/\*\*"\]/u);
+    });
+  }
+});
+
+void test("root flag multiset detects flags removed with a deleted script", async (t) => {
+  const cwd = await repository(t, {
+    [config]: {},
+    "package.json": { scripts: { lint: "npm run x", x: "oxlint --no-ignore ." } },
+  });
+  await commit(cwd, { "package.json": { scripts: { lint: "oxlint ." } } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\["lint-flag-removed","--no-ignore",null\]/u);
+});
+
+void test("root flag multiset preserves the raw ignore-path value", async (t) => {
+  const cwd = await repository(t, {
+    [config]: {},
+    "lint.ignore": "src/\n",
+    "package.json": { scripts: { lint: "oxlint --ignore-path ./lint.ignore ." } },
+  });
+  await commit(cwd, {
+    "package.json": { scripts: { lint: "oxlint --ignore-path lint.ignore ." } },
+  });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\["lint-flag-added","--ignore-path","lint\.ignore"\]/u);
+  assert.match(result.stderr, /\["lint-flag-removed","--ignore-path","\.\/lint\.ignore"\]/u);
+});
+
+void test("root flag multiset detects disabling nested config discovery", async (t) => {
+  const cwd = await repository(t, {
+    [config]: {},
+    "package.json": { scripts: { lint: "oxlint ." } },
+  });
+  await commit(cwd, { "package.json": { scripts: { lint: "oxlint --disable-nested-config ." } } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\["lint-flag-added","--disable-nested-config",null\]/u);
+});
+
+void test("root flag multiset ignores an Oxlint mention without an ignore flag", async (t) => {
+  const cwd = await repository(t, { [config]: {}, "package.json": {} });
+  await commit(cwd, { "package.json": { scripts: { about: "echo oxlint" } } });
+  assert.deepEqual(check(cwd), quiet);
+});
+
+void test("root flag multiset counts duplicate flags and ignores script renames", async (t) => {
+  const flag = "oxlint --ignore-pattern src/** .";
+  const cwd = await repository(t, {
+    [config]: {},
+    "package.json": { scripts: { lint: flag } },
+  });
+  await commit(cwd, { "package.json": { scripts: { renamed: flag } } });
+  assert.deepEqual(check(cwd), quiet);
+
+  await commit(cwd, { "package.json": { scripts: { renamed: flag, duplicate: flag } } });
+  const added = check(cwd);
+  assert.equal(added.status, 1, added.stderr);
+  assert.match(added.stderr, /\["lint-flag-added","--ignore-pattern","src\/\*\*"\]/u);
+  git(cwd, "branch", "-f", "main", "HEAD");
+  await commit(cwd, { "package.json": { scripts: { renamed: flag } } });
+  const removed = check(cwd);
+  assert.equal(removed.status, 1, removed.stderr);
+  assert.match(removed.stderr, /\["lint-flag-removed","--ignore-pattern","src\/\*\*"\]/u);
+});
+
+void test("root flag multiset tracks ignore files named by other tools", async (t) => {
+  const cwd = await repository(t, {
+    [config]: {},
+    "package.json": { scripts: { format: "prettier --ignore-path .prettierignore ." } },
+    "nested/.prettierignore": "build/\n",
+  });
+  await commit(cwd, { "nested/.prettierignore": "build/\nsrc/\n" });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^"nested\/\.prettierignore":.*\["ignore-line","src\/"\]/u);
 });
