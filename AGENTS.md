@@ -20,7 +20,7 @@ This repository is maintained by agents, for agents. It is public.
 - PR: Follow [the commit-subject policy](rules/process/commit-subject-policy.md): no merge commits and no `fixup!`, `squash!`, or `amend!` subjects; rebase onto the base and check with `node tools/commit-subject.ts --commit-range <base>..HEAD`.
 - Merge-queue: on
 - Land: Use `orch.py land-check` with the GitHub adapter to submit the PR head to the merge queue.
-- High risk: class:auto-activating; AGENTS.md; rules/**; LICENSE; .gitignore; .editorconfig; .gitattributes; .github/**; tools/**; templates/**; packages/**; changes/**; CHANGELOG.md; .swarmready/**; .oxlintrc.json; .oxfmtrc.json; .nvmrc; package.json; pnpm-lock.yaml; pnpm-workspace.yaml; tsconfig.json
+- High risk: class:auto-activating; AGENTS.md; .agents/**; .claude/**; skills-lock.json; rules/**; LICENSE; .gitignore; .editorconfig; .gitattributes; .github/**; tools/**; templates/**; packages/**; changes/**; CHANGELOG.md; .swarmready/**; .oxlintrc.json; .oxfmtrc.json; .nvmrc; package.json; pnpm-lock.yaml; pnpm-workspace.yaml; tsconfig.json
 - Review-options: {"cross_family_high_risk": true}
 - Review-signal: none
 - Owner-language: es
