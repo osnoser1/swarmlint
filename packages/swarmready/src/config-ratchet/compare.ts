@@ -117,8 +117,11 @@ export function regressions(
     const old = base.rules.get(rule);
     const current = head.rules.get(rule);
     const severity = current?.severity ?? "unset";
-    if (old?.severity === "error" && severity !== "error") add(["rule", rule, severity]);
-    if (severity !== "off") compareOptions(rule, old?.options ?? [], current?.options ?? []);
+    const weakened = old?.severity === "error" && severity !== "error";
+    if (weakened) add(["rule", rule, severity]);
+    // A disabled or deleted rule needs one exception; its options no longer apply.
+    if (severity !== "off" && !(weakened && severity === "unset"))
+      compareOptions(rule, old?.options ?? [], current?.options ?? []);
   }
 
   const oldDisables = disables(base, ids);
@@ -143,10 +146,9 @@ export function regressions(
       const oldRule = old.get(rule) ?? base.rules.get(rule);
       const newRule = current.get(rule) ?? head.rules.get(rule);
       const severity = newRule?.severity ?? "unset";
-      if (oldRule?.severity === "error" && severity !== "error") {
-        add(["override", rule, severity, ...scopeOf(entry)]);
-      }
-      if (severity !== "off") {
+      const weakened = oldRule?.severity === "error" && severity !== "error";
+      if (weakened) add(["override", rule, severity, ...scopeOf(entry)]);
+      if (severity !== "off" && !(weakened && severity === "unset")) {
         compareOptions(rule, oldRule?.options ?? [], newRule?.options ?? [], ...scopeOf(entry));
       }
     }
