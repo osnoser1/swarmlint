@@ -2,8 +2,9 @@ import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 
 import { stripPackageManifest } from "./package-assets.ts";
+import type { PackageName } from "./release-fragment-parser.ts";
 
-export class MissingYamlError extends Error {
+class MissingYamlError extends Error {
   constructor() {
     super(
       "pnpm-lock.yaml: install dependencies with pnpm install --frozen-lockfile before inspecting the lockfile.",
@@ -79,31 +80,38 @@ function resolvedKeys(value: unknown, importer: boolean): string[] {
   });
 }
 
-function projectLockDocument(lock: Record<string, unknown>) {
+function projectLockDocument(lock: Record<string, unknown>, packageName: PackageName) {
   const importers = mapping(lock["importers"]);
+  const rootImporter = mapping(importers["."]);
   // Keep the separate pnpm bootstrap document and unfamiliar lock formats intact.
-  if (lock["lockfileVersion"] !== "9.0" || !Object.hasOwn(importers, "packages/swarmready"))
+  if (
+    lock["lockfileVersion"] !== "9.0" ||
+    Object.hasOwn(rootImporter, "packageManagerDependencies")
+  )
     return lock;
 
-  const rootImporter = mapping(importers["."]);
-  const packageImporter = mapping(importers["packages/swarmready"]);
+  const importerPath = `packages/${packageName}`;
+  const packageImporter = importers[importerPath];
   const projectedImporters = {
-    ...importers,
     ".": {
       ...rootImporter,
       devDependencies: omitPinned(rootImporter["devDependencies"] ?? {}, true, (name) =>
         tooling.has(name),
       ),
     },
-    "packages/swarmready": strippedDevDependencies()
-      ? {
-          ...packageImporter,
-          devDependencies: omitPinned(packageImporter["devDependencies"] ?? {}, true, () => true),
-        }
-      : packageImporter,
-  };
-  const snapshots = mapping(lock["snapshots"]);
-  const packages = mapping(lock["packages"]);
+  } as Record<string, unknown>;
+  if (packageImporter !== undefined) {
+    const entry = mapping(packageImporter);
+    projectedImporters[importerPath] =
+      packageName === "swarmready" && strippedDevDependencies()
+        ? {
+            ...entry,
+            devDependencies: omitPinned(entry["devDependencies"] ?? {}, true, () => true),
+          }
+        : entry;
+  }
+  const snapshots = mapping(lock["snapshots"] ?? {});
+  const packages = mapping(lock["packages"] ?? {});
   const pending = Object.values(projectedImporters).flatMap((importer) =>
     dependencyKeys(mapping(importer), true),
   );
@@ -133,7 +141,7 @@ function dependencyKeys(entry: Record<string, unknown>, importer: boolean): stri
   return groups.flatMap((group) => resolvedKeys(entry[group] ?? {}, importer));
 }
 
-function projectLock(content: string) {
+function parseLock(content: string) {
   const require = createRequire(import.meta.url);
   let yaml: typeof import("yaml");
   try {
@@ -147,20 +155,40 @@ function projectLock(content: string) {
     documents.some((document) => document.errors.length + document.warnings.length > 0)
   )
     throw new Error("Expected a valid lockfile.");
-  return documents.map((document) => projectLockDocument(mapping(document.toJS())));
+  return documents.map((document) => mapping(document.toJS()));
 }
 
-export function changesBuildInput(file: string, before: string, after: string): boolean {
-  const project =
-    file === "package.json"
-      ? projectManifest
-      : file === "packages/swarmready/package.json"
-        ? projectPackageManifest
-        : projectLock;
-  try {
-    return !isDeepStrictEqual(project(before), project(after));
-  } catch (error) {
-    if (error instanceof MissingYamlError) throw error;
-    return true;
+export function buildInputChecker(readPair: (file: string) => [string, string] | undefined) {
+  // Each checker compares one base commit with the working tree.
+  const comparisons = new Map<string, (name: PackageName) => boolean>();
+  return (name: PackageName, file: string): boolean => {
+    try {
+      let compare = comparisons.get(file);
+      if (compare === undefined) {
+        compare = compareInput(file, readPair(file));
+        comparisons.set(file, compare);
+      }
+      return compare(name);
+    } catch (error) {
+      if (error instanceof MissingYamlError) throw error;
+      return true;
+    }
+  };
+}
+
+function compareInput(file: string, pair: [string, string] | undefined) {
+  if (pair === undefined) return () => true;
+  const [before, after] = pair;
+  if (file === "pnpm-lock.yaml") {
+    const base = parseLock(before);
+    const current = parseLock(after);
+    return (name: PackageName) =>
+      !isDeepStrictEqual(
+        base.map((document) => projectLockDocument(document, name)),
+        current.map((document) => projectLockDocument(document, name)),
+      );
   }
+  const project = file === "package.json" ? projectManifest : projectPackageManifest;
+  const changed = !isDeepStrictEqual(project(before), project(after));
+  return () => changed;
 }

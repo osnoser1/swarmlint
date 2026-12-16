@@ -7,21 +7,19 @@ import { gitFiles, repositoryRoot, runCommand } from "./git.ts";
 import {
   effectiveFragments,
   fragments,
+  isPackageName,
+  packageNames,
   parseFragment,
   type Fragment,
+  type PackageName,
 } from "./release-fragment-parser.ts";
-import { changesBuildInput, MissingYamlError } from "./release-inputs.ts";
+import { buildInputChecker } from "./release-inputs.ts";
 
 const directory = "changes/";
 const fragmentPath = /^changes\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/u;
-const packageDir = "packages/swarmready/";
-const manifest = `${packageDir}package.json`;
-const changelog = "CHANGELOG.md";
 const configFile = "release-fragments.json";
-const defaultGuardedPaths = [
-  packageDir,
+const sharedGuardedPaths = [
   "LICENSE",
-  "tools/package-assets.ts",
   "tsconfig.json",
   "pnpm-workspace.yaml",
   ".nvmrc",
@@ -29,24 +27,37 @@ const defaultGuardedPaths = [
   ".pnpmfile.cjs",
   ".pnpmfile.mjs",
   ".gitattributes",
-  ".github/workflows/release.yml",
-  configFile,
+  "tools/package-assets.ts",
 ];
+const swarmreadyGuardedPaths = [configFile, ".github/workflows/release.yml"];
+const packageDir = (name: PackageName) => `packages/${name}/`;
+const manifestPath = (name: PackageName) => `${packageDir(name)}package.json`;
+const changelogPath = (name: PackageName) =>
+  name === "swarmready" ? "CHANGELOG.md" : `${packageDir(name)}CHANGELOG.md`;
 const sections = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
-const addCommand = "pnpm changes:add <bump> <section> <summary>";
-const amendCommand = "pnpm changes:add --supersedes <fragment> <bump> <section> <summary>";
-const usage =
-  "node tools/release-fragments.ts [--base <commit> | --prepare | --consume-skips | --add [--supersedes <fragment>] <bump> <section> <summary>]";
-const fragmentHelp = `Run ${addCommand}. See RELEASING.md.`;
+const packageChoice = "<swarmready|swarmready-tools>";
+const addCommand = (name?: PackageName, supersedes?: string) => {
+  const pkg =
+    name === undefined && supersedes !== undefined ? "" : ` --package ${name ?? packageChoice}`;
+  const amend = supersedes === undefined ? "" : ` --supersedes ${supersedes}`;
+  return `pnpm changes:add${pkg}${amend} <bump> <section> <summary>`;
+};
+const prepareCommand = (name: PackageName) =>
+  `node tools/release-fragments.ts --prepare --package ${name}`;
+const consumeSkipsCommand = (name: string) =>
+  `node tools/release-fragments.ts --consume-skips --package ${name}`;
+const usage = `node tools/release-fragments.ts [--base <commit> | --prepare [--package ${packageChoice}] | --consume-skips [--package ${packageChoice}] | --add [--package ${packageChoice}] [--supersedes <fragment>] <bump> <section> <summary>]`;
+const fragmentHelp = (name?: PackageName, supersedes?: string) =>
+  `Run ${addCommand(name, supersedes)}. See RELEASING.md.`;
 
 type Read = (file: string) => string;
 
-function git(root: string, args: string[]): string {
+function git(root: string, args: string[], recovery = usage): string {
   const result = runCommand("git", args, root);
   if (result.status !== 0 && (args[0] === "rm" || args[0] === "add")) {
     const detail = result.stderr.trim().split("\n")[0] ?? "";
     throw new Error(
-      `git ${args[0]} failed${detail === "" ? "" : ` (${detail})`}. Fix the cause, run git restore --staged --worktree -- :/${changelog} :/${manifest} :/${directory}, and retry ${usage}.`,
+      `git ${args[0]} failed${detail === "" ? "" : ` (${detail})`}. Fix the cause, then ${recovery}.`,
     );
   }
   if (result.status !== 0)
@@ -68,13 +79,57 @@ function worktreeReader(root: string): Read {
   };
 }
 
+const diff = ["diff", "--no-renames", "--name-only", "-z"];
+
+function untracked(root: string): string[] {
+  return paths(git(root, ["ls-files", "-z", "--others", "--exclude-standard"]));
+}
+
+function inferPackage(root: string): PackageName {
+  const ref = ["origin/main", "main"].find(
+    (candidate) => runCommand("git", ["rev-parse", "--verify", candidate], root).status === 0,
+  );
+  if (ref === undefined) throw new Error(`Fetch origin/main or run ${addCommand()}.`);
+  const base = git(root, ["merge-base", ref, "HEAD"]).trim();
+  const changed = [...paths(git(root, [...diff, base, "--"])), ...untracked(root)];
+  const names = packageNames.filter((name) =>
+    changed.some((file) => file.startsWith(packageDir(name))),
+  );
+  const [name] = names;
+  if (name === undefined || names.length > 1) {
+    const touched =
+      name === undefined
+        ? [...new Set(changed.map((file) => `${path.posix.dirname(file)}/`))].sort()
+        : names.map(packageDir);
+    throw new Error(
+      `Expected changes under exactly one package directory. Touched directories: ${touched.join(", ") || "none"}. ${fragmentHelp()}`,
+    );
+  }
+  return name;
+}
+
 function add(
   root: string,
   [bump, section, summary, ...extra]: string[],
   supersedes: string | undefined,
+  name: PackageName | undefined,
+  read: Read,
 ) {
   if (bump === undefined || section === undefined || summary === undefined || extra.length > 0)
-    throw new Error(fragmentHelp);
+    throw new Error(fragmentHelp(name, supersedes));
+  let originalPackage: PackageName | undefined;
+  if (supersedes !== undefined) {
+    if (!fragmentPath.test(supersedes) || !gitFiles(root, ["--", supersedes]).includes(supersedes))
+      throw new Error(
+        `${supersedes}: not a pending fragment. Pass a tracked path under ${directory} to --supersedes.`,
+      );
+    originalPackage = parseFragment(supersedes, read(supersedes)).packageName;
+    if (name !== undefined && name !== originalPackage)
+      throw new Error(
+        `${supersedes}: cannot supersede a fragment from another package. ${fragmentHelp(originalPackage, supersedes)}`,
+      );
+  }
+  const packageName = name ?? originalPackage ?? inferPackage(root);
   const branch = git(root, ["branch", "--show-current"]).trim().toLowerCase();
   const slug = branch
     .replaceAll(/[^a-z0-9]+/gu, "-")
@@ -91,19 +146,17 @@ function add(
           .filter(Boolean)
           .map((line) => `- ${line}`)
           .join("\n");
-  if (supersedes !== undefined && !gitFiles(root, ["--", supersedes]).includes(supersedes))
-    throw new Error(
-      `${supersedes}: not a pending fragment. Pass a tracked path under ${directory}.`,
-    );
   const header = supersedes === undefined ? "" : `supersedes: ${supersedes}\n`;
-  const content = `---\nbump: ${bump}\nsection: ${section}\n${header}---\n\n${body}\n`;
-  parseFragment(file, content);
+  const content = `---\npackage: ${packageName}\nbump: ${bump}\nsection: ${section}\n${header}---\n\n${body}\n`;
+  parseFragment(file, content, fragmentHelp(name, supersedes));
   mkdirSync(path.join(root, directory), { recursive: true });
   writeFileSync(path.join(root, file), content, { flag: "wx" });
   console.log(file);
 }
 
-function bumpedVersion(version: string, level: number): string {
+function bumpedVersion(manifest: string, version: unknown, level: number): string {
+  if (typeof version !== "string")
+    throw new Error(`${manifest}: use a stable X.Y.Z version before preparing a release.`);
   const index = version.startsWith("0.") && level === 2 ? 1 : 2 - level;
   const parts = version.split(".").map(Number);
   const current = parts[index];
@@ -119,16 +172,18 @@ function bumpedVersion(version: string, level: number): string {
     .join(".");
 }
 
-function releaseFiles(all: Fragment[], read: Read) {
+function releaseFiles(name: PackageName, all: Fragment[], read: Read, hasChangelog: boolean) {
   const pending = effectiveFragments(all);
   const level = Math.max(-1, ...pending.map((fragment) => fragment.level));
-  if (level < 0) throw new Error(`No releasable fragments. ${fragmentHelp}`);
-  const previous = read(changelog);
+  if (level < 0) throw new Error(`No releasable fragments for ${name}. ${fragmentHelp(name)}`);
+  const changelog = changelogPath(name);
+  const manifest = manifestPath(name);
   const title = "# Changelog\n";
+  const previous = hasChangelog || name === "swarmready" ? read(changelog) : title;
   if (!previous.startsWith(title))
     throw new Error(`${changelog}: restore the '# Changelog' heading before preparing a release.`);
   const pkg = JSON.parse(read(manifest)) as { version: string };
-  const version = bumpedVersion(pkg.version, level);
+  const version = bumpedVersion(manifest, pkg.version, level);
   const entries = sections.flatMap((section) => {
     const bullets = pending
       .filter((fragment) => fragment.level >= 0 && fragment.section === section)
@@ -150,51 +205,51 @@ function releaseFiles(all: Fragment[], read: Read) {
   };
 }
 
+function treeHas(root: string, ref: string, file: string): boolean {
+  return git(root, ["ls-tree", ref, "--", file]).trim() !== "";
+}
+
+function treeFragments(root: string, ref: string): string[] {
+  return paths(git(root, ["ls-tree", "-rz", "--name-only", ref, "--", directory]));
+}
+
 function checkRelease(
   root: string,
+  name: PackageName,
   refs: { base: string; tip: string },
   changed: string[],
+  unstaged: string[],
   read: Read,
 ) {
   const baseRead = (file: string) => git(root, ["show", `${refs.base}:${file}`]);
-  const pending = paths(git(root, ["ls-tree", "-rz", "--name-only", refs.base, "--", directory]));
+  const pending = fragments(treeFragments(root, refs.base), baseRead).filter(
+    ({ packageName }) => packageName === name,
+  );
   const tracked = new Set(gitFiles(root, ["--", directory]));
-  const consumed = pending.filter((file) => !tracked.has(file));
-  const expected = [manifest, changelog, ...consumed].sort();
-  const extra = changed.filter((file) => !expected.includes(file));
+  const consumed = pending.filter(({ file }) => !tracked.has(file));
+  const manifest = manifestPath(name);
+  const changelog = changelogPath(name);
+  const expected = [manifest, changelog, ...consumed.map(({ file }) => file)].sort();
+  const command = prepareCommand(name);
+  const extra = [...changed.filter((file) => !expected.includes(file)), ...unstaged].sort();
   if (extra.length > 0)
     throw new Error(
-      `${extra.join(", ")}: unexpected file(s) in release PR. Release PRs may contain only generated release files. Run node tools/release-fragments.ts --prepare.`,
+      `${extra.join(", ")}: unexpected file(s) in release PR. Release PRs may contain only generated release files. Run ${command}.`,
     );
-  const missingGenerated = [manifest, changelog].find(
-    (file) => expected.includes(file) && !changed.includes(file),
-  );
+  const missingGenerated = [manifest, changelog].find((file) => !changed.includes(file));
   if (missingGenerated !== undefined)
+    throw new Error(`${missingGenerated}: does not match the generated release. Run ${command}.`);
+  if (!effectiveFragments(consumed).some(({ level }) => level >= 0))
+    throw new Error(`Release PR does not match the generated release. Run ${command}.`);
+  const release = releaseFiles(name, consumed, baseRead, treeHas(root, refs.base, changelog));
+  const mismatch = Object.entries(release.files).find(([file, content]) => read(file) !== content);
+  if (mismatch !== undefined)
+    throw new Error(`${mismatch[0]}: does not match the generated release. Run ${command}.`);
+  const left = pending.find(({ file }) => tracked.has(file));
+  if (refs.base !== refs.tip || left !== undefined)
     throw new Error(
-      `${missingGenerated}: does not match the generated release. Run node tools/release-fragments.ts --prepare.`,
+      `${left === undefined ? "The base advanced" : `${left.file}: not consumed; the base advanced or the release was edited`}. Regenerate the release from a clean checkout of current main with ${command}.`,
     );
-  if (changed.join("\0") === expected.join("\0")) {
-    const notes = fragments(consumed, baseRead);
-    if (effectiveFragments(notes).some(({ level }) => level >= 0)) {
-      const release = releaseFiles(notes, baseRead);
-      const mismatch = Object.entries(release.files).find(
-        ([file, content]) => read(file) !== content,
-      );
-      if (mismatch === undefined) {
-        if (refs.base === refs.tip && consumed.length === pending.length) return;
-        const left = pending.find((file) => !consumed.includes(file));
-        throw new Error(
-          `${left === undefined ? "The base advanced" : `${left}: not consumed; the base advanced or the release was edited`}. Regenerate the release from a clean checkout of current main with node tools/release-fragments.ts --prepare.`,
-        );
-      }
-      throw new Error(
-        `${mismatch[0]}: does not match the generated release. Run node tools/release-fragments.ts --prepare.`,
-      );
-    }
-  }
-  throw new Error(
-    `Release PR does not match the generated release. Run node tools/release-fragments.ts --prepare.`,
-  );
 }
 
 function parseGuardedPaths(content: string): string[] {
@@ -219,33 +274,90 @@ function parseGuardedPaths(content: string): string[] {
   );
 }
 
-function rootInputChanged(root: string, base: string, file: string, read: Read): boolean {
-  const entry = git(root, ["ls-tree", base, "--", file]);
-  if (!entry.startsWith("100644 ")) return true;
-  try {
-    return changesBuildInput(file, git(root, ["show", `${base}:${file}`]), read(file));
-  } catch (error) {
-    if (error instanceof MissingYamlError) throw error;
-    return true;
-  }
-}
-
 function guardedPath(
-  root: string,
-  base: string,
+  name: PackageName,
   changed: string[],
-  read: Read,
+  extra: string[],
+  inputChanged: ReturnType<typeof buildInputChecker>,
 ): string | undefined {
-  const config = runCommand("git", ["show", `${base}:${configFile}`], root);
-  const extra = config.status === 0 ? parseGuardedPaths(config.stdout) : [];
+  const guarded = [
+    packageDir(name),
+    ...sharedGuardedPaths,
+    ...(name === "swarmready" ? swarmreadyGuardedPaths : []),
+  ];
   const matches = (file: string, entries: string[]) =>
     entries.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry));
-  return changed.find(
-    (file) =>
-      matches(file, extra) ||
-      (file === manifest || file === "package.json" || file === "pnpm-lock.yaml"
-        ? rootInputChanged(root, base, file, read)
-        : matches(file, defaultGuardedPaths)),
+  return changed.find((file) => {
+    if (name === "swarmready" && matches(file, extra)) return true;
+    if (
+      file === "package.json" ||
+      file === "pnpm-lock.yaml" ||
+      (name === "swarmready" && file === manifestPath(name))
+    )
+      return inputChanged(name, file);
+    return matches(file, guarded);
+  });
+}
+
+function releaseEdited(
+  root: string,
+  base: string,
+  name: PackageName,
+  changed: string[],
+  read: Read,
+) {
+  const manifest = manifestPath(name);
+  const changelog = changelogPath(name);
+  const baseRead = (file: string) => git(root, ["show", `${base}:${file}`]);
+  const version = (content: string) => (JSON.parse(content) as { version: string }).version;
+  const versionEdited =
+    changed.includes(manifest) &&
+    treeHas(root, base, manifest) &&
+    version(read(manifest)) !== version(baseRead(manifest));
+  if (versionEdited) return true;
+  if (!changed.includes(changelog)) return false;
+  // Permit only the published 0.5.0 references corrected in issue #268.
+  return (
+    name !== "swarmready" ||
+    read(changelog) !==
+      baseRead(changelog)
+        .replace("`rules/<rule-id>.md`", "`catalog.md`")
+        .replace("`rules/swarmready/no-internal-barrels.md`", "`catalog.md`")
+  );
+}
+
+function checkRemoved(
+  root: string,
+  refs: { base: string; tip: string },
+  removed: string[],
+  changed: string[],
+  unstaged: string[],
+) {
+  const pending = fragments(treeFragments(root, refs.base), (file) =>
+    git(root, ["show", `${refs.base}:${file}`]),
+  );
+  const first = removed[0];
+  const removedPaths = new Set(removed);
+  const deleted = pending.filter(({ file }) => removedPaths.has(file));
+  const name = deleted[0]?.packageName;
+  const mixedSkips =
+    deleted.every(({ level }) => level < 0) &&
+    deleted.some(({ packageName }) => packageName !== name);
+  const selected = pending.filter(({ packageName }) => packageName === name);
+  if (
+    refs.base === refs.tip &&
+    unstaged.length === 0 &&
+    changed.join("\0") === removed.join("\0") &&
+    removed.join("\0") === selected.map(({ file }) => file).join("\0") &&
+    selected.every(({ level }) => level < 0)
+  )
+    return;
+  if (mixedSkips)
+    throw new Error(
+      `${first}: skip cleanup spans both packages. Restore the deletions and run ${consumeSkipsCommand("<name>")} in a separate PR per package.`,
+    );
+  throw new Error(
+    `${first}: restore pending fragments with git restore --source=${refs.base} --staged --worktree -- ${first}.`,
   );
 }
 
@@ -259,52 +371,23 @@ function check(root: string, ref: string, read: Read) {
   }
   const tip = git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
   const base = git(root, ["merge-base", tip, "HEAD"]).trim();
-  const diff = ["diff", "--no-renames", "--name-only", "-z"];
   const changed = paths(git(root, [...diff, base, "--"]));
-  const untracked = () => paths(git(root, ["ls-files", "-z", "--others", "--exclude-standard"]));
-  const version = (content: string) => (JSON.parse(content) as { version: string }).version;
-  const versionEdited =
-    changed.includes(manifest) &&
-    version(read(manifest)) !== version(git(root, ["show", `${base}:${manifest}`]));
-  // Permit only the published 0.5.0 references corrected in issue #268.
-  const correctedChangelog =
-    changed.includes(changelog) &&
-    read(changelog) ===
-      git(root, ["show", `${base}:${changelog}`])
-        .replace("`rules/<rule-id>.md`", "`catalog.md`")
-        .replace("`rules/swarmready/no-internal-barrels.md`", "`catalog.md`");
-  const edited =
-    changed.includes(changelog) && !correctedChangelog
-      ? changelog
-      : versionEdited
-        ? manifest
-        : undefined;
-  if (edited !== undefined) {
-    checkRelease(root, { base, tip }, [...new Set([...changed, ...untracked()])].sort(), read);
+  const unstagedFiles = untracked(root);
+  const allChanged = [...new Set([...changed, ...unstagedFiles])].sort();
+  const release = packageNames.find((name) => releaseEdited(root, base, name, changed, read));
+  if (release !== undefined) {
+    checkRelease(root, release, { base, tip }, changed, unstagedFiles, read);
     return;
   }
   const removed = paths(git(root, [...diff, "--diff-filter=D", base, "--", directory]));
   if (removed.length > 0) {
-    const pending = paths(git(root, ["ls-tree", "-rz", "--name-only", base, "--", directory]));
-    if (
-      base === tip &&
-      changed.join("\0") === pending.join("\0") &&
-      removed.join("\0") === pending.join("\0") &&
-      untracked().length === 0 &&
-      fragments(pending, (file) => git(root, ["show", `${base}:${file}`])).every(
-        ({ level }) => level < 0,
-      )
-    )
-      return;
-    throw new Error(
-      `${removed[0]}: restore pending fragments with git restore --source=${base} --staged --worktree -- ${removed[0]}.`,
-    );
+    checkRemoved(root, { base, tip }, removed, changed, unstagedFiles);
+    return;
   }
   const updated = changed.filter((file) => file.startsWith(directory));
   const added = new Set(paths(git(root, [...diff, "--diff-filter=A", base, "--", directory])));
-  const basePending = new Set(
-    paths(git(root, ["ls-tree", "-rz", "--name-only", base, "--", directory])),
-  );
+  const basePending = new Set(updated.length === 0 ? [] : treeFragments(root, base));
+  const notes: Fragment[] = [];
   for (const file of updated) {
     if (added.has(file)) {
       const released = git(root, [
@@ -319,58 +402,94 @@ function check(root: string, ref: string, read: Read) {
       ]).trim();
       if (released !== "")
         throw new Error(
-          `${file}: already deleted by commit ${released}, so its note was released or cleaned up. Drop it: rebase a stale branch onto current main, or for a re-applied change run ${addCommand} to record a new note.`,
+          `${file}: already deleted by commit ${released}, so its note was released or cleaned up. Drop it: rebase a stale branch onto current main, or for a re-applied change run ${addCommand()} to record a new note.`,
         );
-      const { supersedes } = parseFragment(file, read(file));
+      const note = parseFragment(file, read(file));
+      const { supersedes } = note;
       if (supersedes !== undefined && !basePending.has(supersedes) && !added.has(supersedes))
         throw new Error(
           `${file}: supersedes ${supersedes}, which is not pending on ${base}. Point supersedes at a pending fragment.`,
         );
+      notes.push(note);
       continue;
     }
     throw new Error(
-      `${file}: pending fragment edited. Restore it with git restore --source=${base} --staged --worktree -- ${file}; to correct its wording, run ${amendCommand} for this PR.`,
+      `${file}: pending fragment edited. Restore it with git restore --source=${base} --staged --worktree -- ${file}; to correct its wording, run ${addCommand(undefined, file)} for this PR.`,
     );
   }
-  if (added.size > 0)
+  if (notes.length > 0)
     effectiveFragments([
       ...fragments([...basePending], (file) => git(root, ["show", `${base}:${file}`])),
-      ...fragments([...added], read),
+      ...notes,
     ]);
-  const unstagedFiles = untracked();
   if (changed.includes(configFile) && gitFiles(root, ["--", configFile]).includes(configFile))
     parseGuardedPaths(read(configFile));
-  if (added.size > 0) return;
-  const guarded = guardedPath(root, base, [...changed, ...unstagedFiles], read);
-  if (guarded === undefined) return;
-  const unstaged = unstagedFiles.find((file) => fragmentPath.test(file));
-  if (unstaged !== undefined)
-    throw new Error(`${unstaged}: unstaged change fragment. Stage it with git add -- ${unstaged}.`);
-  throw new Error(`${guarded}: missing change fragment. ${fragmentHelp}`);
+  const config = runCommand("git", ["show", `${base}:${configFile}`], root);
+  const extra = config.status === 0 ? parseGuardedPaths(config.stdout) : [];
+  const inputChanged = buildInputChecker((file) => {
+    const entry = git(root, ["ls-tree", base, "--", file]);
+    if (!entry.startsWith("100644 ")) return undefined;
+    return [git(root, ["show", `${base}:${file}`]), read(file)];
+  });
+  for (const name of packageNames) {
+    if (notes.some(({ packageName }) => packageName === name)) continue;
+    // The tools package may not be in the workspace yet. Its own first inputs are still guarded.
+    if (
+      name === "swarmready-tools" &&
+      !allChanged.some((file) => file.startsWith(packageDir(name))) &&
+      !treeHas(root, base, manifestPath(name))
+    )
+      continue;
+    const guarded = guardedPath(name, allChanged, extra, inputChanged);
+    if (guarded === undefined) continue;
+    const unstaged = unstagedFiles.find(
+      (file) => fragmentPath.test(file) && parseFragment(file, read(file)).packageName === name,
+    );
+    if (unstaged !== undefined)
+      throw new Error(
+        `${unstaged}: unstaged change fragment. Stage it with git add -- ${unstaged}.`,
+      );
+    throw new Error(`${guarded}: missing change fragment. ${fragmentHelp(name)}`);
+  }
 }
 
-function prepare(root: string, read: Read) {
+function prepare(root: string, name: PackageName, read: Read) {
   if (git(root, ["status", "--porcelain"]) !== "")
     throw new Error("Use a clean checkout of the release base before running --prepare.");
-  const pending = fragments(gitFiles(root, ["--", directory]), read);
-  const release = releaseFiles(pending, read);
+  const manifest = manifestPath(name);
+  const changelog = changelogPath(name);
+  if (!treeHas(root, "HEAD", manifest))
+    throw new Error(`${manifest}: add the package before running ${prepareCommand(name)}.`);
+  const all = fragments(gitFiles(root, ["--", directory]), read);
+  effectiveFragments(all);
+  const pending = all.filter(({ packageName }) => packageName === name);
+  const hasChangelog = treeHas(root, "HEAD", changelog);
+  const release = releaseFiles(name, pending, read, hasChangelog);
+  const files = pending.map(({ file }) => file);
+  const restore = [manifest, ...(hasChangelog ? [changelog] : []), ...files];
+  const removeNewChangelog = hasChangelog ? "" : `; remove the generated ${changelog}`;
+  const recovery = `run git restore --source=HEAD --staged --worktree -- ${restore.join(" ")}${removeNewChangelog}, then retry ${prepareCommand(name)}`;
   for (const [file, content] of Object.entries(release.files))
-    writeFileSync(path.join(root, file), content);
-  git(root, ["rm", "--quiet", "--", ...pending.map(({ file }) => file)]);
-  git(root, ["add", "--", changelog, manifest]);
+    writeFileSync(path.join(root, file), content, {
+      flag: file === changelog && !hasChangelog ? "wx" : "w",
+    });
+  git(root, ["rm", "--quiet", "--", ...files], recovery);
+  git(root, ["add", "--", changelog, manifest], recovery);
   console.log(release.version);
 }
 
-function consumeSkips(root: string, read: Read) {
+function consumeSkips(root: string, name: PackageName, read: Read) {
   if (git(root, ["status", "--porcelain"]) !== "")
     throw new Error("Use a clean checkout of the base before running --consume-skips.");
-  const pending = fragments(gitFiles(root, ["--", directory]), read);
+  const pending = fragments(gitFiles(root, ["--", directory]), read).filter(
+    ({ packageName }) => packageName === name,
+  );
   if (pending.length === 0)
-    throw new Error("No pending fragments. Run --consume-skips only when skips are pending.");
-  if (pending.some(({ level }) => level >= 0))
     throw new Error(
-      "Releasable fragments are pending. Run node tools/release-fragments.ts --prepare.",
+      `No pending fragments for ${name}. Run --consume-skips only when skips are pending.`,
     );
+  if (pending.some(({ level }) => level >= 0))
+    throw new Error(`Releasable fragments are pending for ${name}. Run ${prepareCommand(name)}.`);
   git(root, ["rm", "--quiet", "--", ...pending.map(({ file }) => file)]);
 }
 
@@ -381,6 +500,7 @@ if (import.meta.main) {
         allowPositionals: true,
         options: {
           base: { type: "string" },
+          package: { type: "string" },
           prepare: { type: "boolean" },
           "consume-skips": { type: "boolean" },
           add: { type: "boolean" },
@@ -389,6 +509,13 @@ if (import.meta.main) {
       },
       usage,
     );
+    const name = values.package;
+    if (name !== undefined && values.base !== undefined)
+      throw new Error(
+        "--package does not apply to --base. Run node tools/release-fragments.ts --base <commit>.",
+      );
+    if (name !== undefined && !isPackageName(name))
+      throw new Error(`Pass --package swarmready or --package swarmready-tools. Usage: ${usage}`);
     const root = repositoryRoot();
     const read = worktreeReader(root);
     if (
@@ -397,7 +524,7 @@ if (import.meta.main) {
       values.prepare !== true &&
       values["consume-skips"] !== true
     )
-      add(root, positionals, values.supersedes);
+      add(root, positionals, values.supersedes, name, read);
     else if (positionals.length > 0 || values.add === true || values.supersedes !== undefined)
       throw new Error(`Choose exactly one mode. Usage: ${usage}`);
     else if (
@@ -405,13 +532,13 @@ if (import.meta.main) {
       values.base === undefined &&
       values["consume-skips"] !== true
     )
-      prepare(root, read);
+      prepare(root, name ?? "swarmready", read);
     else if (
       values["consume-skips"] === true &&
       values.base === undefined &&
       values.prepare !== true
     )
-      consumeSkips(root, read);
+      consumeSkips(root, name ?? "swarmready", read);
     else if (
       values.prepare !== true &&
       values["consume-skips"] !== true &&
