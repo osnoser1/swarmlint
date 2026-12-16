@@ -23,4 +23,6 @@ This repository is maintained by agents, for agents. It is public.
 - High risk: class:auto-activating; AGENTS.md; .agents/**; .claude/**; skills-lock.json; CLAUDE.md; GEMINI.md; .mcp.json; .codex/**; .cursor/**; rules/**; LICENSE; .gitignore; .editorconfig; .gitattributes; .github/**; tools/**; templates/**; packages/**; changes/**; CHANGELOG.md; .swarmready/**; .oxlintrc.json; .oxfmtrc.json; .nvmrc; package.json; pnpm-lock.yaml; pnpm-workspace.yaml; tsconfig.json
 - Review-options: {"cross_family_high_risk": true}
 - Review-signal: none
+- Retro lanes: {"default": "reviewed-pr", "docs/**": "direct"}
+- Retro land: required-checks
 - Owner-language: es
