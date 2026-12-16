@@ -34,14 +34,6 @@
         "minimumDescriptionLength": 10
       }
     ],
-    "typescript/no-misused-promises": [
-      "error",
-      {
-        "checksConditionals": true,
-        "checksSpreads": false,
-        "checksVoidReturn": false
-      }
-    ],
     "typescript/only-throw-error": "error",
     "typescript/prefer-promise-reject-errors": "error",
     "typescript/switch-exhaustiveness-check": "error"
