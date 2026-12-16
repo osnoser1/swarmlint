@@ -78,8 +78,15 @@ function fixture(t: TestContext) {
 
 await test("consumes all pending skips without changing release files", (t) => {
   const { root, git, commit, ok, fails } = fixture(t);
-  const first = ok("--add", "skip", "Changed", "Tests changed only.");
-  const second = ok("--add", "skip", "Fixed", "Internal tooling changed.");
+  const first = ok("--add", "--package", "swarmready", "skip", "Changed", "Tests changed only.");
+  const second = ok(
+    "--add",
+    "--package",
+    "swarmready",
+    "skip",
+    "Fixed",
+    "Internal tooling changed.",
+  );
   commit();
   fails(/No releasable fragments/u, "--prepare");
   assert.equal(ok("--consume-skips"), "");
@@ -103,8 +110,8 @@ await test("consumes all pending skips without changing release files", (t) => {
 
 await test("rejects skip cleanup when a release fragment is pending", (t) => {
   const { git, commit, ok, fails } = fixture(t);
-  const skip = ok("--add", "skip", "Changed", "Tests changed only.");
-  ok("--add", "patch", "Fixed", "Fix release output.");
+  const skip = ok("--add", "--package", "swarmready", "skip", "Changed", "Tests changed only.");
+  ok("--add", "--package", "swarmready", "patch", "Fixed", "Fix release output.");
   commit();
   fails(/Releasable fragments/u, "--consume-skips");
   git("rm", skip);
@@ -114,10 +121,10 @@ await test("rejects skip cleanup when a release fragment is pending", (t) => {
 await test("accepts a concurrent fragment on an all-skip base", (t) => {
   const { git, commit, ok } = fixture(t);
   git("switch", "-qc", "topic");
-  ok("--add", "patch", "Fixed", "Fix release output.");
+  ok("--add", "--package", "swarmready", "patch", "Fixed", "Fix release output.");
   commit();
   git("switch", "main");
-  ok("--add", "skip", "Changed", "Tests changed only.");
+  ok("--add", "--package", "swarmready", "skip", "Changed", "Tests changed only.");
   commit();
   git("merge", "--no-ff", "--no-edit", "topic");
   assert.equal(ok("--base", "HEAD^1"), "");

@@ -26,6 +26,16 @@ When a PR touches a published package input, create and stage its own release no
 pnpm changes:add patch Fixed "Describe the fix for package users."
 ```
 
+The command writes a `package: swarmready` or `package: swarmready-tools`
+header. It infers the package from changes under exactly one package directory,
+including untracked files. If the branch touches both directories or neither,
+pass `--package` explicitly for each note. Fragments without the header belong
+to `swarmready`.
+
+```sh
+pnpm changes:add --package swarmready-tools patch Fixed "Describe the tools fix."
+```
+
 The command prints the path of the new `changes/` file. Stage that path with
 `git add`. The filename uses the branch slug and a generated UUID, so concurrent
 branches can record changes independently. Keep pending fragments from other
@@ -34,16 +44,20 @@ bullet of at least three words. Replace placeholders and omit HTML comments.
 For references, use files shipped in the npm package (such as `catalog.md`)
 or a release-tagged repository URL, so installed changelogs remain usable.
 
-The check covers `packages/swarmready/` and the root files used to build and
-pack it, including `LICENSE`, `tools/package-assets.ts`, and `tsconfig.json`.
+The check requires a fragment for each affected package. A change under
+`packages/swarmready/` or `packages/swarmready-tools/` requires a fragment for
+that package. Shared inputs such as `LICENSE`, `tsconfig.json`,
+`pnpm-workspace.yaml`, and `tools/package-assets.ts` require a fragment for
+each package present.
 Root-only pinned version bumps to lint, formatting, test, and check dependencies can pass
 without a fragment. The check still guards root build and install settings,
-the pnpm bootstrap lock, and the lockfile entries reachable from the
-published package and its build tools. A lockfile the check cannot trace
+the pnpm bootstrap lock, and the lockfile entries reachable from each
+package and its build tools. A lockfile the check cannot trace
 is compared conservatively.
-To guard more inputs, add a root `release-fragments.json` with a
+To guard more `swarmready` inputs, add a root `release-fragments.json` with a
 `guarded_paths` array of exact paths or directory prefixes ending in `/`.
-CI reads the additional paths from the base commit.
+The file and its additional paths apply to `swarmready`. CI reads the paths
+from the base commit.
 
 Use `patch` for fixes, `minor` for compatible features, `major` for breaking
 changes, or `skip` for changes that need no release note. For `skip`, give a
@@ -62,9 +76,9 @@ pending fragment before release, add a superseding fragment in a new PR:
 pnpm changes:add --supersedes changes/<name>.md minor Changed "Corrected release note."
 ```
 
-The new fragment records `supersedes: changes/<name>.md`; `--prepare` uses its
-bump, section, and bullets in place of the superseded fragment and consumes
-both. If two fragments supersede the same one, both replace it. A superseding
+The new fragment inherits the package and records `supersedes: changes/<name>.md`.
+`--prepare` uses the new bump, section, and bullets and consumes both fragments. If two fragments
+supersede the same one, both replace it. A superseding
 fragment cannot use `skip`, and supersedes loops are rejected. The merge queue
 re-runs the fragment check against the queue base, so an amendment whose target
 a release already consumed, a fragment a release already consumed that a
@@ -76,11 +90,14 @@ re-apply a reverted change, record a new note with `pnpm changes:add`.
 
 Ship a release whenever `main` contains a releasable change.
 
-If all pending fragments are `skip`, start from a clean branch at current
-`origin/main` and run `node tools/release-fragments.ts --consume-skips`. It
-stages the fragment deletions; submit a PR containing only those deletions. If the
-base advances with another fragment, regenerate the cleanup from current main;
-if a releasable fragment is pending, use the normal release process instead.
+If all pending fragments for a package are `skip`, start from a clean branch at
+current `origin/main` and run
+`node tools/release-fragments.ts --consume-skips --package swarmready`.
+Substitute `swarmready-tools` to clean up its skips. Submit a PR containing only
+the staged deletions. If the base advances, regenerate the cleanup from current
+main. If the selected package has a releasable fragment, prepare a release.
+
+### Release swarmready
 
 Before the first tag release, the release coordinator configures two GitHub prerequisites. npm checks the repository, workflow, and environment, so GitHub must enforce access to the release tags.
 
@@ -90,9 +107,11 @@ Before the first tag release, the release coordinator configures two GitHub prer
 Just before the first tag release, add a GitHub Actions trusted publisher in the npm package settings. Use organization `swarm-ax`, repository `swarmready`, workflow `release.yml`, and environment `npm-release`. Under **Allowed actions**, select **Allow npm publish** so the workflow can publish directly. A connection created without that permission must be deleted and re-created. npm expires a configuration after two days without a successful first publish. Delete and re-create it if it lapses. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
 From a clean branch at current `origin/main`, run
-`node tools/release-fragments.ts --prepare`. The command prints the new version,
-uses the highest pending bump, writes the package version and changelog, and
-consumes the pending fragments. It stages the generated files and fragment
+`node tools/release-fragments.ts --prepare --package swarmready`.
+The command prints the new version, uses the highest pending bump for
+`swarmready`, updates `packages/swarmready/package.json` and the root
+`CHANGELOG.md`, and consumes that package's pending fragments.
+Omitting `--package` selects `swarmready` for both `--prepare` and `--consume-skips`. It stages the generated files and fragment
 deletions; commit them together in a release PR. If another change lands first, regenerate from the updated base.
 After merging, substitute the printed version and its merged commit below:
 
@@ -101,6 +120,16 @@ git tag vX.Y.Z <sha> && git push origin vX.Y.Z
 ```
 
 The workflow verifies the tag and tests the tarball before the `npm-release` job publishes it with OIDC and provenance. Once trusted publishing works, enable **Require two-factor authentication and disallow tokens** under **Publishing access** in the npm package settings.
+
+### Prepare a swarmready-tools release
+
+Once `@swarm-ax/swarmready-tools` is in the workspace, run
+`node tools/release-fragments.ts --prepare --package swarmready-tools` from
+a clean branch at current `origin/main`. Commit the staged version bump,
+changelog, and fragment deletions in a tools release PR. The first preparation
+creates `packages/swarmready-tools/CHANGELOG.md`. Tools releases use tags such
+as `tools-v1.2.3`. The tools publishing workflow is tracked in
+[#402](https://github.com/swarm-ax/swarmready/issues/402).
 
 ## Package renames
 
