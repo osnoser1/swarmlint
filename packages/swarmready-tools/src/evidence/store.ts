@@ -1,134 +1,210 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  openSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { resolve, join } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 import {
   atomicWrite,
   fingerprint,
+  currentOwner,
   hostId,
   pinId,
   readOptional,
-  ToolError,
   requirePlatform,
   runId,
+  ToolError,
 } from "../shared/index.ts";
-import { importFiles, ingest, type Hooks } from "./ingest.ts";
-import { checkDir, context, flush, preflight, refuse, storeRoot, subdir } from "./layout.ts";
-import { reserve, processToken } from "./reservation.ts";
+import { journaled, PRODUCER, recordCounters, settle, threshold } from "./accounting.ts";
+import { checkChain, importFiles, ingest, realBase, type Dir, type Hooks } from "./ingest.ts";
+import {
+  bindRepo,
+  cancelled,
+  checkDir,
+  describe,
+  discard,
+  flush,
+  preflight,
+  present,
+  refuse,
+  repoDir,
+  storeRoot,
+  subdir,
+  type Binding,
+} from "./layout.ts";
+import { locked, reserve, RUN_ID, STAGE, type Effects, type Outcome } from "./reservation.ts";
 import type {
+  CommittedRun,
   DurableRunOptions,
   EvidenceManifestV2,
   EvidenceStore,
+  EvidenceWarning,
+  PinRecord,
   Producer,
   PutOptions,
   StoreConfig,
 } from "./types.ts";
 
-function index(
-  base: string,
-  m: EvidenceManifestV2,
-  pin: DurableRunOptions["pin"],
-  dayOnly: boolean,
-) {
-  const {
-    runId,
-    producer,
-    createdAt,
-    actor: { agentRunId },
-    source,
-  } = m;
-  const pointer = JSON.stringify({
-    version: 1,
-    runId,
-    producer,
-    agentRunId,
-    createdAt,
-    fileCount: m.summary.fileCount,
-    logicalBytes: m.summary.logicalBytes,
-  });
-  function link(kind: string, key: string) {
-    atomicWrite(join(subdir(base, "links", kind, key), runId + ".json"), pointer);
-  }
-  if (dayOnly) {
-    link("by-day", createdAt.slice(0, 10));
-    return;
-  }
-  link("producer", producer);
+function usage(reason: string, action: string): never {
+  refuse("EVIDENCE_USAGE", reason, action);
+}
 
-  if (agentRunId !== undefined) link("agent", fingerprint(agentRunId));
-  if (source.branch !== null) link("branch", fingerprint(source.branch));
-  if (source.worktree !== null) {
-    const hash = fingerprint(source.worktree);
-    link("worktree", hash);
-    atomicWrite(
-      join(base, "links/worktree", hash, ".worktree.json"),
-      JSON.stringify({ version: 1, path: source.worktree, goneObservedAt: null }),
-      "create",
-    );
-  }
-  if (source.headSha !== null) link("commit", source.headSha);
-  if (source.initialChangeRequest !== null)
-    link("change-request", encodeURIComponent(source.initialChangeRequest));
-  if (pin) {
-    const id = pinId(m.originHostId);
-    const expiresAt =
-      pin.days === null
-        ? null
-        : new Date(Date.parse(createdAt) + (pin.days ?? 180) * 86400000).toISOString();
-    const pinPath = join(subdir(base, "pins"), id + ".json");
-    atomicWrite(
-      pinPath,
-      JSON.stringify({
-        version: 1,
-        pinId: id,
-        runIds: [runId],
-        ref: pin.ref,
-        reason: pin.reason,
-        createdBy: m.actor,
-        createdAt,
-        expiresAt,
-      }),
-    );
-    if (readOptional(join(base, "runs", runId, "manifest.json")) === undefined) {
-      rmSync(pinPath, { force: true });
-      throw new ToolError(
-        "EVIDENCE_RUN_NOT_FOUND",
-        "Run removed during pin.",
-        "Retry with a live run.",
-      );
-    }
+function quietly(work: () => void) {
+  try {
+    work();
+  } catch {
+    // The primary error wins. Reconcile reaps a dead stage or pending receipt.
   }
 }
 
+function day(id: string) {
+  return id.slice(0, 4) + "-" + id.slice(4, 6) + "-" + id.slice(6, 8);
+}
+
+function summary(m: EvidenceManifestV2) {
+  const { agentRunId } = m.actor;
+  return {
+    version: 1,
+    runId: m.runId,
+    producer: m.producer,
+    ...(agentRunId === undefined ? {} : { agentRunId }),
+    createdAt: m.createdAt,
+    logicalBytes: m.summary.logicalBytes,
+    fileCount: m.summary.fileCount,
+  };
+}
+
+function pointer(base: string, kind: string, key: string, id: string, data: object) {
+  atomicWrite(join(subdir(base, "links", kind, key), id + ".json"), JSON.stringify(data), "create");
+}
+
+// Publish the remaining immutable pointers and the planned pin. Every write is
+// no-clobber, so a retry that completes a crashed attempt repeats it safely.
+function index(base: string, m: EvidenceManifestV2, pin: PinRecord | null, recovering: boolean) {
+  const record = summary(m);
+  const { runId: id, producer, source } = m;
+  if (recovering) pointer(base, "by-day", day(id), id, record);
+  pointer(base, "producer", producer, id, record);
+  if (m.actor.agentRunId !== undefined)
+    pointer(base, "agent", fingerprint(m.actor.agentRunId), id, record);
+  if (source.branch !== null) pointer(base, "branch", fingerprint(source.branch), id, record);
+  if (source.worktree !== null) {
+    const hash = fingerprint(source.worktree);
+    pointer(base, "worktree", hash, id, record);
+    const meta = join(base, "links/worktree", hash, ".worktree.json");
+    if (!present(meta))
+      atomicWrite(
+        meta,
+        JSON.stringify({ version: 1, path: source.worktree, goneObservedAt: null }),
+        "create",
+      );
+  }
+  if (source.headSha !== null) pointer(base, "commit", source.headSha, id, record);
+  // Install protection first, then recheck the run, so a concurrent prune
+  // either sees the protection after its move or this attempt withdraws it.
+  const created: string[] = [];
+  const cr = source.initialChangeRequest;
+  if (cr !== null) {
+    const path = join(subdir(base, "links", "change-request", cr), id + ".json");
+    if (atomicWrite(path, JSON.stringify({ ...record, linkedAt: m.createdAt }), "create"))
+      created.push(path);
+  }
+  if (pin) {
+    const path = join(subdir(base, "pins"), pin.pinId + ".json");
+    if (atomicWrite(path, JSON.stringify(pin), "create")) created.push(path);
+  }
+  if ((cr !== null || pin) && !present(join(base, "runs", id, "manifest.json"))) {
+    for (const path of created) rmSync(path, { force: true });
+    throw new ToolError(
+      "EVIDENCE_RUN_NOT_FOUND",
+      "Run " + id + " was removed while its pin or change-request link was written.",
+      "Rerun the producer with a new idempotency key.",
+    );
+  }
+}
+
+function stagePath(base: string, name: unknown) {
+  return typeof name === "string" && STAGE.test(name) ? join(base, "incoming", name) : undefined;
+}
+
+/** Complete a dead keyed attempt that published, or roll back one that did not. */
+function recover(base: string, effects: Effects): Outcome | undefined {
+  const stage = stagePath(base, effects.stage);
+  const id = typeof effects.runId === "string" && RUN_ID.test(effects.runId) ? effects.runId : "";
+  const json = id !== "" ? readOptional(join(base, "runs", id, "manifest.json")) : undefined;
+  if (json !== undefined) {
+    index(base, JSON.parse(json) as EvidenceManifestV2, effects.pin ?? null, true);
+    if (stage !== undefined) discard(stage);
+    return {
+      runId: id,
+      result: effects.result,
+      ...(effects.failure === undefined ? {} : { failure: effects.failure }),
+    };
+  }
+  // Prune may have moved the run to trash and can still restore it. Keep the
+  // receipt pending until the journal resolves the run's fate.
+  if (id !== "" && journaled(base)(id))
+    throw new ToolError(
+      "EVIDENCE_RECOVERY_REQUIRED",
+      "Run " + id + " is in the deletion journal, so its fate is unresolved.",
+      "Run swarmready evidence reconcile --apply, then retry the same command.",
+    );
+  if (id !== "") {
+    rmSync(join(base, "links", "by-day", day(id), id + ".json"), { force: true });
+    rmSync(join(base, "status-deltas", id + ".json"), { force: true });
+  }
+  if (stage !== undefined) discard(stage);
+  return undefined;
+}
+
+function changeRequestId(options: PutOptions): string | null {
+  const { pr, changeRequest } = options;
+  if (pr !== undefined && changeRequest !== undefined)
+    usage("Both pr and changeRequest supplied.", "Pass only one of pr or changeRequest.");
+  if (pr !== undefined) {
+    if (!Number.isSafeInteger(pr) || pr <= 0)
+      usage("Invalid pr " + pr + ".", "Pass pr as a positive integer.");
+    return "pr-" + pr;
+  }
+  if (changeRequest === undefined) return null;
+  const match = /^([a-z][a-z0-9]*)-([a-z0-9][a-z0-9._-]*)$/u.exec(changeRequest.toLowerCase());
+  const kind = match?.[1];
+  const suffix = match?.[2];
+  if (kind === undefined || suffix === undefined || changeRequest.length > 255)
+    usage(
+      "Invalid change request " + JSON.stringify(changeRequest) + ".",
+      "Pass <kind>-<id>, such as pr-12 or mr-7.",
+    );
+  if (["pr", "mr", "cr"].includes(kind)) {
+    if (!/^[0-9]+$/u.test(suffix))
+      usage("Change request " + changeRequest + " needs a number.", "Pass " + kind + "-<number>.");
+    return kind + "-" + (suffix.replace(/^0+/u, "") || "0");
+  }
+  return kind + "-" + suffix;
+}
+
 function validate(config: StoreConfig, options: PutOptions, paths: string[] | undefined) {
-  const { producer, pin, pr, changeRequest } = options;
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(producer) || producer.length > 255)
-    refuse("Invalid producer.", "Use a lowercase kebab-case producer.");
-  if (pr !== undefined && (!Number.isSafeInteger(pr) || pr <= 0 || changeRequest !== undefined))
-    refuse("Invalid PR alias.", "Supply one positive pr or a changeRequest.");
-  if (
-    changeRequest !== undefined &&
-    (!/^[a-z][a-z0-9]*-[A-Za-z0-9._~-]+$/u.test(changeRequest) ||
-      encodeURIComponent(changeRequest).length > 255)
-  )
-    refuse("Invalid change request.", "Use a short identifier such as pr-12.");
+  const { producer, pin } = options;
+  if (!PRODUCER.test(producer) || producer.length > 255)
+    usage(
+      "Invalid producer " + JSON.stringify(producer) + ".",
+      "Use a lowercase kebab-case producer.",
+    );
   if (
     pin &&
     (!pin.ref.trim() ||
       !pin.reason.trim() ||
       (pin.days != null &&
-        (!Number.isSafeInteger(pin.days) || pin.days <= 0 || pin.days > 99000000)))
+        (!Number.isSafeInteger(pin.days) || pin.days <= 0 || pin.days > 2000000)))
   )
-    refuse("Invalid pin.", "Supply ref, reason and positive whole days or null.");
+    usage("Invalid pin.", "Supply ref, reason, and whole days from 1 to 2000000, or null.");
   const ceiling = config.quotas?.maxRunCeilingBytes ?? 1073741824;
   const limit = options.maxBytes ?? config.quotas?.maxRunBytes ?? 134217728;
   if (
@@ -137,204 +213,405 @@ function validate(config: StoreConfig, options: PutOptions, paths: string[] | un
     limit < 0 ||
     limit > ceiling
   )
-    refuse("Invalid run limit.", "Set maxBytes to nonnegative integer bytes within the ceiling.");
-  if (paths?.length === 0) refuse("No input files.", "Supply at least one regular file.");
-  const approved = paths !== undefined && options.approveSensitive === true;
-  if (
-    approved &&
-    (paths.length !== 1 ||
-      !lstatSync(resolve(options.baseDir ?? process.cwd(), paths[0] ?? "")).isFile() ||
-      !(options.approvalReason ?? "").trim())
-  )
-    refuse(
-      "Invalid sensitivity approval.",
-      "Supply one explicit file and a nonempty approvalReason.",
-    );
-  return { limit, approved };
+    usage("Invalid run limit.", "Set maxBytes to nonnegative integer bytes within the ceiling.");
+  if (paths?.length === 0) usage("No input files.", "Supply at least one regular file.");
+  return { limit, changeRequest: changeRequestId(options) };
 }
 
-function hasPolicy(config: Partial<StoreConfig> | undefined) {
-  return config?.policy != null;
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value === null || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, canonical(record[key])]),
+  );
+}
+
+function plan(
+  pin: NonNullable<DurableRunOptions["pin"]>,
+  host: string,
+  now: number,
+  id: string,
+  actor: EvidenceManifestV2["actor"],
+): PinRecord {
+  const days = pin.days === undefined ? 180 : pin.days;
+  return {
+    version: 1,
+    pinId: pinId(host, now),
+    runIds: [id],
+    ref: pin.ref,
+    reason: pin.reason,
+    createdBy: actor.agentRunId ?? actor.sessionId ?? null,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: days === null ? null : new Date(now + days * 86400000).toISOString(),
+  };
+}
+
+/** Whether a keyed result survives a JSON round trip unchanged. */
+function jsonSafe(value: unknown, seen = new Set<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object" || seen.has(value)) return false;
+  if (Object.getOwnPropertySymbols(value).length > 0) return false;
+  seen.add(value);
+  const proto: unknown = Object.getPrototypeOf(value);
+  const safe = Array.isArray(value)
+    ? Object.keys(value).length === value.length &&
+      value.every((item: unknown) => jsonSafe(item, seen))
+    : (proto === Object.prototype || proto === null) &&
+      Object.values(value).every((item: unknown) => jsonSafe(item, seen));
+  seen.delete(value);
+  return safe;
+}
+
+function describeError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.length > 1000 ? message.slice(0, 1000) + "…" : message;
+}
+
+/** The failure a keyed commitOnError attempt recorded, replayed on retry. */
+function producerFailed(runId: string, failure: { message: string }) {
+  return Object.assign(
+    new ToolError(
+      "EVIDENCE_PRODUCER_FAILED",
+      "Producer failed: " + failure.message,
+      "Fix the producer and rerun with a new idempotency key; run " +
+        runId +
+        " holds its diagnostics.",
+    ),
+    { runId },
+  );
+}
+
+function named(base: string, path: string | undefined) {
+  return lstatSync(resolve(base, path ?? ""), { throwIfNoEntry: false })?.isFile() === true;
+}
+
+function identity(path: string): Dir {
+  const info = lstatSync(path, { bigint: true });
+  if (!info.isDirectory())
+    refuse(
+      "EVIDENCE_INVALID_INPUT",
+      "Staged path " + path + " is not a directory.",
+      "Leave the producer directory in place.",
+    );
+  return { path, dev: info.dev, ino: info.ino };
+}
+
+interface State {
+  root: string;
+  config: StoreConfig;
+  hooks: Hooks;
+  binding: Binding;
 }
 
 export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore {
   requirePlatform();
-  if (!hasPolicy(config))
-    refuse("Missing sensitivity policy.", "Supply a SensitivityPolicy to createEvidenceStore.");
-  const root = storeRoot(config);
-  const diagnostics = { invalid_blob_repairs_total: 0, agent_evidence_emlink_fallback_total: 0 };
-
-  const state = { root, config: { ...config }, hooks, diagnostics };
+  if ((config as Partial<StoreConfig> | undefined)?.policy == null)
+    refuse(
+      "EVIDENCE_CONFIG",
+      "Missing sensitivity policy.",
+      "Pass a SensitivityPolicy as policy to createEvidenceStore.",
+    );
+  threshold(config);
+  const root = storeRoot(config, hooks);
+  const settings = { ...config };
   return {
-    diagnostics,
-    withDurableRun: (options, produce) => write(state, options, produce),
-    putFiles: async (options, paths) => {
-      const { runId, directory, manifest } = await write(
-        state,
-        options,
-        async () => undefined,
-        paths,
-      );
-      return { runId, directory, manifest };
+    openRepo(selector) {
+      const state = { root, config: settings, hooks, binding: bindRepo(selector, settings) };
+      return {
+        repo: state.binding.repo,
+        withDurableRun: (options, produce) => write(state, options, produce),
+        putFiles: async (options, paths) => {
+          const run = await write(state, options, async () => undefined, paths);
+          return {
+            runId: run.runId,
+            directory: run.directory,
+            manifest: run.manifest,
+            warnings: run.warnings,
+          };
+        },
+      };
     },
   };
 }
+
 async function write<T>(
-  state: {
-    root: string;
-    config: StoreConfig;
-    hooks: Hooks;
-    diagnostics: EvidenceStore["diagnostics"];
-  },
+  state: State,
   options: PutOptions,
   produce: Producer<T>,
   paths?: string[],
-) {
-  const { root, config, hooks, diagnostics } = state;
-  const { limit, approved } = validate(config, options, paths);
+): Promise<CommittedRun & { result: T }> {
+  const { root, config, hooks, binding } = state;
+  const { repo } = binding;
+  const { limit, changeRequest } = validate(config, options, paths);
   const { idempotencyKey: key, signal, producer } = options;
-  signal?.throwIfAborted();
+  cancelled(signal);
   checkDir(root);
-  const metadata = context(options, config, root);
-  const base = subdir(root, "v2", ...metadata.repo.split("/"));
-  atomicWrite(
-    join(base, ".repo.json"),
-    JSON.stringify({ version: 1, repo: metadata.repo }),
-    "create",
-  );
-  const receipts = subdir(base, "idempotency");
-  const request = fingerprint(
-    JSON.stringify([
-      paths === undefined ? "run" : "put",
-      metadata.repo,
-      metadata.source,
-      metadata.actor,
-      producer,
-      options.pin,
-      options.maxBytes,
-      options.commitOnError,
-      options.extensions,
-      approved,
-      options.approvalReason,
-      options.baseDir,
-      paths,
-    ]),
-  );
+  const metadata = describe(options, binding, config, root, changeRequest);
+  const requested =
+    paths === undefined ? undefined : resolve(options.base ?? metadata.source.worktree ?? ".");
+  // Inspect and copy through the real path, so a symlinked base cannot hide it.
+  const putBase = requested === undefined ? undefined : realBase(requested);
+  const approved = putBase !== undefined && options.approveSensitive === true;
+  if (
+    approved &&
+    (paths?.length !== 1 || !named(putBase, paths[0]) || !(options.approvalReason ?? "").trim())
+  )
+    usage(
+      "Invalid sensitivity approval.",
+      "Supply one explicit file and a nonempty approvalReason.",
+    );
+  const base = repoDir(root, repo);
+  const stageName = "stage-" + randomUUID();
   const owner = {
     version: 1,
-    pid: process.pid,
-    processToken: processToken(process.pid),
-    startedAt: new Date().toISOString(),
+    ...currentOwner(),
     producer,
-    agentRunId: metadata.actor.agentRunId,
+    ...(metadata.actor.agentRunId === undefined ? {} : { agentRunId: metadata.actor.agentRunId }),
   };
-  const reservation =
-    key === undefined ? undefined : await reserve(root, base, receipts, key, request, owner);
-  if (reservation?.replay) return { ...reservation.replay, result: reservation.replay.result as T };
-  let published = false;
-  try {
-    hooks.checkpoint?.("receipt");
-    preflight(base, config, limit, hooks.device);
-    const host = hostId(root);
-    hooks.checkpoint?.("preflight");
-    const incoming = join(base, "incoming");
-    const stage = join(incoming, "stage-" + randomUUID());
-    mkdirSync(stage, { mode: 0o700 });
-    try {
-      const dir = subdir(stage, "files");
-      atomicWrite(join(stage, ".owner.json"), JSON.stringify(owner));
-      hooks.checkpoint?.("stage");
-      const extensions = { ...options.extensions };
-      const sources = paths
-        ? importFiles(dir, paths, limit, options.baseDir)
-        : new Map<string, string>();
-      let failure: { error: unknown } | undefined;
-      let result!: T;
-      try {
-        result = await produce({
-          dir,
-          addExtension(k, v) {
-            Object.defineProperty(extensions, k, {
-              value: v,
-              enumerable: true,
-              configurable: true,
-            });
-          },
-        });
-      } catch (error) {
-        if (options.commitOnError !== true || paths) throw error;
-        failure = { error };
-      }
-      signal?.throwIfAborted();
-      const committed = subdir(stage, "committed");
-      const content = await ingest({
-        root,
-        base,
-        stage,
-        limit,
-        approved,
-        config,
-        hooks,
-        diagnostics,
-        sources,
-        signal,
-      });
-      const now = Date.now();
-      const id = runId(host, now);
-      const manifest: EvidenceManifestV2 = {
-        version: 2,
-        runId: id,
-        originHostId: host,
-        ...metadata,
+  const command = paths === undefined ? "withDurableRun" : "put";
+  const request = fingerprint(
+    JSON.stringify(
+      canonical([
+        command,
+        repo,
+        metadata,
         producer,
-        class: "durable",
-        createdAt: new Date(now).toISOString(),
-        retention: { policy: "default", maxBytesOverride: options.maxBytes ?? null },
-        sensitivityOverride: {
-          approved,
-          reason: approved ? (options.approvalReason ?? null) : null,
-        },
-        ...content,
-        extensions,
-      };
-      const json = JSON.stringify(manifest);
-      const fd = openSync(join(committed, "manifest.json"), "wx", 0o400);
-      try {
-        writeFileSync(fd, json);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      flush(committed);
-      hooks.checkpoint?.("manifest");
-      signal?.throwIfAborted();
-      const runs = join(base, "runs");
-      const directory = join(runs, id);
-      if (!failure) reservation?.prepare({ runId: id, result });
-      index(base, manifest, undefined, true);
-      hooks.checkpoint?.("day");
-      renameSync(committed, directory);
-      published = true;
-      flush(runs);
-      flush(incoming);
-      hooks.checkpoint?.("published");
-      rmSync(stage, { recursive: true, force: true });
-      index(base, manifest, options.pin, false);
-      hooks.checkpoint?.("indexed");
-      if (failure) {
-        reservation?.abandon();
-        throw Object.assign(
-          failure.error instanceof Error ? failure.error : new Error(String(failure.error)),
-          { runId: id },
-        );
-      }
-
-      return { result, runId: id, directory, manifest: JSON.parse(json) as EvidenceManifestV2 };
-    } finally {
-      rmSync(stage, { recursive: true, force: true });
-    }
-  } finally {
-    if (!published) reservation?.abandon();
-    else reservation?.finish();
+        options.pin
+          ? {
+              ref: options.pin.ref,
+              reason: options.pin.reason,
+              days: options.pin.days === undefined ? 180 : options.pin.days,
+            }
+          : null,
+        limit,
+        options.commitOnError === true,
+        options.extensions ?? {},
+        approved,
+        approved ? options.approvalReason : null,
+        putBase ?? null,
+        requested === undefined
+          ? null
+          : paths?.map((path) => relative(requested, resolve(requested, path))),
+      ]),
+    ),
+  );
+  const reservation =
+    key === undefined
+      ? undefined
+      : await reserve(base, key, command, request, (effects) => recover(base, effects));
+  const replayed = reservation?.replay;
+  if (replayed) {
+    const { unfinished, manifest } = replayed;
+    // The original attempt failed after publication. Finish its pointers and
+    // pin before reporting success; the stage disappears once that is done.
+    const left = stagePath(base, unfinished?.stage);
+    if (unfinished !== undefined && left !== undefined && present(left))
+      await locked(base, () => {
+        index(base, manifest, unfinished.pin, true);
+        discard(left);
+      });
+    if (replayed.failure !== undefined) throw producerFailed(replayed.runId, replayed.failure);
+    return {
+      runId: replayed.runId,
+      directory: replayed.directory,
+      manifest,
+      warnings: [],
+      result: replayed.result as T,
+    };
   }
+  reservation?.plan({ stage: stageName });
+
+  const incoming = join(base, "incoming");
+  const stage = join(incoming, stageName);
+  const warnings: EvidenceWarning[] = [];
+  let phase: "staging" | "published" | "done" = "staging";
+  let failure: { error: unknown } | undefined;
+  let planned: (Outcome & { pin: PinRecord | null }) | undefined;
+  let recorded: string | undefined;
+  const counters = new Map<string, number>();
+  let run: CommittedRun & { result: T };
+  try {
+    await hooks.checkpoint?.("receipt");
+    preflight(base, config, limit, hooks);
+    const host = hostId(root);
+    await hooks.checkpoint?.("preflight");
+    mkdirSync(stage, { mode: 0o700 });
+    const stageDir = identity(stage);
+    const dir = subdir(stage, "files");
+    atomicWrite(join(stage, ".owner.json"), JSON.stringify(owner), "create");
+    await hooks.checkpoint?.("stage");
+    const extensions: Record<string, unknown> = { ...options.extensions };
+    const sources =
+      paths && requested !== undefined && putBase !== undefined
+        ? await importFiles(dir, paths, limit, requested, putBase, hooks)
+        : new Map<string, string>();
+    let result!: T;
+    try {
+      result = await produce({
+        dir,
+        addExtension(k, v) {
+          Object.defineProperty(extensions, k, { value: v, enumerable: true, configurable: true });
+        },
+      });
+    } catch (error) {
+      if (options.commitOnError !== true || paths) throw error;
+      failure = { error };
+    }
+    // A replay must return what this call returns, so refuse lossy results now.
+    if (key !== undefined && failure === undefined && result !== undefined && !jsonSafe(result))
+      usage(
+        "Keyed producer result does not survive JSON.",
+        "Return null, booleans, finite numbers, strings, arrays or plain objects, or omit idempotencyKey.",
+      );
+    cancelled(signal);
+    // A lingering writer still holds the producer path; walk an unpredictable name.
+    const walk = join(stage, "walk-" + randomUUID());
+    identity(dir);
+    renameSync(dir, walk);
+    const committed = subdir(stage, "committed");
+    const committedDir = identity(committed);
+    const content = await ingest({
+      config,
+      hooks,
+      base,
+      repo,
+      producer,
+      stage: stageDir,
+      walk,
+      limit,
+      approved,
+      single: putBase !== undefined && paths?.length === 1 && named(putBase, paths[0]),
+      sources,
+      signal,
+      counters,
+    });
+    const now = Date.now();
+    const id = runId(host, now);
+    const manifest: EvidenceManifestV2 = {
+      version: 2,
+      runId: id,
+      originHostId: host,
+      repo,
+      ...metadata,
+      producer,
+      class: "durable",
+      createdAt: new Date(now).toISOString(),
+      retention: { policy: "default", maxBytesOverride: options.maxBytes ?? null },
+      sensitivityOverride: { approved, reason: approved ? (options.approvalReason ?? null) : null },
+      ...content,
+      extensions,
+    };
+    const pin = options.pin ? plan(options.pin, host, now, id, metadata.actor) : null;
+    const json = JSON.stringify(manifest);
+    const fd = openSync(join(committed, "manifest.json"), "wx", 0o400);
+    try {
+      writeFileSync(fd, json);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    flush(committed);
+    await hooks.checkpoint?.("manifest");
+    cancelled(signal);
+    atomicWrite(
+      join(stage, ".intent.json"),
+      JSON.stringify({
+        version: 1,
+        runId: id,
+        pin,
+        changeRequest,
+        receipt: key === undefined ? null : fingerprint(key),
+      }),
+      "create",
+    );
+    // A keyed failure is recorded too, so a retry replays it instead of
+    // publishing a second diagnostic run.
+    const failed = failure === undefined ? undefined : { message: describeError(failure.error) };
+    planned = { runId: id, result, pin, ...(failed === undefined ? {} : { failure: failed }) };
+    reservation?.plan({ stage: stageName, ...planned });
+    const record = summary(manifest);
+    recorded = id;
+    atomicWrite(
+      join(subdir(base, "status-deltas"), id + ".json"),
+      JSON.stringify({ ...record, stage: stageName }),
+      "create",
+    );
+    pointer(base, "by-day", day(id), id, { ...record, stage: stageName });
+    await hooks.checkpoint?.("day");
+    // Recheck the key right before the irreversible rename, so a recovered
+    // reservation never publishes.
+    reservation?.plan({ stage: stageName, ...planned });
+    checkChain([stageDir, committedDir]);
+    const runs = join(base, "runs");
+    const directory = join(runs, id);
+    renameSync(committed, directory);
+    phase = "published";
+    flush(runs);
+    flush(incoming);
+    await hooks.checkpoint?.("published");
+    index(base, manifest, pin, false);
+    await hooks.checkpoint?.("indexed");
+    reservation?.complete({
+      runId: id,
+      result,
+      ...(failed === undefined ? {} : { failure: failed }),
+    });
+    phase = "done";
+    if (pin?.expiresAt === null)
+      warnings.push({
+        code: "EVIDENCE_PIN_NO_EXPIRY",
+        message: "Pin " + pin.pinId + " never expires. Unpin it once the evidence is obsolete.",
+      });
+    run = {
+      runId: id,
+      directory,
+      manifest: JSON.parse(json) as EvidenceManifestV2,
+      warnings,
+      result,
+    };
+  } finally {
+    quietly(() => recordCounters(base, counters));
+    // Cleanup never masks the primary error. A published attempt keeps its
+    // stage and pending receipt so a retry or reconcile can finish indexing.
+    if (phase === "staging") {
+      quietly(() => reservation?.abandon());
+      // The run never published, so its own day pointer and delta go too.
+      if (recorded !== undefined) {
+        const id = recorded;
+        quietly(() => {
+          rmSync(join(base, "links", "by-day", day(id), id + ".json"), { force: true });
+          rmSync(join(base, "status-deltas", id + ".json"), { force: true });
+        });
+      }
+      quietly(() => discard(stage));
+    } else if (phase === "published" && reservation?.lost() !== true)
+      quietly(() => {
+        if (planned === undefined) reservation?.abandon();
+        else
+          reservation?.complete({
+            runId: planned.runId,
+            result: planned.result,
+            ...(planned.failure === undefined ? {} : { failure: planned.failure }),
+            unfinished: { stage: stageName, pin: planned.pin },
+          });
+      });
+  }
+  try {
+    discard(stage);
+  } catch (error) {
+    warnings.push({
+      code: "EVIDENCE_IO",
+      message: "Stage " + stageName + " remains for reconcile: " + (error as Error).message,
+    });
+  }
+  warnings.push(...(await settle(base, repo, config)));
+  if (failure) {
+    const error = failure.error instanceof Error ? failure.error : new Error(String(failure.error));
+    throw Object.assign(error, { runId: run.runId });
+  }
+  return run;
 }

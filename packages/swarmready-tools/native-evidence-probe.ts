@@ -5,11 +5,11 @@ const store = createEvidenceStore({
   root,
   policy: {
     inspectPath() {
-      throw new Error("Coverage probe refuses inputs.");
+      return { ok: false, version: 1, file: "a", ruleId: "probe", alternative: "Remove a." };
     },
     inspector() {
       return { update() {}, finish() {} };
     },
   },
 });
-await store.putFiles({ producer: "probe" }, ["a"]);
+await store.openRepo("probe/probe").putFiles({ producer: "probe" }, ["a"]);

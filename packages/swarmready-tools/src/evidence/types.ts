@@ -48,10 +48,17 @@ export interface DurableRunOptions {
   signal?: AbortSignal;
 }
 
-export type Inspection = void | { ok: true } | { ok: false; ruleId: string; nextAction: string };
+/** A context-free refusal. The writer renders nextAction from the alternative. */
+export interface SensitivityRefusal {
+  ok: false;
+  version: 1;
+  file: string;
+  ruleId: string;
+  alternative: string;
+}
+export type Inspection = void | { ok: true } | SensitivityRefusal;
 
 export interface SensitivityPolicy {
-  /** Return or throw a refusal with nextAction on a restricted path or byte sequence. */
   inspectPath(relpath: string): Inspection;
   inspector(relpath: string): { update(chunk: Uint8Array): Inspection; finish(): Inspection };
 }
@@ -59,19 +66,41 @@ export interface SensitivityPolicy {
 export interface StoreConfig {
   root?: string | null;
   defaultHost?: string;
-  actorEnv?: { agentRunId?: string; sessionId?: string };
+  /** Environment variables read in order when the caller omits an actor field. */
+  actorEnv?: { agentRunId?: string[]; sessionId?: string[] };
   policy: SensitivityPolicy;
   verifyOnReuse?: boolean;
   quotas?: { diskHeadroomBytes?: number | null; maxRunBytes?: number; maxRunCeilingBytes?: number };
+  /**
+   * Fold pending markers when a write probes more than this many (default 256),
+   * examining at most this many records per queue.
+   */
+  pendingMarkerThreshold?: number;
 }
 
+export interface PinRecord {
+  version: 1;
+  pinId: string;
+  runIds: string[];
+  ref: string;
+  reason: string;
+  createdBy: string | null;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
+export interface EvidenceWarning {
+  code: string;
+  message: string;
+}
 export interface CommittedRun {
   runId: string;
   directory: string;
   manifest: EvidenceManifestV2;
+  warnings: EvidenceWarning[];
 }
 export type PutOptions = DurableRunOptions & {
-  baseDir?: string;
+  base?: string;
   approveSensitive?: boolean;
   approvalReason?: string;
 };
@@ -80,11 +109,16 @@ export type Producer<T> = (session: {
   addExtension: (k: string, v: unknown) => void;
 }) => Promise<T>;
 
-export interface EvidenceStore {
+export interface RepoEvidenceStore {
+  readonly repo: string;
   withDurableRun<T>(
     options: DurableRunOptions,
     produce: Producer<T>,
   ): Promise<CommittedRun & { result: T }>;
   putFiles(options: PutOptions, paths: string[]): Promise<CommittedRun>;
-  diagnostics: { invalid_blob_repairs_total: number; agent_evidence_emlink_fallback_total: number };
+}
+
+export interface EvidenceStore {
+  /** Bind a repo by canonical key, `owner/repo` shorthand, or a checkout. */
+  openRepo(selector: string | { worktree: string }): RepoEvidenceStore;
 }

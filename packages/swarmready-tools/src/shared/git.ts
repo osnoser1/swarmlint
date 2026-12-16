@@ -34,13 +34,6 @@ export function originUrl(cwd: string): string | undefined {
   }
 }
 
-export function macProcessStart(pid: number): string {
-  return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-    encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
-  }).trim();
-}
-
 export function worktreePaths(cwd: string): string[] {
   return execFileSync("git", ["worktree", "list", "--porcelain", "-z"], {
     cwd,
