@@ -16,7 +16,11 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 
+import { toolError } from "../main.ts";
+import { codes } from "../tools/evidence.ts";
 import { withMaintenanceLock } from "./lock.ts";
+import { ToolError } from "./output.ts";
+import { currentOwner } from "./process.ts";
 import { fingerprint, reserveReceipt, sweepReceipts } from "./receipts.ts";
 
 const request = { command: "put", fingerprint: "f".repeat(64) };
@@ -257,6 +261,46 @@ try {
     replay: true,
     data: { effect: "A" },
   });
+});
+
+void test("invalid owners block recovery and replay and survive receipt sweeps", async (t) => {
+  const owner = currentOwner();
+  const corruptions = [
+    ["empty token", { processToken: "" }],
+    ["out-of-range PID", { pid: 4294967296 }],
+    ["zero PID", { pid: 0 }],
+    ["fractional PID", { pid: 1.5 }],
+  ] as const;
+  for (const state of ["pending", "completed"] as const) {
+    for (const [name, corruption] of corruptions) {
+      await t.test(state + ": " + name, async (t) => {
+        const dir = temporary(t);
+        const lock = <T>(work: () => T) => withMaintenanceLock(join(dir, "lock.sqlite"), work);
+        const key = "key";
+        const path = join(dir, fingerprint(key) + ".json");
+        const receipt = JSON.stringify({
+          version: 1,
+          ...request,
+          reservation: "original",
+          owner: { ...owner, ...corruption },
+          ...(state === "pending"
+            ? { state, effects: { runId: "A" } }
+            : { state, completedAt: new Date(0).toISOString(), data: { runId: "A" } }),
+        });
+        writeFileSync(path, receipt);
+        const recover = t.mock.fn(() => undefined);
+        await assert.rejects(reserveReceipt(dir, key, request, { lock, recover }), (error) => {
+          assert.ok(error instanceof ToolError);
+          assert.equal(error.code, "UNREADABLE_RECORD");
+          assert.equal(toolError(error, codes).code, "EVIDENCE_IO");
+          return true;
+        });
+        assert.equal(recover.mock.callCount(), 0);
+        assert.deepEqual(await lock(() => sweepReceipts(dir)), { removed: 0, unreadable: [path] });
+        assert.equal(readFileSync(path, "utf8"), receipt);
+      });
+    }
+  }
 });
 
 // A reservation loop that never ends blocks its process, so these run in a

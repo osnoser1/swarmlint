@@ -42,9 +42,11 @@ export function currentOwner(): Owner {
 export function parseOwner(value: unknown): Owner | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { pid, processToken: token, startedAt } = value as Record<string, unknown>;
-  // A zero or negative PID would address a process group.
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
-  if ((typeof token !== "string" && token !== null) || !isTimestamp(startedAt)) return undefined;
+  // process.kill accepts signed 32-bit PIDs. Zero and negative values can target groups.
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid < 1 || pid > 2147483647)
+    return undefined;
+  if ((token !== null && (typeof token !== "string" || token === "")) || !isTimestamp(startedAt))
+    return undefined;
   return { pid, processToken: token, startedAt };
 }
 
