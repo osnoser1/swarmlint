@@ -512,6 +512,11 @@ void test("allows swapping overrides that cannot weaken a protected rule", async
       { files: ["./src/**"], rules: off },
       { files: ["test/**"], rules: error },
     ],
+    [
+      "sibling directories with a common prefix",
+      { files: ["packages/p/**"], rules: off },
+      { files: ["packages/p2/**"], rules: error },
+    ],
     ["disjoint extensions", { files: ["*.ts"], rules: off }, { files: ["*.js"], rules: error }],
     [
       "exact exclusion",
@@ -540,6 +545,33 @@ void test("allows swapping overrides that cannot weaken a protected rule", async
       assert.deepEqual(check(cwd), quiet);
     });
   }
+});
+
+void test("reports reordered overlapping globs after Oxlint path normalization", async (t) => {
+  for (const glob of ["./src/legacy/**", "a.js", "**/legacy/**"]) {
+    await t.test(glob, async (t) => {
+      const first = { files: [glob], rules: { [protectedRule]: "off" } };
+      const second = { files: ["src/**"], rules: { [protectedRule]: "error" } };
+      const cwd = await repository(t, { [config]: { overrides: [first, second] } });
+      await commit(cwd, { [config]: { overrides: [second, first] } });
+      const result = check(cwd);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /\["override-order","eslint\/max-params",/u);
+    });
+  }
+});
+
+void test("checks reordered rules newly protected by a scoped policy at HEAD", async (t) => {
+  const rule = "eslint/no-debugger";
+  const rules = { [guard]: ["error", { rules: [] }] };
+  const legacy = { files: ["src/legacy/**"], rules: { [rule]: "off" } };
+  const general = { files: ["src/**"], rules: { [rule]: "error" } };
+  const cwd = await repository(t, { [config]: { rules, overrides: [legacy, general] } });
+  const scoped = { ...general, rules: { ...general.rules, [guard]: ["error", { rules: [rule] }] } };
+  await commit(cwd, { [config]: { rules, overrides: [scoped, legacy] } });
+  const result = check(cwd);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\["override-order","eslint\/no-debugger",/u);
 });
 
 void test("reports reordered options when glob overlap is uncertain", async (t) => {

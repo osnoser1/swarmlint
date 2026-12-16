@@ -88,16 +88,14 @@ function mayOverlap(left: string, right: string): boolean {
   const simple = /^[\w./*-]+$/u;
   if (!simple.test(a) || !simple.test(b)) return true;
   if (!a.includes("*") && !b.includes("*")) return a === b;
-  const prefix = (glob: string) => glob.split("*", 1)[0]?.replace(/\/$/u, "") ?? "";
+  const prefix = (glob: string) => glob.split("*", 1)[0] ?? "";
   const suffix = (glob: string) => glob.slice(glob.lastIndexOf("*") + 1).replace(/^\//u, "");
   const aPrefix = prefix(a);
   const bPrefix = prefix(b);
+  if (!aPrefix.startsWith(bPrefix) && !bPrefix.startsWith(aPrefix)) return false;
   const aSuffix = suffix(a);
   const bSuffix = suffix(b);
-  return (
-    (aPrefix.startsWith(bPrefix) || bPrefix.startsWith(aPrefix)) &&
-    (aSuffix.endsWith(bSuffix) || bSuffix.endsWith(aSuffix))
-  );
+  return aSuffix.endsWith(bSuffix) || bSuffix.endsWith(aSuffix);
 }
 
 type RuleAssignments = Map<string, { index: number; assignment: Assignment }>;
