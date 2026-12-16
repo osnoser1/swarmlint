@@ -40,8 +40,7 @@ const networkFailures = [
   ["pnpm-tarball-503", "pnpm-connection"],
   ["pnpm-meta-reset", "pnpm-connection"],
   ["git-remote-502", "git-remote-transient"],
-  ["curl-tls-reset", "curl-connection"],
-  ["curl-recv-reset", "curl-connection"],
+  ["git-rpc-502", "git-remote-transient"],
 ] as const;
 
 for (const [name, signature] of networkFailures) {
@@ -68,8 +67,6 @@ await test("recognizes network diagnostic variants", () => {
       "[ERR_PNPM_FETCH_503] GET https://registry.example.invalid/example-package",
     ],
     ["git-remote-transient", "error: RPC failed; curl 56 Recv failure: Connection reset by peer"],
-    ["curl-connection", "curl: (22) The requested URL returned error: 503"],
-    ["curl-connection", "curl: (28) Operation timed out after 1000 milliseconds"],
   ] as const;
   for (const [signature, line] of cases) {
     const result = classifyFailure({ complete: true, logs: [failedStep(line)] });
@@ -87,10 +84,13 @@ await test("ignores offline misses, retry warnings, client errors and unscoped e
     "Error: ERR_PNPM_META_FETCH_FAIL\nError: ERR_PNPM_OUTDATED_LOCKFILE",
     "ERR_PNPM_NO_OFFLINE_TARBALL: Failed to fetch tarball for example-package@1.502.0 from https://registry.example.invalid/example-package/-/example-package-1.502.0.tgz in offline mode: snapshot not present in local store",
     "Error: ERR_PNPM_TARBALL_HTTP_STATUS\n  ╰─▶ Tarball server returned HTTP 404 for https://registry.example.invalid/example-package/-/example-package-1.502.0.tgz",
+    "Error: ERR_PNPM_FETCH_401",
     "Error: ERR_PNPM_FETCH_404",
     "[WARN] GET https://registry.example.invalid/example-package error (ERR_PNPM_FETCH_503). Will retry in 10 seconds. 2 retries left.",
     "fatal: unable to access 'https://example.invalid/repo/': The requested URL returned error: 403",
     "fatal: unable to access 'https://example.invalid/repo/': Unsupported version 1.502.0",
+    "error: RPC failed; HTTP 404 curl 22 The requested URL returned error: 404",
+    "HTTP 502 curl 22 The requested URL returned error: 502",
     "curl: (22) The requested URL returned error: 404",
     "curl: (60) SSL certificate problem: self-signed certificate",
     "curl: (35) OpenSSL SSL_connect: wrong version number",
@@ -101,6 +101,41 @@ await test("ignores offline misses, retry warnings, client errors and unscoped e
     assert.deepEqual(result.signatures, [], output);
   }
 });
+
+const curlSmokeFailures = [
+  ["HTTP 500", "curl: (22) The requested URL returned error: 500"],
+  ["HTTP 502", "curl: (22) The requested URL returned error: 502"],
+  ["connection reset", fixture("curl-recv-reset").trimEnd()],
+  ["TLS reset", fixture("curl-tls-reset").trimEnd()],
+  ["timeout", "curl: (28) Operation timed out after 1001 milliseconds with 0 bytes received"],
+] as const;
+
+for (const [reason, output] of curlSmokeFailures) {
+  await test(`keeps a curl smoke test's ${reason} failure functional by default`, () => {
+    const name = "Run ./scripts/smoke.sh";
+    const log =
+      `2026-01-01T00:00:00Z ##[group]${name}\n##[endgroup]\n` +
+      `${output}\nProcess completed with exit code 1.\nCleaning up orphan processes\n`;
+    const result = classifyFailure({
+      complete: true,
+      logs: [log],
+      jobSteps: [
+        [
+          {
+            name,
+            number: 1,
+            status: "completed",
+            conclusion: "failure",
+            started_at: "2026-01-01T00:00:00Z",
+            completed_at: "2026-01-01T00:00:01Z",
+          },
+        ],
+      ],
+    });
+    assert.equal(result.classification, "functional-defect");
+    assert.deepEqual(result.signatures, []);
+  });
+}
 
 await test("infrastructure and environment retain precedence when every job is transient", () => {
   const logs = [fixture("intermittent-test"), fixture("environment")];

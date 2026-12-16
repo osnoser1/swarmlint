@@ -36,7 +36,6 @@ export interface FailureResult {
   readonly summary: string;
 }
 
-// Built-in patterns use neither the global nor the sticky flag, so classification can reuse them.
 const signatures: readonly FailureSignature[] = [
   {
     id: "registry-connection",
@@ -72,13 +71,7 @@ const signatures: readonly FailureSignature[] = [
     id: "git-remote-transient",
     classification: "infrastructure",
     pattern:
-      /^(?:fatal: unable to access 'https?:\/\/[^']+': (?:The requested URL returned error: 50[0234]\s*$|[^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))|error: RPC failed; curl (?:28|35|56) [^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))/u,
-  },
-  {
-    id: "curl-connection",
-    classification: "infrastructure",
-    pattern:
-      /^curl: \((?:22\) The requested URL returned error: 50[0234]\s*$|(?:28|35|56)\) [^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))/u,
+      /^(?:fatal: unable to access 'https?:\/\/[^']+': (?:The requested URL returned error: 50[0234]\s*$|[^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))|error: RPC failed; (?:HTTP 50[0234] curl 22 The requested URL returned error: 50[0234]\s*$|curl (?:28|35|56) [^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out)))/u,
   },
   {
     id: "disk-full",
@@ -96,6 +89,12 @@ const signatures: readonly FailureSignature[] = [
     pattern: /^SWARMREADY_INTERMITTENT_TEST (?<testId>\S+)\s*$/u,
   },
 ];
+
+for (const { id, pattern } of signatures) {
+  if (pattern.global || pattern.sticky) {
+    throw new Error(`Remove the g and y flags from the built-in CI recovery signature ${id}.`);
+  }
+}
 
 const timestamp = /^\uFEFF?(?:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z )?/u;
 const errorPrefix = "##[error]";
