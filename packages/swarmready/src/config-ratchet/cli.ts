@@ -5,9 +5,10 @@ import { parseArgs } from "node:util";
 
 import { describe, regressions } from "./compare.ts";
 import { canonicalJson, loadConfig, parseObject, repositoryPath, type Config } from "./config.ts";
+import { externalIgnores } from "./external-ignores.ts";
 import {
   addedFragments,
-  configPathsChanged,
+  changedPaths,
   emptyTree,
   nestedConfigs,
   readBlob,
@@ -142,8 +143,12 @@ function main(): void {
   }
   const empty = emptyTree();
   const after = loadNested(nestedConfigs(empty, head), loadHead, false);
+  const changed = changedPaths(base, head);
+  for (const [file, changes] of externalIgnores(base, head, changed)) {
+    reportRegressions(file, changes, base, head);
+  }
   // With no changes to configs, extends targets, or fragments, validating HEAD is sufficient.
-  if (!configPathsChanged(base, head)) return;
+  if (![...changed].some((file) => file.endsWith(".json") || file.endsWith(".jsonc"))) return;
 
   const loadBase = snapshot(base);
   const oldRoot = loadBase(config);
