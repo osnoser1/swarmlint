@@ -502,7 +502,7 @@ await test("rejects skip amendments and supersedes loops", (t) => {
   const original = ok("--add", "minor", "Changed", "Original release wording here.");
   commit();
   fails(
-    /must be releasable/u,
+    /must use patch, minor, or major.*omit supersedes/u,
     "--add",
     "--supersedes",
     original,
@@ -535,4 +535,21 @@ await test("rejects an amendment whose target a release consumed first", (t) => 
   commit();
   git("merge", "--no-ff", "--no-edit", "amend");
   fails(new RegExp(`supersedes ${original}, which is not pending`, "u"), "--base", "HEAD~1");
+});
+
+await test("rejects a fragment that a release already consumed", (t) => {
+  const { git, commit, ok, fails } = fixture(t);
+  git("switch", "-qc", "first");
+  const original = ok("--add", "minor", "Changed", "Original release wording here.");
+  commit();
+  git("switch", "-qc", "stacked");
+  ok("--add", "--supersedes", original, "minor", "Changed", "Corrected release wording here.");
+  commit();
+  git("switch", "main");
+  git("merge", "--squash", "first");
+  git("commit", "-qm", "Squash first");
+  ok("--prepare");
+  commit();
+  git("merge", "--no-ff", "--no-edit", "stacked");
+  fails(new RegExp(`${original}: already consumed by release commit`, "u"), "--base", "HEAD~1");
 });

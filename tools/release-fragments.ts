@@ -307,6 +307,20 @@ function check(root: string, ref: string, read: Read) {
   );
   for (const file of updated) {
     if (added.has(file)) {
+      const released = git(root, [
+        "log",
+        "--diff-filter=D",
+        "--format=%h",
+        "-n",
+        "1",
+        base,
+        "--",
+        file,
+      ]).trim();
+      if (released !== "")
+        throw new Error(
+          `${file}: already consumed by release commit ${released}. Rebase onto current main and drop the fragment, or run ${addCommand} for a new change.`,
+        );
       const { supersedes } = parseFragment(file, read(file));
       if (supersedes !== undefined && !basePending.has(supersedes) && !added.has(supersedes))
         throw new Error(

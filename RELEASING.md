@@ -67,8 +67,8 @@ bump, section, and bullets in place of the superseded fragment and consumes
 both. If two fragments supersede the same one, both replace it. A superseding
 fragment cannot use `skip`, and supersedes loops are rejected. The merge queue
 re-runs the fragment check against the queue base, so an amendment whose target
-a release already consumed, or a release that misses a newer fragment, fails
-there.
+a release already consumed, a fragment a release already consumed that a
+stale branch re-adds, or a release that misses a newer fragment, fails there.
 
 ## Tag releases
 

@@ -29,7 +29,7 @@ export function parseFragment(file: string, content: string): Fragment {
   const extra = supersedes === undefined ? {} : { supersedes };
   if (bump === "skip" && supersedes !== undefined)
     throw new Error(
-      `${file}: a superseding fragment must be releasable; use the superseded fragment's bump. ${fragmentHelp}`,
+      `${file}: a superseding fragment must use patch, minor, or major; to record another skip reason, omit supersedes. ${fragmentHelp}`,
     );
   if (bump === "skip") {
     if (wordCount(body) < 3)
