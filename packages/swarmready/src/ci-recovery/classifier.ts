@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from "node:util";
+
 const precedence = [
   "infrastructure",
   "environment",
@@ -77,7 +79,14 @@ const runGroup = "##[group]Run ";
 const postCleanup = "Post job cleanup.";
 const jobCleanup = "Cleaning up orphan processes";
 const nonzeroExit = /^Process completed with exit code -?[1-9]\d*\.?\s*$/u;
-const functionalFailure = /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b)/u;
+const functionalFailure =
+  /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b|(?:ℹ fail [1-9]\d*|[1-9]\d* failed)\s*$)/u;
+const pytestFailure =
+  /^\s*(?:FAILED (?:\S+?::\S|.+?\.py(?:\s|$))|={2,} +[1-9]\d* failed\b[^=]*={2,}\s*$|[1-9]\d* failed(?:, \d+ [a-z]+)* in \d+\.\d+s(?: \([\d:]+\))?\s*$)/u;
+const pytestAssertion = /^\s*E[ \t]+(?:assert|AssertionError)\b/u;
+const pytestRerun = /^RERUN .+?::\S/u;
+const pytestRerunEnd =
+  /^(?:={2,}|(?:FAILED|PASSED|ERROR|SKIPPED|XFAIL|XPASS) .+?::\S|(?:\d+ [a-z]+(?:, \d+ [a-z]+)*|no tests ran) in \d+(?:\.\d+)?s\b)/u;
 const stableTestId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/u;
 
 interface LogStep {
@@ -228,10 +237,28 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
   let sawTransient = false;
+  let inPytestRerunTraceback = false;
+  let pendingRerunVeto = false;
   for (const line of lines) {
     const hadTransient = sawTransient;
-    if (hadTransient && functionalFailure.test(line)) {
-      return { classification: "functional-defect" as const, ids: [], testIds };
+    if (hadTransient || inPytestRerunTraceback || line.includes("RERUN ")) {
+      const output = stripVTControlCharacters(line);
+      if (output.startsWith("RERUN ") && pytestRerun.test(output)) {
+        inPytestRerunTraceback = true;
+      } else if (inPytestRerunTraceback && pytestRerunEnd.test(output)) {
+        inPytestRerunTraceback = false;
+        pendingRerunVeto = false;
+      }
+      if (hadTransient && inPytestRerunTraceback) {
+        pendingRerunVeto ||= functionalFailure.test(output);
+      } else if (
+        hadTransient &&
+        (functionalFailure.test(output) ||
+          pytestFailure.test(output) ||
+          pytestAssertion.test(output))
+      ) {
+        return { classification: "functional-defect" as const, ids: [], testIds };
+      }
     }
     for (const { id, classification, pattern } of table) {
       const match = pattern.exec(line);
@@ -249,6 +276,10 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
       ids.add(id);
       matched.set(classification, ids);
     }
+  }
+  // Older pytest-rerunfailures versions with -qq can omit the closing line.
+  if (pendingRerunVeto) {
+    return { classification: "functional-defect" as const, ids: [], testIds };
   }
   const classification =
     precedence.find((candidate) => matched.has(candidate)) ?? "functional-defect";

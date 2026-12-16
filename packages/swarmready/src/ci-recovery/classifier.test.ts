@@ -158,6 +158,108 @@ await test("a later assertion vetoes a transient signature in the same step", ()
   );
 });
 
+// Excerpts captured from failing runs of each reporter. Keep Vitest's SGR bytes.
+for (const reporter of ["vitest", "pytest", "node-spec", "playwright", "node-tap"]) {
+  await test(`a later ${reporter} failure vetoes a transient signature`, () => {
+    const log = failedStep(`npm error code ECONNRESET\n${fixture(`${reporter}-failure`)}`);
+    const result = classifyFailure({ complete: true, logs: [log] });
+    assert.equal(result.classification, "functional-defect");
+    assert.deepEqual(result.signatures, []);
+  });
+}
+
+await test("each pytest failure marker vetoes a transient signature on its own", () => {
+  for (const line of fixture("pytest-failure").trimEnd().split("\n")) {
+    const log = failedStep(`npm error code ECONNRESET\n${line}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      line,
+    );
+  }
+});
+
+// Captured reporter output, including tracebacks shown by --rerun-show-tracebacks.
+for (const reporter of [
+  "playwright-flaky",
+  "pytest-rerun",
+  "pytest-rerun-native",
+  "npm-econnreset",
+]) {
+  await test(`real ${reporter} output preserves a transient classification`, () => {
+    const output = fixture(reporter);
+    const log = failedStep(
+      reporter === "npm-econnreset" ? output : `npm error code ECONNRESET\n${output}`,
+    );
+    const result = classifyFailure({ complete: true, logs: [log] });
+    assert.equal(result.classification, "infrastructure");
+    assert.deepEqual(result.signatures, ["npm-connection"]);
+  });
+}
+
+await test("a terminal pytest failure still vetoes a transient after a rerun traceback", () => {
+  const log = failedStep(`npm error code ECONNRESET\n${fixture("pytest-rerun-mixed")}`);
+  assert.equal(
+    classifyFailure({ complete: true, logs: [log] }).classification,
+    "functional-defect",
+  );
+});
+
+await test("a quiet failure in a later pytest run vetoes a transient after a passing rerun", () => {
+  const log = failedStep(`npm error code ECONNRESET\n${fixture("pytest-rerun-then-failure")}`);
+  assert.equal(
+    classifyFailure({ complete: true, logs: [log] }).classification,
+    "functional-defect",
+  );
+});
+
+// Captures from pytest-rerunfailures 16.6.1 and node --test's TAP reporter.
+for (const [pytestOutput, tapOutput, classification] of [
+  ["pytest-rerun-quiet", "", "infrastructure"],
+  ["pytest-rerun-quiet", fixture("node-tap-rerun-followup"), "functional-defect"],
+  ["pytest-rerun-extra-quiet", fixture("node-tap-rerun-followup"), "functional-defect"],
+  ["pytest-rerun-quiet-mixed", "", "functional-defect"],
+] as const) {
+  const followup = tapOutput ? " followed by a TAP failure" : "";
+  await test(`${pytestOutput}${followup} is classified as ${classification}`, () => {
+    const log = failedStep(`npm error code ECONNRESET\n${fixture(pytestOutput)}${tapOutput}`);
+    assert.equal(classifyFailure({ complete: true, logs: [log] }).classification, classification);
+  });
+}
+
+for (const [name, end] of [
+  ["separator", "=========================="],
+  ["test result", "PASSED flaky/test_flaky.py::test_flaky"],
+  ["final summary", "2 passed, 1 rerun in 0.01s"],
+  ["empty final summary", "no tests ran in 0.01s"],
+]) {
+  await test(`a pytest ${name} closes the rerun traceback`, () => {
+    const log = failedStep(
+      `npm error code ECONNRESET\nRERUN flaky/test_flaky.py::test_flaky\nAssertionError: first attempt fails\n${end}`,
+    );
+    assert.equal(classifyFailure({ complete: true, logs: [log] }).classification, "infrastructure");
+  });
+}
+
+await test("passing summaries and unrelated failure text preserve a transient classification", () => {
+  const log = failedStep(
+    [
+      "npm error code ECONNRESET",
+      "ℹ fail 0",
+      "✖ Download failed",
+      "  1 passed",
+      "  0 failed",
+      "  1 failed to download a package",
+      "FAILED to contact the registry",
+      "FAILED - RETRYING: [::1]: Wait for registry (3 retries left).",
+      "========================= 1 passed in 0.01s ==========================",
+    ].join("\n"),
+  );
+  const result = classifyFailure({ complete: true, logs: [log] });
+  assert.equal(result.classification, "infrastructure");
+  assert.deepEqual(result.signatures, ["npm-connection"]);
+});
+
 await test("log-only samples cannot ignore a final step with no conclusion marker", () => {
   const log =
     failedStep("npm error code ECONNRESET") +
