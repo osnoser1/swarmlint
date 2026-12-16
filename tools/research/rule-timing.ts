@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { parseOptions, reportCliError } from "../diagnostic.ts";
-import { gitFiles, runCommand } from "../git.ts";
+import { gitFiles, repositoryRoot, runCommand, runCommandAsync } from "../git.ts";
 import { git } from "./git.ts";
 import { array, object, parseJson } from "./io.ts";
 import {
@@ -16,16 +16,18 @@ import {
   readRuleConfig,
   withCandidateRule,
 } from "./measure-rules.ts";
+import { checkBuiltPlugin } from "./rule-timing-build.ts";
+import { lintFiles, verifyDirectoryScope } from "./rule-timing-files.ts";
+import { timePairs } from "./rule-timing-stats.ts";
 
 const oxlint = fileURLToPath(new URL("../../node_modules/oxlint/bin/oxlint", import.meta.url));
 const command = "pnpm --silent research:rule-timing";
 const usage = `${command} <rule-id> [--options <json>] [--config <file> | --preset <name>...] [--pairs <n>] [--dir <path>]`;
 
-function main(): void {
-  const args = process.argv.slice(2);
+async function main(): Promise<void> {
   const { positionals, values } = parseOptions(
     {
-      args,
+      args: process.argv.slice(2),
       allowPositionals: true,
       options: {
         options: { type: "string" },
@@ -56,11 +58,26 @@ function main(): void {
   const cwd = resolveDirectory(values.dir);
   const root = git(cwd, "rev-parse", "--show-toplevel").trim();
   const sha = treeSha(root);
+  const toolRoot = repositoryRoot();
+  const toolSha = root === toolRoot ? sha : git(toolRoot, "rev-parse", "HEAD").trim();
   const { directory, config, source } = controlConfig(root, cwd, values.config, values.preset);
+  checkBuiltPlugin(root, directory, config);
   const version = inspect(cwd, ["--version"]).trim();
   const token = randomUUID();
   const control = path.join(directory, `.swarmready-timing-${token}-control.json`);
   const toggled = path.join(directory, `.swarmready-timing-${token}-toggled.json`);
+  const cleanup = () => {
+    rmSync(control, { force: true });
+    rmSync(toggled, { force: true });
+  };
+  const interrupt = (signal: NodeJS.Signals) => {
+    cleanup();
+    process.kill(process.pid, signal);
+  };
+  const sigint = () => interrupt("SIGINT");
+  const sigterm = () => interrupt("SIGTERM");
+  process.once("SIGINT", sigint);
+  process.once("SIGTERM", sigterm);
   try {
     writeFileSync(control, JSON.stringify(config), { flag: "wx" });
     const effective = effectiveConfig(cwd, control);
@@ -76,7 +93,7 @@ function main(): void {
       flag: "wx",
     });
     const changed = effectiveConfig(cwd, toggled);
-    const toggledSetting = ruleSetting(changed, candidate.id);
+    const toggledSetting = ruleSetting(changed, candidate.id) ?? "allow";
     if (
       ruleSeverity(toggledSetting) !== (disabled ? "allow" : "deny") ||
       !isDeepStrictEqual(withoutRule(effective, candidate.id), withoutRule(changed, candidate.id))
@@ -85,15 +102,29 @@ function main(): void {
         "The toggle changed more than one rule or had no effect. Check the rule and its plugin in --config or --preset.",
       );
     }
-    const files = lintFiles(cwd, control);
-    const result = timePairs({ cwd, control, toggled, files, id: candidate.id, pairs, disabled });
+    const { files, paths } = lintFiles(cwd, control, toggled, inspect);
+    const result = await timePairs(pairs, disabled, (side) =>
+      sample(cwd, side === "control" ? control : toggled, paths, files.length, candidate.id),
+    );
+    if (paths[0] === ".") verifyDirectoryScope(cwd, control, toggled, files, inspect);
     if (treeSha(root) !== sha) {
       throw new Error("The checkout changed during measurement. Retry from a stable checkout.");
     }
-    const reproduce = [command, ...args.map(shellArg)].join(" ");
+    const measuredDir = path.relative(root, cwd);
+    const target = root === toolRoot ? measuredDir : path.join("<measured-checkout>", measuredDir);
+    const reproduceArgs = [candidate.id, "--pairs", String(pairs)];
+    if (values.options !== undefined) reproduceArgs.push("--options", values.options);
+    if (Array.isArray(source)) {
+      for (const preset of source) reproduceArgs.push("--preset", preset);
+    } else if (values.config !== undefined) {
+      reproduceArgs.push("--config", path.relative(cwd, path.join(root, source)));
+    }
+    if (target !== "") reproduceArgs.push("--dir", target);
+    const reproduce = [command, ...reproduceArgs.map(shellArg)].join(" ");
     process.stdout.write(
       `${JSON.stringify({
         sha,
+        ...(root === toolRoot ? {} : { toolSha }),
         oxlint: version,
         node: process.version,
         rule: candidate.id,
@@ -109,8 +140,9 @@ function main(): void {
       })}\n`,
     );
   } finally {
-    rmSync(control, { force: true });
-    rmSync(toggled, { force: true });
+    process.off("SIGINT", sigint);
+    process.off("SIGTERM", sigterm);
+    cleanup();
   }
 }
 
@@ -212,49 +244,9 @@ function withoutRule(config: Record<string, unknown>, id: string): Record<string
   return { ...config, rules };
 }
 
-function lintFiles(cwd: string, config: string): string[] {
-  const files = gitFiles(cwd)
-    .filter((file) => lstatSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() === true)
-    .map((file) => `./${file}`)
-    .sort();
-  if (files.length === 0)
-    throw new Error("No tracked files selected. Point --dir at a source directory.");
-  const selected = inspect(cwd, [
-    "--debug",
-    "files",
-    "--disable-nested-config",
-    "-c",
-    config,
-    "--",
-    ...files,
-  ])
-    .split(/\r?\n/u)
-    .filter(Boolean)
-    .sort();
-  if (selected.length === 0) {
-    throw new Error("No lintable files selected. Check --dir and the config's ignore patterns.");
-  }
-  return selected.map((file) => `./${file}`);
-}
-
-interface TimingRun {
-  cwd: string;
-  control: string;
-  toggled: string;
-  files: string[];
-  id: string;
-  pairs: number;
-  disabled: boolean;
-}
-
-interface Scope {
-  rules: number;
-  diagnostics: number;
-}
-
-function sample(run: TimingRun, config: string): { ms: number; scope: Scope } {
+async function sample(cwd: string, config: string, paths: string[], count: number, id: string) {
   const start = performance.now();
-  const result = runCommand(
+  const result = await runCommandAsync(
     process.execPath,
     [
       oxlint,
@@ -266,13 +258,13 @@ function sample(run: TimingRun, config: string): { ms: number; scope: Scope } {
       "-c",
       config,
       "--",
-      ...run.files,
+      ...paths,
     ],
-    run.cwd,
+    cwd,
   );
   const ms = performance.now() - start;
-  const { files, rules, diagnostics } = lintOutput(result, run.id);
-  if (files !== run.files.length || typeof rules !== "number") {
+  const { files, rules, diagnostics } = lintOutput(result, id);
+  if (files !== count || typeof rules !== "number") {
     throw new Error(
       "Oxlint linted an unexpected scope. Check the tracked file paths and ignore patterns in --dir.",
     );
@@ -280,62 +272,8 @@ function sample(run: TimingRun, config: string): { ms: number; scope: Scope } {
   return { ms, scope: { rules, diagnostics: diagnostics.length } };
 }
 
-function timePairs(run: TimingRun): {
-  control: Scope & { medianMs: number };
-  toggled: Scope & { medianMs: number };
-  medianDelta: number;
-  range: [number, number];
-} {
-  const control = sample(run, run.control).scope;
-  const toggled = sample(run, run.toggled).scope;
-  if (toggled.rules - control.rules !== (run.disabled ? -1 : 1)) {
-    throw new Error(
-      "The active rule count did not change by one. Check the plugin and whether the rule requires options.typeAware in the control config.",
-    );
-  }
-  const controlTimes: number[] = [];
-  const toggledTimes: number[] = [];
-  const deltas: number[] = [];
-  for (let pair = 0; pair < run.pairs; pair++) {
-    const toggleFirst = pair % 2 === 0;
-    const first = sample(run, toggleFirst ? run.toggled : run.control);
-    const second = sample(run, toggleFirst ? run.control : run.toggled);
-    const [a, b] = toggleFirst ? [second, first] : [first, second];
-    if (!isDeepStrictEqual(a.scope, control) || !isDeepStrictEqual(b.scope, toggled)) {
-      throw new Error(
-        "Lint scope or diagnostic counts changed between runs. Retry with stable inputs.",
-      );
-    }
-    controlTimes.push(a.ms);
-    toggledTimes.push(b.ms);
-    deltas.push(b.ms - a.ms);
-  }
-  deltas.sort((a, b) => a - b);
-  return {
-    control: { ...control, medianMs: median(controlTimes) },
-    toggled: { ...toggled, medianMs: median(toggledTimes) },
-    medianDelta: median(deltas),
-    range: [round(deltas[0] ?? 0), round(deltas.at(-1) ?? 0)],
-  };
-}
-
-function median(values: number[]): number {
-  const sorted = values.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  const upper = sorted[middle] ?? 0;
-  return round(sorted.length % 2 === 0 ? (upper + (sorted[middle - 1] ?? 0)) / 2 : upper);
-}
-
-function round(ms: number): number {
-  return Number(ms.toFixed(3));
-}
-
 function shellArg(arg: string): string {
   return `'${arg.replaceAll("'", "'\\''")}'`;
 }
 
-try {
-  main();
-} catch (error) {
-  reportCliError("rule-timing", error);
-}
+await main().catch((error: unknown) => reportCliError("rule-timing", error));

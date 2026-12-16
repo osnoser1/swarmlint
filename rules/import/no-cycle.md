@@ -46,7 +46,7 @@ Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orch
 
 In three sibling repos with approximately 3,800, 4,000, and 26,000 TypeScript files, three isolated Oxlint 1.97.0 runs per setting gave median wall times of 244 vs 248 ms, 340 vs 338 ms, and 868 vs 865 ms for `import/no-cycle` vs `eqeqeq` alone, respectively: differences within noise. The first two repos had 0 reports; the largest had 90, mostly in vendored code.
 
-The [paired benchmark](../../research/rule-timing.md) ran on `ef3b3f635ef7bcf90dc2353087b264783c47fdf6` with Oxlint 1.97.0 and Node 26.15.0. Both commands used 9 pairs over 149 files, adding one rule to the same [zero-rule control configuration](../../research/isolated-rule-timing.json). All sides produced 0 diagnostics.
+The [paired benchmark](../../research/rule-timing.md) ran on `ef3b3f635ef7bcf90dc2353087b264783c47fdf6` ([PR #364](https://github.com/swarm-ax/swarmready/pull/364)) with Oxlint 1.97.0 and Node 26.15.0. Both commands used 9 pairs over 149 files, adding one rule to the same [zero-rule control configuration](../../research/isolated-rule-timing.json). All sides produced 0 diagnostics.
 
 | Rule enabled in isolation | Control median | Enabled median | Paired median and range         |
 | ------------------------- | -------------: | -------------: | ------------------------------- |
