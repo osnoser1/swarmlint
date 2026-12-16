@@ -1,7 +1,8 @@
 import { join } from "node:path";
 
-import { readOptional, reserveReceipt, ToolError, withMaintenanceLock } from "../shared/index.ts";
+import { reserveReceipt, ToolError, withMaintenanceLock } from "../shared/index.ts";
 import { subdir } from "./layout.ts";
+import { manifestFor } from "./records.ts";
 import type { EvidenceManifestV2, PinRecord } from "./types.ts";
 
 export const RUN_ID =
@@ -32,6 +33,7 @@ export interface Effects {
   stage?: string;
   runId?: string;
   pin?: PinRecord | null;
+  resultJson?: string | undefined;
   result?: unknown;
   /** A commitOnError producer failure; the retry replays it. */
   failure?: { message: string };
@@ -39,7 +41,8 @@ export interface Effects {
 /** Completed receipt data. A replay finishes `unfinished` indexing first. */
 export interface Outcome {
   runId: string;
-  result: unknown;
+  resultJson?: string | undefined;
+  result?: unknown;
   failure?: { message: string };
   unfinished?: { stage: string; pin: PinRecord | null };
 }
@@ -56,13 +59,22 @@ function unreadable(): never {
   );
 }
 
+function parseResult(json: string): unknown {
+  if (typeof json !== "string") unreadable();
+  try {
+    return JSON.parse(json) as unknown;
+  } catch {
+    unreadable();
+  }
+}
+
 function replay(base: string, data: unknown): Replay {
   const outcome = data as Partial<Outcome> | null;
   const runId = outcome?.runId;
   if (typeof runId !== "string" || !RUN_ID.test(runId)) unreadable();
   const directory = join(base, "runs", runId);
-  const json = readOptional(join(directory, "manifest.json"));
-  if (json === undefined)
+  const manifest = manifestFor(base, runId);
+  if (manifest === undefined)
     throw new ToolError(
       "EVIDENCE_RUN_NOT_FOUND",
       "Run " + runId + " for this idempotency key was pruned.",
@@ -70,13 +82,13 @@ function replay(base: string, data: unknown): Replay {
     );
   return {
     runId,
-    result: outcome?.result,
+    result: outcome?.resultJson === undefined ? outcome?.result : parseResult(outcome.resultJson),
     ...(typeof outcome?.failure?.message === "string"
       ? { failure: { message: outcome.failure.message } }
       : {}),
     ...(outcome?.unfinished === undefined ? {} : { unfinished: outcome.unfinished }),
     directory,
-    manifest: JSON.parse(json) as EvidenceManifestV2,
+    manifest,
   };
 }
 

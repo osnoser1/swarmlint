@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { opendirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { atomicWrite, isTimestamp, readOptional, ToolError, uuidv7 } from "../shared/index.ts";
+import { atomicWrite, isTimestamp, ToolError, uuidv7 } from "../shared/index.ts";
 import { flush, present, subdir } from "./layout.ts";
+import { record, invalidRecord } from "./records.ts";
 import { locked, RUN_ID, STAGE } from "./reservation.ts";
 import type { EvidenceWarning, StoreConfig } from "./types.ts";
 
@@ -29,12 +30,14 @@ export function threshold(config: StoreConfig): number {
  */
 export function recordCounters(base: string, counters: ReadonlyMap<string, number>): void {
   for (const [name, value] of counters)
-    if (value > 0)
+    if (value > 0) {
+      const eventId = uuidv7();
       atomicWrite(
-        join(subdir(base, "diagnostics"), uuidv7() + ".json"),
-        JSON.stringify({ version: 1, name, value, createdAt: new Date().toISOString() }),
+        join(subdir(base, "diagnostics"), eventId + ".json"),
+        JSON.stringify({ version: 1, eventId, name, value, createdAt: new Date().toISOString() }),
         "create",
       );
+    }
 }
 
 interface Delta {
@@ -65,19 +68,57 @@ interface Snapshot {
   foldedEvents: string[];
 }
 
-function parse<T>(
-  text: string | undefined,
-  valid: (value: Record<string, unknown>) => boolean,
-): T | undefined {
-  if (text === undefined) return undefined;
-  try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === "object" && value !== null && valid(value as Record<string, unknown>)
-      ? (value as T)
-      : undefined;
-  } catch {
-    return undefined;
-  }
+function read<T>(path: string, valid: (value: Record<string, unknown>) => boolean): T | undefined {
+  const value = record(path);
+  if (value === undefined) return undefined;
+  if (!valid(value)) invalidRecord(path);
+  return value as T;
+}
+
+function quantity(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function deltaAt(path: string, id: string) {
+  return read<Delta>(
+    path,
+    (d) =>
+      RUN_ID.test(id) &&
+      d.runId === id &&
+      typeof d.stage === "string" &&
+      STAGE.test(d.stage) &&
+      typeof d.producer === "string" &&
+      PRODUCER.test(d.producer) &&
+      quantity(d.logicalBytes) &&
+      (d.fileCount === undefined || quantity(d.fileCount)) &&
+      (d.createdAt === undefined || isTimestamp(d.createdAt)),
+  );
+}
+
+function eventAt(path: string, id: string) {
+  return read<Event>(
+    path,
+    (e) =>
+      EVENT.test(id) &&
+      // Earlier v1 fragments carried the ID only in the filename.
+      (e.eventId === undefined || e.eventId === id) &&
+      typeof e.name === "string" &&
+      COUNTER.test(e.name) &&
+      quantity(e.value) &&
+      (e.createdAt === undefined || isTimestamp(e.createdAt)),
+  );
+}
+
+// Folded IDs prove prior accounting, not the validity of today's file. Use
+// the same checks for crash cleanup and the post-snapshot removal.
+export function removeDelta(base: string, id: string): void {
+  const path = join(base, "status-deltas", id + ".json");
+  if (deltaAt(path, id) !== undefined) rmSync(path, { force: true });
+}
+
+function removeEvent(dir: string, id: string) {
+  const path = join(dir, id + ".json");
+  if (eventAt(path, id) !== undefined) rmSync(path, { force: true });
 }
 
 const isRunId = (value: unknown) => typeof value === "string" && RUN_ID.test(value);
@@ -88,16 +129,23 @@ function counts(value: unknown) {
     value === undefined ||
     (typeof value === "object" &&
       value !== null &&
-      Object.entries(value).every(([k, v]) => COUNTER.test(k) && Number.isSafeInteger(v)))
+      !Array.isArray(value) &&
+      Object.entries(value).every(([k, v]) => COUNTER.test(k) && quantity(v)))
   );
 }
 
-function unsupported(path: string): never {
-  throw new ToolError(
-    "EVIDENCE_IO",
-    "Unsupported status snapshot " + path + ".",
-    "swarmready evidence reconcile --apply",
-  );
+function producerCounts(value: unknown) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return Object.entries(value).every(([name, entry]) => {
+    const totals = entry as Record<string, unknown> | null;
+    return (
+      PRODUCER.test(name) &&
+      typeof totals === "object" &&
+      totals !== null &&
+      quantity(totals.runs) &&
+      quantity(totals.logicalBytes)
+    );
+  });
 }
 
 /** Read at most `limit` record names without listing or sorting the whole directory. */
@@ -121,13 +169,10 @@ function names(dir: string, limit: number): string[] {
  * cannot read protects every run.
  */
 export function journaled(base: string): (runId: string) => boolean {
-  const text = readOptional(join(base, "gc.pending.json"));
-  if (text === undefined) return () => false;
-  const journal = parse<{ entries: unknown[] }>(
-    text,
-    (j) => j.version === 1 && Array.isArray(j.entries),
+  const journal = read<{ entries: unknown[] }>(join(base, "gc.pending.json"), (j) =>
+    Array.isArray(j.entries),
   );
-  if (journal === undefined) return () => true;
+  if (journal === undefined) return () => false;
   const ids = new Set<string>();
   for (const entry of journal.entries) {
     const { kind, runId } = (typeof entry === "object" && entry !== null ? entry : {}) as {
@@ -156,26 +201,23 @@ export function fold(
   const path = join(base, "status.json");
   const deltas = subdir(base, "status-deltas");
   const diagnostics = subdir(base, "diagnostics");
-  const text = readOptional(path);
-  const previous = parse<Snapshot>(
-    text,
+  const previous = read<Snapshot>(
+    path,
     (s) =>
-      s.version === 1 &&
-      Number.isSafeInteger(s.runs) &&
-      Number.isSafeInteger(s.logicalBytes) &&
-      typeof s.byProducer === "object" &&
-      s.byProducer !== null &&
+      s.repo === repo &&
+      quantity(s.runs) &&
+      quantity(s.logicalBytes) &&
+      producerCounts(s.byProducer) &&
       Array.isArray(s.folded) &&
       s.folded.every(isRunId) &&
       (s.foldedEvents === undefined ||
         (Array.isArray(s.foldedEvents) && s.foldedEvents.every(isEvent))) &&
       counts(s.counters),
   );
-  if (text !== undefined && previous === undefined) unsupported(path);
-  const retired = [...(previous?.folded ?? [])];
-  const retiredEvents = [...(previous?.foldedEvents ?? [])];
-  for (const id of retired) rmSync(join(deltas, id + ".json"), { force: true });
-  for (const id of retiredEvents) rmSync(join(diagnostics, id + ".json"), { force: true });
+  const retired = previous?.folded ?? [];
+  const retiredEvents = previous?.foldedEvents ?? [];
+  for (const id of retired) removeDelta(base, id);
+  for (const id of retiredEvents) removeEvent(diagnostics, id);
   if (retired.length > 0) flush(deltas);
   if (retiredEvents.length > 0) flush(diagnostics);
   const next: Snapshot = {
@@ -194,19 +236,7 @@ export function fold(
   const restorable = journaled(base);
   for (const name of names(deltas, batch)) {
     const id = name.slice(0, -5);
-    if (!RUN_ID.test(id)) continue;
-    const delta = parse<Delta>(
-      readOptional(join(deltas, name)),
-      (d) =>
-        d.version === 1 &&
-        d.runId === id &&
-        typeof d.stage === "string" &&
-        STAGE.test(d.stage) &&
-        typeof d.producer === "string" &&
-        PRODUCER.test(d.producer) &&
-        Number.isSafeInteger(d.logicalBytes),
-    );
-    // Preserve records this version cannot interpret.
+    const delta = deltaAt(join(deltas, name), id);
     if (delta === undefined) continue;
     const live = () => present(join(base, "runs", id, "manifest.json"));
     let counted = live();
@@ -224,10 +254,10 @@ export function fold(
       const producer = Object.hasOwn(next.byProducer, delta.producer)
         ? next.byProducer[delta.producer]
         : undefined;
-      next.byProducer[delta.producer] = {
-        runs: (producer?.runs ?? 0) + 1,
-        logicalBytes: (producer?.logicalBytes ?? 0) + delta.logicalBytes,
-      };
+      const totals = producer ?? { runs: 0, logicalBytes: 0 };
+      totals.runs++;
+      totals.logicalBytes += delta.logicalBytes;
+      next.byProducer[delta.producer] = totals;
       if (next.asOf === null || id > next.asOf) next.asOf = id;
     }
     // A delta whose run neither exists nor can return is discarded.
@@ -235,16 +265,7 @@ export function fold(
   }
   for (const name of names(diagnostics, batch)) {
     const id = name.slice(0, -5);
-    if (!EVENT.test(id)) continue;
-    const event = parse<Event>(
-      readOptional(join(diagnostics, name)),
-      (e) =>
-        e.version === 1 &&
-        typeof e.name === "string" &&
-        COUNTER.test(e.name) &&
-        Number.isSafeInteger(e.value) &&
-        (e.value as number) > 0,
-    );
+    const event = eventAt(join(diagnostics, name), id);
     if (event === undefined) continue;
     next.counters[event.name] =
       (Object.hasOwn(next.counters, event.name) ? (next.counters[event.name] ?? 0) : 0) +
@@ -253,9 +274,16 @@ export function fold(
   }
   if (next.folded.length + next.foldedEvents.length + retired.length + retiredEvents.length === 0)
     return;
+  if (
+    !quantity(next.runs) ||
+    !quantity(next.logicalBytes) ||
+    !counts(next.counters) ||
+    !producerCounts(next.byProducer)
+  )
+    invalidRecord(path);
   atomicWrite(path, JSON.stringify(next));
-  for (const id of next.folded) rmSync(join(deltas, id + ".json"), { force: true });
-  for (const id of next.foldedEvents) rmSync(join(diagnostics, id + ".json"), { force: true });
+  for (const id of next.folded) removeDelta(base, id);
+  for (const id of next.foldedEvents) removeEvent(diagnostics, id);
   flush(deltas);
   flush(diagnostics);
 }
@@ -270,10 +298,10 @@ export function requestPrune(base: string, now = Date.now()): boolean {
     .sort();
   const latest = names[names.length - 1];
   const sequence = latest === undefined ? 0 : Number(latest.slice(0, 12));
-  const request = parse<{ createdAt: string }>(
-    latest === undefined ? undefined : readOptional(join(dir, latest)),
-    (r) => isTimestamp(r.createdAt),
-  );
+  const request =
+    latest === undefined
+      ? undefined
+      : read<{ createdAt: string }>(join(dir, latest), (r) => isTimestamp(r.createdAt));
   if (request !== undefined && now - Date.parse(request.createdAt) < PRUNE_INTERVAL_MS)
     return false;
   return atomicWrite(
@@ -298,7 +326,11 @@ export async function settle(
     await locked(base, () => fold(base, repo, limit), 0);
     return [];
   } catch (error) {
-    requestPrune(base);
+    try {
+      requestPrune(base);
+    } catch (problem) {
+      return [{ code: "EVIDENCE_IO", message: (problem as Error).message }];
+    }
     if (error instanceof ToolError && error.code === "EVIDENCE_LOCK_TIMEOUT") return [];
     return [
       {

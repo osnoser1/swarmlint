@@ -20,10 +20,10 @@ import {
   fingerprint,
   gitContext,
   originUrl,
-  readOptional,
   ToolError,
   worktreePaths,
 } from "../shared/index.ts";
+import { record } from "./records.ts";
 import type { ActorMetadata, DurableRunOptions, EvidenceManifestV2, StoreConfig } from "./types.ts";
 
 export function refuse(code: string, reason: string, action: string): never {
@@ -268,11 +268,8 @@ export function repoDir(root: string, repo: string): string {
       );
   const base = subdir(root, "v2", ...segments);
   const marker = join(base, ".repo.json");
-  if (readOptional(marker) === undefined) {
-    if (
-      readdirSync(base).some((name) => !name.startsWith(".")) &&
-      readOptional(marker) === undefined
-    )
+  if (!present(marker)) {
+    if (readdirSync(base).some((name) => !name.startsWith(".")) && !present(marker))
       refuse(
         "EVIDENCE_UNSAFE_ROOT",
         "Repository key " + repo + " is a prefix of another repository key.",
@@ -282,7 +279,7 @@ export function repoDir(root: string, repo: string): string {
   }
   let marked: unknown;
   try {
-    marked = (JSON.parse(readOptional(marker) ?? "null") as { repo?: unknown } | null)?.repo;
+    marked = record(marker)?.repo;
   } catch {
     marked = undefined;
   }
