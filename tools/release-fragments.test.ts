@@ -551,5 +551,5 @@ await test("rejects a fragment that a release already consumed", (t) => {
   ok("--prepare");
   commit();
   git("merge", "--no-ff", "--no-edit", "stacked");
-  fails(new RegExp(`${original}: already consumed by release commit`, "u"), "--base", "HEAD~1");
+  fails(new RegExp(`${original}: already deleted by commit`, "u"), "--base", "HEAD~1");
 });

@@ -69,6 +69,8 @@ fragment cannot use `skip`, and supersedes loops are rejected. The merge queue
 re-runs the fragment check against the queue base, so an amendment whose target
 a release already consumed, a fragment a release already consumed that a
 stale branch re-adds, or a release that misses a newer fragment, fails there.
+A fragment path that main already deleted cannot be added again: when you
+re-apply a reverted change, record a new note with `pnpm changes:add`.
 
 ## Tag releases
 

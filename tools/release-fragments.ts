@@ -319,7 +319,7 @@ function check(root: string, ref: string, read: Read) {
       ]).trim();
       if (released !== "")
         throw new Error(
-          `${file}: already consumed by release commit ${released}. Rebase onto current main and drop the fragment, or run ${addCommand} for a new change.`,
+          `${file}: already deleted by commit ${released}, so its note was released or cleaned up. Drop it: rebase a stale branch onto current main, or for a re-applied change run ${addCommand} to record a new note.`,
         );
       const { supersedes } = parseFragment(file, read(file));
       if (supersedes !== undefined && !basePending.has(supersedes) && !added.has(supersedes))
