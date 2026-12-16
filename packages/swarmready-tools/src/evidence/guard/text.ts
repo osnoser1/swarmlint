@@ -46,6 +46,54 @@ function bulkStatement(text: string, tokens: RegExp, head: string): boolean {
   return false;
 }
 
+function isCredential(value: string, complete: boolean): boolean {
+  // A window can end inside a placeholder. Recheck the token in the overlap.
+  if (!complete && value.startsWith("<") && !value.includes(">")) return false;
+  return value.length > 0 && !/^<[^<>\s]+>$/u.test(value);
+}
+
+function parameterCredential(uri: string, complete: boolean): boolean {
+  const query = uri.indexOf("?");
+  const fields = /[?&;]password=/giu;
+  for (let field = fields.exec(uri); field; field = fields.exec(uri)) {
+    const jdbc = field[0].startsWith(";");
+    if (field[0].startsWith("&") && (query < 0 || field.index < query)) continue;
+    const start = fields.lastIndex;
+    const terminator = jdbc ? /[&;]/gu : /&/gu;
+    terminator.lastIndex = start;
+    const end = terminator.exec(uri)?.index ?? uri.length;
+    if (isCredential(uri.slice(start, end), complete || end < uri.length)) return true;
+  }
+  return false;
+}
+
+function databaseCredential(text: string, _offset: number, final: boolean): boolean {
+  const hasParameters = /[?&;]password=/iu.test(text);
+  let at = text.indexOf("@");
+  if (at < 0 && !hasParameters) return false;
+
+  const schemes =
+    /\b(postgres(ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb|couchbases?)(\+[a-z0-9_]+)?:(\/\/|\\\/\\\/)/giu;
+  let checkedUntil = 0;
+  while (schemes.exec(text)) {
+    const start = schemes.lastIndex;
+    if (at >= 0) {
+      if (at < start) at = text.indexOf("@", start);
+      const user = /^[^:\s/@?#]*:/u.exec(text.slice(start));
+      if (user && at >= start && isCredential(text.slice(start + user[0].length, at), true))
+        return true;
+    }
+
+    // A run of repeated schemes shares one parameter scan.
+    if (hasParameters && start >= checkedUntil) {
+      const uri = /^[^\s#]*/u.exec(text.slice(start))?.[0] ?? "";
+      checkedUntil = start + uri.length;
+      if (parameterCredential(uri, final || checkedUntil < text.length)) return true;
+    }
+  }
+  return false;
+}
+
 export const textRules: readonly ContentRule[] = [
   {
     id: "content.postgres-dump",
@@ -72,19 +120,16 @@ export const textRules: readonly ContentRule[] = [
         "insert",
       ),
   },
+  // Refuse a listed database URI with a nonempty password in userinfo or a
+  // ?password=, &password= (query), or ;password= (JDBC) parameter. All bytes
+  // are password data up to @ in userinfo, or &, #, whitespace, or EOF in
+  // parameters. Only JDBC also ends a value at semicolon. Exempt only empty
+  // values and whole <...> documentation tokens. Keep every databaseUris row
+  // green when changing these delimiters.
   {
     id: "content.database-uri",
     alternative: "Redact the database credentials and submit the sanitized file.",
-    // The parameter check is cheap and runs first. The scheme scan backtracks
-    // up to 512 bytes per scheme match.
-    matches: (text) =>
-      /\b(postgres(ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb|couchbases?)(\+[a-z0-9_]+)?:\/\/[^:\s/@?#<>"']*:[^\s/@?#<>"']+@/iu.test(
-        text,
-      ) ||
-      (/[?&;]password=[^\s&;#"'<>]/iu.test(text) &&
-        /\b(postgres(ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb|couchbases?)(\+[a-z0-9_]+)?:\/\/[^\s?;#"'<>]{0,512}[?;]([^\s#"'<>]{0,512}[&;])?password=[^\s&;#"'<>]/iu.test(
-          text,
-        )),
+    matches: databaseCredential,
   },
   {
     id: "content.pem-private-key",

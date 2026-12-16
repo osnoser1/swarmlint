@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { allowedMedia, paths, signatures } from "../../test/guard-fixtures.ts";
+import { allowedMedia, databaseUris, paths, signatures } from "../../test/guard-fixtures.ts";
 import {
   composePolicies,
   createCoreSensitivityPolicy,
@@ -38,6 +38,22 @@ for (const [ruleId, positive, negative, atStart] of signatures) {
     assert.deepEqual(inspect([Buffer.from(negative, "latin1")]), { ok: true });
     if (atStart) {
       assert.deepEqual(inspect([Buffer.from("x"), signature]), { ok: true });
+    }
+  });
+}
+
+for (const [expected, uri] of databaseUris) {
+  void test(`database URI ${expected} ${JSON.stringify(uri)}`, () => {
+    const bytes = Buffer.from(uri, "latin1");
+    const direct = inspect([bytes]);
+    assert.equal(
+      direct.ok ? "accept" : direct.ruleId,
+      expected === "accept" ? "accept" : "content.database-uri",
+    );
+    // Split the value at the window edge, including inside a possible placeholder.
+    for (let split = 1; split <= bytes.length; split++) {
+      const prefix = Buffer.alloc(16 * 1024 - split, 32);
+      assert.deepEqual(inspect([prefix, bytes.subarray(0, split), bytes.subarray(split)]), direct);
     }
   });
 }

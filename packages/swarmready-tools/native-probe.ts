@@ -21,7 +21,7 @@ import {
   ToolError,
   withMaintenanceLock,
 } from "./src/shared/index.ts";
-import { allowedMedia, paths, signatures } from "./src/test/guard-fixtures.ts";
+import { allowedMedia, databaseUris, paths, signatures } from "./src/test/guard-fixtures.ts";
 
 // Check the sensitivity guard with the same tables as the Node tests.
 function probeGuard(): void {
@@ -52,6 +52,17 @@ function probeGuard(): void {
       throw new Error(
         "Check native sensitivity content rule " + ruleId + " on " + JSON.stringify(positive) + ".",
       );
+  }
+
+  for (const [expected, uri] of databaseUris) {
+    const inspector = guard.inspector("uri.log");
+    const bytes = Buffer.from(uri, "latin1");
+    inspector.update(Buffer.alloc(16 * 1024 - bytes.length + 1, 32));
+    inspector.update(bytes.subarray(0, bytes.length - 1));
+    inspector.update(bytes.subarray(bytes.length - 1));
+    const result = inspector.finish();
+    if (expected === "accept" ? !result.ok : result.ok || result.ruleId !== "content.database-uri")
+      throw new Error("Check native database URI decision for " + JSON.stringify(uri) + ".");
   }
 
   for (const [extension, header] of allowedMedia) {
