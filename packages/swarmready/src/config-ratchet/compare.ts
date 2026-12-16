@@ -23,13 +23,17 @@ function policy(rules: Rules): Set<string> {
 type Outcome = Severity | "unset";
 type Scope = [files: string[], excludeFiles: string[]];
 type Assignment = [scope: Scope, severity: Severity, options: unknown[]];
-type Change =
+export type Change =
   | ["rule", rule: string, head: Outcome]
   | ["override", rule: string, head: Outcome, ...Scope]
   | ["override-order", rule: string, previousWinner: Assignment, nextWinner: Assignment]
   | ["options", rule: string, base: unknown[], head: unknown[], ...scope: [] | Scope]
   | ["plugin", plugin: string, ...scope: [] | Scope]
   | ["ignore-order", base: string[], head: string[]]
+  | ["ignore-line", pattern: string]
+  | ["ignore-line-order", base: string[], head: string[]]
+  | ["lint-ignore-pattern" | "lint-ignore-path", script: string, invocation: number, value: string]
+  | ["lint-ignore-order", script: string, invocation: number, base: string[], head: string[]]
   | ["protected", rule: string, ...scope: [] | Scope]
   | ["setting", setting: TypeOption];
 
@@ -63,7 +67,7 @@ function disables(config: Config, protectedIds: Set<string>): Map<string, Change
   return result;
 }
 
-function onlyRemovesIgnores(base: string[], head: string[]): boolean {
+export function onlyRemovesIgnores(base: string[], head: string[]): boolean {
   let next = 0;
   for (const pattern of base) {
     if (pattern === head[next]) next++;
@@ -281,6 +285,15 @@ export function describe(change: Change): string {
       return `override order can weaken ${JSON.stringify(change[1])} where the previous winning override${describeScope(change[2][0])} overlaps the next winning override${describeScope(change[3][0])}`;
     case "ignore-order":
       return "ignorePatterns changed beyond removing non-negated patterns in place";
+    case "ignore-line":
+      return `added ignore pattern ${JSON.stringify(change[1])}`;
+    case "ignore-line-order":
+      return "ignore lines were reordered, duplicated, or lost a negation";
+    case "lint-ignore-pattern":
+    case "lint-ignore-path":
+      return `scripts[${JSON.stringify(change[1])}] invocation ${change[2]} added or changed --${change[0].slice("lint-".length)} to ${JSON.stringify(change[3])}`;
+    case "lint-ignore-order":
+      return `scripts[${JSON.stringify(change[1])}] invocation ${change[2]} reordered or duplicated --ignore-pattern flags or removed a negation`;
     case "options": {
       const [, rule, , , ...scope] = change;
       return `rule options changed for ${JSON.stringify(rule)}${describeScope(scope)}`;

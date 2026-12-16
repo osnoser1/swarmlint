@@ -57,7 +57,7 @@ export function readBlob(commit: string, file: string): string | undefined {
   if (entry === "") return;
   if (!/^100(?:644|755) blob /u.test(entry)) {
     throw new Error(
-      `${JSON.stringify(location)} must be a regular file. Commit the JSON contents at this path.`,
+      `${JSON.stringify(location)} must be a regular file. Commit the contents directly at this path.`,
     );
   }
   return git(["cat-file", "blob", location], fix);
@@ -79,7 +79,7 @@ function treePaths(base: string, head: string, patterns: string[]): string[] {
       "--",
       ...patterns,
     ],
-    "Cannot list nested Oxlint configs. Restore the Git tree or fetch the target history, then rerun.",
+    "Cannot list changed paths. Restore the Git tree or fetch the target history, then rerun.",
   )
     .split("\0")
     .filter(Boolean);
@@ -98,10 +98,8 @@ export function nestedConfigs(empty: string, commit: string): string[] {
   );
 }
 
-export function configPathsChanged(base: string, head: string): boolean {
-  return (
-    base !== head && treePaths(base, head, [":(glob)**/*.json", ":(glob)**/*.jsonc"]).length > 0
-  );
+export function changedPaths(base: string, head: string): Set<string> {
+  return new Set(base === head ? [] : treePaths(base, head, []));
 }
 
 export function addedFragments(base: string, head: string, directory: string): string[] {

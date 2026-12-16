@@ -8,7 +8,7 @@ blocking: true
 
 ## Agent failure it prevents
 
-A PR can weaken an Oxlint rule in configuration while the source still passes lint. A Git comparison catches the configuration change as part of the PR and lets reviewers approve exceptions individually.
+A PR can weaken an Oxlint rule or exclude source from lint while the lint run still passes. A Git comparison catches the policy change as part of the PR and lets reviewers approve exceptions individually.
 
 ## Configuration
 
@@ -16,7 +16,7 @@ Run `pnpm exec swarmready-config-ratchet --base <target-ref>` against a committe
 
 ## Message contract
 
-Exit 0 on success, silent unless the PR adds exception fragments that the check applies: then print one stdout line per applied fragment with its path, change, and reason, so reviewers see each exception the PR grants itself. Exit 1 with one line per reported change, including the config path, repair, destination directory, and complete JSON to copy into a new exception fragment. Exit 2 for setup errors with one line naming the repair. Fetch the target's Git history when the base is unavailable.
+Exit 0 on success, silent unless the PR adds exception fragments that the check applies: then print one stdout line per applied fragment with its path, change, and reason, so reviewers see each exception the PR grants itself. Exit 1 with one line per reported change, including the source path, repair, destination directory, and complete JSON to copy into a new exception fragment. Exit 2 for setup errors with one line naming the repair. Fetch the target's Git history when the base is unavailable.
 
 ## Evidence
 
@@ -25,6 +25,8 @@ Exit 0 on success, silent unless the PR adds exception fragments that the check 
 [Swarmready #304](https://github.com/swarm-ax/swarmready/issues/304) reproduced disabling a protected rule through a nested config. The process fixtures cover additions, edits, removals, and path-specific exceptions for nested configs.
 
 [Swarmready #295](https://github.com/swarm-ax/swarmready/issues/295) reproduced a reorder that dropped a protected rule from error to off in an overlapping directory. The process fixture verifies that the ratchet requires one exception and that the exception still applies after a Git rebase over an unrelated override insertion.
+
+[Swarmready #312](https://github.com/swarm-ax/swarmready/issues/312) reported that external ignores let source escape lint. With Oxlint 1.97.0, a fixture reported a `debugger` statement until the directory was excluded by a root `.eslintignore` line, an `--ignore-pattern` argument, or an `--ignore-path` file. Each changed source yielded one unapproved regression in the corresponding ratchet fixture before an exception was added.
 
 ## Cost
 
@@ -36,9 +38,11 @@ With 2,000 `packages/package-N/**` overrides alternating `max-params` between of
 
 The order check compares each inverted pair for a protected rule, so a full reversal makes the number of comparisons quadratic in the number of overrides that set the rule. Reversing all 2,000 overrides took 72.52 ms on main and 336.00 ms with the order check (+262.46 ms median paired delta). All cases emitted zero bytes.
 
+For external ignore coverage, 11 paired warm runs of the compiled CLI with Node 26.15.0 measured 49.67 ms on main and 49.23 ms with the change on an unchanged repository (−0.45 ms). A small fixture with a README edit measured 39.03 ms and 41.88 ms (+2.85 ms). Adding an `.eslintignore` line and a script flag with matching exception fragments measured 46.01 ms and 65.86 ms (+19.85 ms). The first two cases stayed silent. The third printed two applied fragments.
+
 ## Exceptions
 
-Put intended weakenings in reviewed configuration with one new exact-match fragment per change. An existing fragment grants no permission to a later PR. The check reports each fragment it applies, so an exception added in the same PR as the weakening is visible in the CI output.
+Approve each intended weakening with one new exact-match fragment in the reported source's directory under `.swarmready/config-ratchet/`. Use one fragment per new external ignore pattern or added or changed flag. Approval identifies a script flag by script name, Oxlint invocation position within that script, and value. Reordering, duplication of an existing pattern, and removal of a negation use before-and-after sequences. An existing fragment grants no permission to a later PR. The check reports each fragment it applies, so an exception added in the same PR as the weakening is visible in the CI output.
 
 Copy the diagnostic's `override-order` change for a reordered pair. It records the protected rule and the previous and next winning assignments, each with its files, exclusions, severity, and options. It applies independently of unrelated override insertions or edits.
 
@@ -52,4 +56,6 @@ The last matching `ignorePatterns` entry takes precedence. Removing non-negated 
 
 Review changes to override glob overlap and ordering. Removing an `error` override can expose an earlier `off` override even when the root sets the rule to `error`. Adding a `warn` override after an overlapping `error` override can lower severity.
 
-Review JavaScript or TypeScript configs, categories, plugin configuration under `settings`, JavaScript plugin declarations under `jsPlugins`, inline directives, and external ignore files. The ratchet covers the selected root and the discovered nested `.oxlintrc.json` and `.oxlintrc.jsonc` entry points. Review any additional JSON config entry points used by lint. Inspect affected paths with ordinary lint and inspect the resolved config with `oxlint --print-config` when reviewing those edits. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI. Compare installed preset upgrades separately, or track their configuration in Git.
+The ratchet compares the root `.eslintignore` and changed files named by literal, repository-relative `--ignore-path` arguments in root `package.json` scripts. It compares `--ignore-pattern` and `--ignore-path` flags in simple Oxlint commands in those scripts. Review workflow-defined commands, working directory changes, workspace manifests, shell wrappers, dynamic arguments, and VCS ignore files directly. CI commands can delegate to a tracked package script to keep literal flags in scope.
+
+Review JavaScript or TypeScript configs, categories, plugin configuration under `settings`, JavaScript plugin declarations under `jsPlugins`, and inline directives. The ratchet covers the selected root and the discovered nested `.oxlintrc.json` and `.oxlintrc.jsonc` entry points. Review any additional JSON config entry points used by lint. Inspect affected paths with ordinary lint and inspect the resolved config with `oxlint --print-config` when reviewing those edits. Keep normal lint and [no-policy-suppression](../swarmready/no-policy-suppression.md) in CI. Compare installed preset upgrades separately, or track their configuration in Git.

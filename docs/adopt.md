@@ -179,9 +179,11 @@ The check reports protected rules falling below error, new overrides disabling p
 
 Oxlint uses the last matching `ignorePatterns` entry. The check allows removal of non-negated patterns when the remaining entries keep their order. Additions (including duplicates), reordering, and removal of `!` negations require an exception that records the full before and after lists.
 
+The check also compares the root `.eslintignore`, `--ignore-pattern` and `--ignore-path` arguments to direct Oxlint invocations in the root `package.json` scripts, and committed ignore files named by repository-relative literal `--ignore-path` arguments in those scripts. It reads the scripts as commands run from the repository root. New patterns and added or changed flags each need their own exception. Removing a non-negated pattern or removing an `--ignore-path` flag is allowed. Reordering existing patterns, duplicating an existing pattern, or removing a negation requires an exception for the order change. Review `.gitignore`, workspace package scripts, shell wrappers, dynamic arguments, and commands written directly in CI workflows separately.
+
 The check accepts Oxlint's severity aliases and JSON comments and follows tracked JSON `extends` in Oxlint's precedence order. For an extension under `node_modules/@swarm-ax/swarmready/presets/`, both snapshots use the CLI's bundled copy of that preset. Review package upgrades for preset changes, or commit the preset JSON to compare its changes across revisions. Review changes under `settings` and `jsPlugins` separately. See [the check's scope and limits](../rules/process/oxlint-config-ratchet.md).
 
-For an intentional exception, put the config change up for review with one new `.json` fragment per reported change. Under `.swarmready/config-ratchet/<config-path>/`, add a uniquely named file such as `.swarmready/config-ratchet/.oxlintrc.json/legacy-callback.json`. Copy the complete JSON from the diagnostic and replace the `"..."` placeholder with a concrete reason.
+For an intentional exception, put the change up for review with one new `.json` fragment per reported change. Under `.swarmready/config-ratchet/<source-path>/`, add a uniquely named file such as `.swarmready/config-ratchet/.oxlintrc.json/legacy-callback.json`. Use the source path named in the diagnostic, for example `.eslintignore` for a line in that file or `package.json` for a script flag. Copy the complete JSON from the diagnostic and replace the `"..."` placeholder with a concrete reason.
 
 ```json
 {

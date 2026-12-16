@@ -918,3 +918,159 @@ void test("unavailable extensions are actionable errors", async (t) => {
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /^.*missing\.json.*Restore the tracked JSON file[^\n]*\n$/u);
 });
+
+void test("requires per-pattern exceptions for committed ignore files", async (t) => {
+  for (const [file, scripts] of [
+    [".eslintignore", {}],
+    ["lint/ignore.list", { lint: "pnpm exec oxlint --ignore-path lint/ignore.list ." }],
+  ] as const) {
+    await t.test(file, async (t) => {
+      const base = "# fixtures\ndist/\ncoverage/\nbuild/\n";
+      const cwd = await repository(t, { [config]: {}, "package.json": { scripts }, [file]: base });
+      await commit(cwd, { [file]: "# updated\r\ndist/  \r\nbuild/\r\n\r\n" });
+      assert.deepEqual(check(cwd), quiet);
+      git(cwd, "reset", "-q", "--hard", "main");
+
+      await commit(cwd, { [file]: `${base}src/\n` });
+      const result = check(cwd);
+      assert.equal(result.status, 1, result.stderr);
+      const directory = `.swarmready/config-ratchet/${file}`;
+      assert.ok(result.stderr.startsWith(JSON.stringify(file)));
+      assert.ok(result.stderr.includes(directory));
+      assert.equal(result.stderr.trimEnd().split("\n").length, 1);
+      const change = ["ignore-line", "src/"];
+      assert.ok(result.stderr.includes(JSON.stringify(change)));
+      const fragment = `${directory}/fixture.json`;
+      const reason = "Exclude vendored fixtures.";
+      await commit(cwd, { [fragment]: { change, reason } });
+      assert.deepEqual(check(cwd), applied(fragment, change, reason));
+
+      git(cwd, "switch", "-q", "main");
+      await commit(cwd, { [file]: `generated/\n${base}` });
+      git(cwd, "switch", "-q", "change");
+      git(cwd, "rebase", "-q", "main");
+      assert.deepEqual(check(cwd), applied(fragment, change, reason));
+    });
+  }
+});
+
+void test("requires per-flag exceptions for Oxlint invocations in lint scripts", async (t) => {
+  const manifest = "package.json";
+  const base = {
+    "lint:types": "oxlint --ignore-pattern 'generated/**' .",
+    prep: "echo preparing",
+    format: "oxfmt .",
+    lint: "pnpm exec oxlint --ignore-path ./lint/old --ignore-pattern 'dist/**' .",
+  };
+  const cwd = await repository(t, {
+    [config]: {},
+    [manifest]: JSON.stringify({ scripts: base }, null, 2) + "\n",
+  });
+  await commit(cwd, { [manifest]: { scripts: { ...base, lint: "pnpm exec oxlint ." } } });
+  assert.deepEqual(check(cwd), quiet);
+
+  await commit(cwd, {
+    [manifest]:
+      JSON.stringify(
+        {
+          scripts: {
+            ...base,
+            lint: 'pnpm   exec oxlint --ignore-path=lint/old --ignore-pattern="dist/**" . && echo "oxlint --ignore-pattern example"',
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+  });
+  assert.deepEqual(check(cwd), quiet);
+  git(cwd, "reset", "-q", "--hard", "main");
+
+  await commit(cwd, {
+    [manifest]:
+      JSON.stringify(
+        {
+          scripts: {
+            ...base,
+            lint: "pnpm exec oxlint --ignore-path=lint/new --ignore-pattern 'src/**' .",
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+  });
+  const result = check(cwd);
+  const directory = ".swarmready/config-ratchet/package.json";
+  const pattern = ["lint-ignore-pattern", "lint", 1, "src/**"];
+  const path = ["lint-ignore-path", "lint", 1, "lint/new"];
+  assert.equal(result.status, 1, result.stderr);
+  for (const change of [pattern, path]) {
+    const lines = result.stderr
+      .trimEnd()
+      .split("\n")
+      .filter((line) => line.includes(JSON.stringify(change)));
+    assert.equal(lines.length, 1, result.stderr);
+    const [line] = lines;
+    assert.ok(line !== undefined);
+    assert.ok(line.startsWith(JSON.stringify(manifest)));
+    assert.ok(line.includes(directory));
+  }
+  const reason = "Exclude generated source.";
+  const pathFragment = `${directory}/path.json`;
+  const patternFragment = `${directory}/pattern.json`;
+  await commit(cwd, {
+    [pathFragment]: { change: path, reason },
+    [patternFragment]: { change: pattern, reason },
+  });
+  const approved = {
+    ...quiet,
+    stdout:
+      applied(pathFragment, path, reason).stdout + applied(patternFragment, pattern, reason).stdout,
+  };
+  assert.deepEqual(check(cwd), approved);
+
+  git(cwd, "switch", "-q", "main");
+  await commit(cwd, {
+    [manifest]:
+      JSON.stringify(
+        {
+          scripts: {
+            ...base,
+            "lint:types": "oxlint --ignore-pattern 'generated/**' --ignore-pattern 'cache/**' .",
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+  });
+  git(cwd, "switch", "-q", "change");
+  git(cwd, "rebase", "-q", "main");
+  assert.deepEqual(check(cwd), approved);
+});
+
+void test("reports new ignore sources and a removed negation", async (t) => {
+  const cwd = await repository(t, {
+    [config]: {},
+    "package.json": { scripts: { lint: "oxlint ." } },
+  });
+  await commit(cwd, {
+    ".eslintignore": "src/**\n!src/keep.ts\n",
+    "custom.ignore": "lib/**\n",
+    "package.json": {
+      scripts: { lint: "oxlint --ignore-path custom.ignore --ignore-pattern 'dist/**' ." },
+    },
+  });
+  const added = check(cwd);
+  assert.equal(added.status, 1, added.stderr);
+  assert.equal(added.stderr.trimEnd().split("\n").length, 5, added.stderr);
+  assert.match(added.stderr, /^"\.eslintignore":.*\["ignore-line","src\/\*\*"\]/mu);
+  assert.match(added.stderr, /^"custom\.ignore":.*\["ignore-line","lib\/\*\*"\]/mu);
+  assert.match(added.stderr, /\["lint-ignore-path","lint",1,"custom\.ignore"\]/u);
+  assert.match(added.stderr, /\["lint-ignore-pattern","lint",1,"dist\/\*\*"\]/u);
+
+  git(cwd, "branch", "-f", "main", "HEAD");
+  await commit(cwd, { ".eslintignore": "src/**\n" });
+  const removed = check(cwd);
+  assert.equal(removed.status, 1, removed.stderr);
+  assert.equal(removed.stderr.trimEnd().split("\n").length, 1, removed.stderr);
+  assert.match(removed.stderr, /^"\.eslintignore":.*"ignore-line-order"/u);
+});
