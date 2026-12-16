@@ -99,6 +99,53 @@ await test("range mode validates only introduced commits and catches merges by a
   }
 });
 
+await test("range mode can allow a base merge while checking autosquash markers and PR titles", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-merge-subject-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  git(cwd, "init", "-b", "main");
+  git(cwd, "config", "user.name", "Fixture");
+  git(cwd, "config", "user.email", ["fixture", "example.org"].join("@"));
+  git(cwd, "commit", "--allow-empty", "-m", "Base");
+  git(cwd, "switch", "-c", "feature");
+  git(cwd, "commit", "--allow-empty", "-m", "fix: preserve the change");
+  git(cwd, "switch", "main");
+  git(cwd, "commit", "--allow-empty", "-m", "Advance the base");
+  git(cwd, "switch", "feature");
+  git(cwd, "merge", "--no-edit", "main");
+  assert.equal(
+    runCommand("git", ["log", "-1", "--format=%s"], cwd).stdout.trim(),
+    "Merge branch 'main' into feature",
+  );
+
+  const args = [cli, "--commit-range", "main..HEAD"];
+  const merge = runCommand(process.execPath, args, cwd);
+  assert.equal(merge.status, 1);
+  assert.match(merge.stderr, /git rebase --force-rebase --no-rebase-merges <base>[^\n]*\n$/u);
+
+  const allowMerges = [...args, "--allow-merge-commits"];
+  assert.deepEqual(runCommand(process.execPath, allowMerges, cwd), {
+    status: 0,
+    stdout: "",
+    stderr: "",
+  });
+
+  const wrongTitle = spawnSync(process.execPath, [...allowMerges, "--pr-title=Untyped title"], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, SWARMREADY_COMMIT_TYPES: "fix" },
+  });
+  assert.equal(wrongTitle.status, 1);
+  assert.match(wrongTitle.stderr, /Edit the pull request title/u);
+
+  git(cwd, "commit", "--allow-empty", "-m", "fixup! fix: preserve the change");
+  for (const flags of [args, allowMerges]) {
+    const fixup = runCommand(process.execPath, flags, cwd);
+    assert.equal(fixup.status, 1);
+    assert.match(fixup.stderr, /git rebase -i --autosquash <base>\./u);
+    assert.equal(fixup.stderr.trim().split("\n").length, flags === args ? 2 : 1);
+  }
+});
+
 await test("message mode detects markers after Git cleanup and ignores scissors content", async (t) => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-message-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

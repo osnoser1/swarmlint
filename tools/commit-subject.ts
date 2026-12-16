@@ -5,7 +5,7 @@ import { runCommand } from "./git.ts";
 
 const check = "commit-subject";
 const usage =
-  "node tools/commit-subject.ts --commit-range <base>..<head> [--pr-title=<title>] | --message <file>";
+  "node tools/commit-subject.ts --commit-range <base>..<head> [--allow-merge-commits] [--pr-title=<title>] | --message <file>";
 const conventional = /^([a-z][a-z0-9-]*)(?:\([^()\r\n]+\))?!?: \S/u;
 const revert = /^(?:Revert|Reapply) "[^\r\n]+"$/u;
 const autosquash = /^(?:fixup|squash|amend)!/u;
@@ -20,7 +20,12 @@ function typeProblem(subject: string, types: Set<string>): string | undefined {
   return `Use "${[...types][0]}: describe the change" as the subject.`;
 }
 
-function rangeProblems(range: string, title: string | undefined, types: Set<string>): string[] {
+function rangeProblems(
+  range: string,
+  title: string | undefined,
+  types: Set<string>,
+  allowMergeCommits: boolean,
+): string[] {
   if (range.startsWith("-") || range.includes("...") || !rangeFormat.test(range)) {
     throw new Error(`Supply one base..head range. Usage: ${usage}`);
   }
@@ -48,7 +53,9 @@ function rangeProblems(range: string, title: string | undefined, types: Set<stri
   const problems: string[] = [];
   for (let index = 0; index + 2 < records.length; index += 3) {
     const [commit = "", parents = "", subject = ""] = records.slice(index, index + 3);
-    const problem = parents.includes(" ")
+    const merge = parents.includes(" ");
+    if (merge && allowMergeCommits) continue;
+    const problem = merge
       ? "Rebase the branch onto the base with git rebase --force-rebase --no-rebase-merges <base> to replay its changes without the merge commit."
       : autosquash.test(subject)
         ? autosquashFix
@@ -111,6 +118,7 @@ async function main(): Promise<void> {
       args: process.argv.slice(2),
       options: {
         "commit-range": { type: "string" },
+        "allow-merge-commits": { type: "boolean", default: false },
         "pr-title": { type: "string" },
         message: { type: "string" },
       },
@@ -122,7 +130,7 @@ async function main(): Promise<void> {
   const title = values["pr-title"];
   if (
     (range === undefined) === (message === undefined) ||
-    (message !== undefined && title !== undefined)
+    (message !== undefined && (title !== undefined || values["allow-merge-commits"]))
   )
     throw new Error(`Usage: ${usage}`);
   const types = new Set(
@@ -133,7 +141,7 @@ async function main(): Promise<void> {
   );
   const problems =
     message === undefined
-      ? rangeProblems(range ?? "", title, types)
+      ? rangeProblems(range ?? "", title, types, values["allow-merge-commits"])
       : await messageProblems(message);
   if (problems.length === 0) return;
   printReport({ check, severity: "error", details: problems }, false);
