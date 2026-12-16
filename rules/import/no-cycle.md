@@ -30,7 +30,7 @@ Name the import and show the cycle. Move shared contracts into a leaf module or 
 
 ## Evidence
 
-The [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) adjudicated 4 latent-risk sites and 0 false positives. The 4 sites belong to 2 value-import cycles (each cycle reports two sites), created by agents and fixed before merge. [Eight Node ESM loads](https://github.com/swarm-ax/swarmready/issues/332#issuecomment-7755175546) of those 2 cycles initialized successfully: no local failure was reproduced, so these were latent risks. TypeScript compilation and tests do not generally detect cycles. A [public incident](https://github.com/vitejs/vite/discussions/9686#discussioncomment-11570618) documents mutually importing configuration and route modules failing at production initialization; extracting shared data resolved it.
+The [agent-trace study](https://github.com/swarm-ax/swarmready/issues/328) adjudicated 4 latent-risk sites and [0 false positives](https://github.com/swarm-ax/swarmready/issues/332#issuecomment-7755400099). The 4 sites belong to 2 value-import cycles (each cycle reports two sites), created by agents and fixed before merge. [Eight Node ESM loads](https://github.com/swarm-ax/swarmready/issues/332#issuecomment-7755175546) of those 2 cycles initialized successfully: no local failure was reproduced, so these were latent risks. TypeScript compilation and tests do not generally detect cycles. A [public incident](https://github.com/vitejs/vite/discussions/9686#discussioncomment-11570618) documents mutually importing configuration and route modules failing at production initialization; extracting shared data resolved it.
 
 [Oxlint rule reference](https://oxc.rs/docs/guide/usage/linter/rules/import/no-cycle). [The engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json) explicitly enforces it. Two sibling repos also enforce this rule. One checks new edges separately in value and value-plus-type dependency graphs.
 
@@ -38,7 +38,7 @@ A sibling repo's later import-graph audit (PR #1714) counted 4 cyclic components
 
 ## Cost
 
-Agent repair cost per report was not measured: the study recorded no tool calls or turns for these sites. Both observed fixes moved shared helpers into a third module. Measuring repair cost on a sample of fixes is tracked in #351.
+[Agent repair cost](https://github.com/swarm-ax/swarmready/issues/332#issuecomment-7755400099), measured in the agent traces from the first diagnostic to the first lint run without it: one fix cleared 2 reports in 1 tool call and 1 model turn (0.5 calls and 0.5 turns per report); the other cleared 2 reports in 6 tool calls and 3 model turns (3 calls and 1.5 turns per report). Both fixes moved shared helpers into a third module.
 
 Oxlint 1.97.0 reported 0 diagnostics with the rule already enabled at agent-orchestration `92b121a` with the rule enabled over the [engine configuration](https://github.com/swarm-ax/agent-orchestration/blob/92b121ae514b77c825a607b153b11e41a030df85/engine/.oxlintrc.json).
 
