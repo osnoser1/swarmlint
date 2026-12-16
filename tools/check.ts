@@ -51,16 +51,16 @@ async function main(): Promise<void> {
   const manifest = JSON.parse(
     await readFile(path.join(root, "packages/swarmready/package.json"), "utf8"),
   ) as { version: string };
-  const versionErrors = await checkDocumentation(root, manifest.version);
+  const documentationErrors = await checkDocumentation(root, manifest.version);
   const policyErrors = await checkPolicyCatalog(root);
-  const categories = [errors, presetErrors, privacyErrors, versionErrors, policyErrors];
+  const categories = [errors, presetErrors, privacyErrors, documentationErrors, policyErrors];
   const count = categories.reduce((total, category) => total + category.length, 0);
   if (count === 0) {
     if (values.json === true) console.log(JSON.stringify({ check: "repository", severity: "ok" }));
     return;
   }
 
-  const singleError = errors[0] ?? presetErrors[0] ?? versionErrors[0];
+  const singleError = errors[0] ?? presetErrors[0] ?? documentationErrors[0];
   if (count === 1 && singleError !== undefined && values.json !== true) {
     console.error(singleLine(singleError));
     process.exitCode = 1;
@@ -120,7 +120,56 @@ async function checkDocumentation(root: string, version: string): Promise<string
       .sort()
       .map(async (pathname) => ({ pathname, contents: await readFile(path.join(root, pathname)) })),
   );
-  return checkDocVersions(files, version);
+  const catalog = files.find(({ pathname }) => pathname === "docs/worktree-lifecycle-cases.md");
+  return [
+    ...checkDocVersions(files, version),
+    ...(catalog === undefined
+      ? []
+      : checkWorktreeCaseAnchors(catalog.pathname, catalog.contents.toString("utf8"))),
+  ];
+}
+
+export function checkWorktreeCaseAnchors(pathname: string, contents: string): string[] {
+  const lines = contents.split(/\r?\n/u);
+  const anchors = new Set<string>();
+  const errors: string[] = [];
+
+  for (const [index, line] of lines.entries()) {
+    const prefix = `${pathname}:${index + 1}: swarmready-check(worktree-case)`;
+    const anchor = /^<a name="(wl-[a-z][a-z0-9]*(?:-[a-z0-9]+)*)"><\/a>$/u.exec(line)?.[1];
+    if (anchor !== undefined) {
+      if (anchors.has(anchor)) {
+        errors.push(
+          `${prefix}: duplicate anchor ${anchor}. Give the new case its own slug and update its links.`,
+        );
+      }
+      anchors.add(anchor);
+    }
+
+    if (line.startsWith("### WL-")) {
+      const slug = /^### WL-([a-z][a-z0-9]*(?:-[a-z0-9]+)*) \S/u.exec(line)?.[1];
+      if (
+        slug === undefined ||
+        lines[index - 2] !== `<a name="wl-${slug}"></a>` ||
+        lines[index - 1] !== ""
+      ) {
+        errors.push(
+          `${prefix}: add a valid WL-<case-slug> ID and its matching lowercase anchor above the case heading.`,
+        );
+      }
+    }
+  }
+
+  for (const [index, line] of lines.entries()) {
+    for (const [, anchor] of line.matchAll(/\]\(#(wl-[^\s)]+)\)/giu)) {
+      if (anchor !== undefined && !anchors.has(anchor)) {
+        errors.push(
+          `${pathname}:${index + 1}: swarmready-check(worktree-case): unknown anchor ${anchor}. Link to the case's explicit lowercase anchor.`,
+        );
+      }
+    }
+  }
+  return errors;
 }
 
 const semverPattern =

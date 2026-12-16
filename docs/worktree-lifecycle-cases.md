@@ -20,7 +20,7 @@ The retire command selects a Git registration by path. It refuses primary, invok
 
 Harness setup installs from the lockfile, resolves the configuration source through the harness or Git, preserves existing private files, reports missing sources, and skips checkout-owned records. Resource acquisition runs separately. The Git inventory reads paths, branches, HEADs, locks, and prunable flags. A separate inventory reads resource state and owner records.
 
-The retire command requires a canonical, reachable, registered, unlocked linked checkout. It protects the primary checkout and checks the invoking cwd as described in [WL-018](#wl-018-protected-checkout-or-branch). It checks tracked files, untracked files, and submodule status. It holds admission through owner-scoped release and repeated Git checks, removes without force, and verifies deregistration. Uncertain ownership or incomplete closure blocks release. The separate branch reconciler uses terminal PR state and revision ancestry to qualify resource release. Checkout removal has no publication, PR, or idle-age gate.
+The retire command requires a canonical, reachable, registered, unlocked linked checkout. It protects the primary checkout and checks the invoking cwd as described in [WL-protected-checkout](#wl-protected-checkout). It checks tracked files, untracked files, and submodule status. It holds admission through owner-scoped release and repeated Git checks, removes without force, and verifies deregistration. Uncertain ownership or incomplete closure blocks release. The separate branch reconciler uses terminal PR state and revision ancestry to qualify resource release. Checkout removal has no publication, PR, or idle-age gate.
 
 ### T3 Code
 
@@ -36,220 +36,325 @@ The harness descriptions cover their managed checkouts. Swarmready's rules cover
 
 **Keep** preserves the checkout and reports a reason and the exact configured retry, repair, export, classification, or inspection command. **Retire** means eligible for explicit retirement after live revalidation. Inventory is report-only. Discover checkouts from Git registrations across all paths for the selected repository. A configured harness root can help find repositories. An unregistered directory requires a separate recorded-ownership recovery path.
 
-Use a temporary repository and a clean, idle linked checkout. The attached baseline has a single same-repository merged PR with its exact HEAD. The detached baseline has a trusted remote-tracking ref containing its exact HEAD. Stub clocks, forge, processes, ownership, and project hooks as needed. Start with no active owners, unexported evidence, or resources to release. Age files and Git metadata after setup, except when testing activity.
+Use a temporary repository and a clean linked checkout. Configure a positive idle age and forge freshness window, a verified protected-branch policy that allows the topic branch, and explicit ignored-path classes, a byte threshold, and their diagnostic commands. Configure `ownership: none` as the default for these fixtures and use a fresh, complete snapshot in ownership adapter cases. Enable retirement. The attached baseline uses a configured forge adapter with one fresh, complete same-repository merged PR at exact HEAD, a present upstream ref, and a complete empty label list. The detached baseline uses a verified allowlisted remote and a local remote-tracking ref containing exact HEAD. Start with no other checkout processes, unexported evidence, or resources to release. Age files and Git metadata past the idle threshold after setup, except when testing activity.
 
-Use the `WL-xxx` identifiers in test names. Add each case as its own block and leave existing IDs fixed. **Differs** marks different outcomes or a check present in only some inspected tools.
+Use the `WL-<case-slug>` identifiers in test names. Give each new case a descriptive slug and its own block. Keep its ID and lowercase explicit anchor when changing the title. The `validate` job runs `node tools/check.ts`, which rejects duplicate IDs, missing case anchors, and links to unknown case anchors. **Differs** marks different outcomes or a check present in only some inspected tools.
 
-### WL-001 Clean, idle, verified checkout
+<a name="wl-clean-idle"></a>
+
+### WL-clean-idle Clean, idle, verified checkout
 
 **Retire.** Use the baseline. Assert the selected registration disappears and the local branch and other registrations remain.
 
-### WL-002 Tracked edits
+<a name="wl-tracked-edits"></a>
+
+### WL-tracked-edits Tracked edits
 
 **Keep.** Modify a tracked file. Repeat with the edit staged. Assert both the index and worktree survive.
 
-### WL-003 Untracked files
+<a name="wl-untracked-files"></a>
+
+### WL-untracked-files Untracked files
 
 **Keep.** Create a non-ignored untracked file and assert it survives. **Differs.** [T3 Code](#t3-code) can allow removal under its tracked-edits-only policy.
 
-### WL-004 Disposable ignored files
+<a name="wl-disposable-ignored"></a>
+
+### WL-disposable-ignored Disposable ignored files
 
 **Retire.** Create and age a cache file under a disposable project pattern. **Differs.** Agent-orchestration already retires aged ignored-only checkouts. It applies no classification or size limit, and unforced Git removal deletes ignored files. [T3 Code](#t3-code) can protect them under a broader policy.
 
-### WL-005 Hidden index edits
+<a name="wl-hidden-index-edits"></a>
+
+### WL-hidden-index-edits Hidden index edits
 
 **Keep.** Modify a present tracked file after setting `assume-unchanged`. Repeat with a present `skip-worktree` file and sparse checkout disabled. **Differs.** Agent-orchestration checks index flags. The sibling retire commands rely on status and Git removal.
 
-### WL-006 Local-only HEAD or worktree-local ref
+<a name="wl-local-only-commit"></a>
+
+### WL-local-only-commit Local-only HEAD or worktree-local ref
 
 **Keep.** Create an attached HEAD ahead of the published PR head. Repeat with a detached HEAD reachable only from a local branch, then with an otherwise eligible HEAD and a local-only commit reachable from `refs/worktree/`. **Differs.** The sibling checkout commands have no publication gate. [Sibling A](#sibling-a), [Sibling B](#sibling-b).
 
-### WL-007 Upstream branch deleted, terminal PR at HEAD
+<a name="wl-deleted-upstream-merged-pr"></a>
 
-**Retire.** Delete the upstream topic branch, fetch with pruning, and return the merged PR with the original HEAD. **Differs.** Agent-orchestration accepts the matching terminal PR. The sibling checkout commands can remove the checkout independently of upstream state.
+### WL-deleted-upstream-merged-pr Upstream branch deleted, terminal PR at HEAD
 
-### WL-008 Upstream branch deleted, publication unknown
+**Retire.** Create the forge's retained PR head ref, delete the upstream topic branch, and fetch with pruning. Return the merged PR with exact HEAD and resolve the retained ref on the forge. Repeat with the ref absent, unreadable, or pointing at a different commit and expect **Keep**. Assert the matching retained ref still resolves after successful retirement. **Differs.** Agent-orchestration accepts the matching terminal PR. The sibling checkout commands can remove the checkout independently of upstream state.
+
+<a name="wl-deleted-upstream-unknown"></a>
+
+### WL-deleted-upstream-unknown Upstream branch deleted, publication unknown
 
 **Keep.** Delete the upstream topic branch, fetch with pruning, and return no PR. **Differs.** The sibling checkout commands have no PR gate. [Sibling A](#sibling-a), [Sibling B](#sibling-b).
 
-### WL-009 Open PR
+<a name="wl-open-pr"></a>
+
+### WL-open-pr Open PR
 
 **Keep.** Return an open PR and a merged PR for the same head repository and branch. Assert the open PR prevents removal. **Differs.** The sibling checkout commands have no PR gate. [Sibling A](#sibling-a), [Sibling B](#sibling-b).
 
-### WL-010 Merged PR at exact HEAD
+<a name="wl-merged-pr-exact-head"></a>
+
+### WL-merged-pr-exact-head Merged PR at exact HEAD
 
 **Retire.** Squash the topic onto the target branch and return the original commit ID as the merged PR head. Assert eligibility even though the target branch has a different commit. **Differs.** Agent-orchestration accepts the exact PR head and [T3 Code](#t3-code) has a merge trigger. The sibling checkout commands have no PR gate.
 
-### WL-011 Closed PR at exact HEAD
+<a name="wl-closed-pr-exact-head"></a>
 
-**Retire.** Close the PR without merging. Create a fixture forge PR head ref, delete its topic branch, and return the exact closed PR head. Assert the forge PR head ref still resolves after retirement. **Differs.** Agent-orchestration accepts the exact closed head. [Sibling B](#sibling-b) recognizes closed PRs in its separate resource reconciler.
+### WL-closed-pr-exact-head Closed PR at exact HEAD
 
-### WL-012 Terminal PR at a different HEAD
+**Retire.** Close the PR without merging. Create the forge's retained PR head ref, delete the topic branch, and return the closed PR with exact HEAD. Assert retirement requires a lookup that resolves the retained ref to that commit. Repeat with the lookup missing or resolving to a different commit and expect **Keep**. Assert the ref still resolves after successful retirement. **Differs.** Agent-orchestration accepts the exact closed head. [Sibling B](#sibling-b) recognizes closed PRs in its separate resource reconciler.
+
+<a name="wl-terminal-pr-different-head"></a>
+
+### WL-terminal-pr-different-head Terminal PR at a different HEAD
 
 **Keep.** Advance and push the checkout by one commit, then return the older terminal PR head. **Differs.** The sibling checkout commands have no exact-HEAD gate. [Sibling A](#sibling-a), [Sibling B](#sibling-b).
 
-### WL-013 Unknown or ambiguous PR
+<a name="wl-ambiguous-pr"></a>
+
+### WL-ambiguous-pr Unknown or ambiguous PR
 
 **Keep** with `unknown-pr`. Publish the HEAD and return no PR, two terminal matches, or a matching head branch only from a fork. Repeat with a local branch name different from the forge head branch. **Differs.** The sibling checkout commands have no PR gate. [Sibling A](#sibling-a), [Sibling B](#sibling-b).
 
-### WL-014 Forge response unavailable or incomplete
+<a name="wl-incomplete-forge-response"></a>
+
+### WL-incomplete-forge-response Forge response unavailable or incomplete
 
 **Keep** with `unknown-pr`. Return a timeout, authorization failure, stale observation, malformed result, or an incomplete response. Include the agent-orchestration GitHub limit fixture with 100 and more than 100 results, including an apparently eligible PR. **Differs.** The sibling checkout commands can run without a checkout PR lookup.
 
-### WL-015 Detached HEAD reachable from a trusted remote
+<a name="wl-detached-trusted-remote"></a>
+
+### WL-detached-trusted-remote Detached HEAD reachable from a trusted remote
 
 **Retire.** Detach at the target tip and give the fixture a trusted local remote-tracking ref containing the commit. Make the forge stub fail if called. **Differs.** Agent-orchestration uses `git branch -r --contains HEAD` over all local remote-tracking refs without fetching. [Codex desktop](#codex-desktop) uses chat retention and snapshots.
 
-### WL-016 Detached HEAD with equivalent patch only
+<a name="wl-detached-equivalent-patch"></a>
+
+### WL-detached-equivalent-patch Detached HEAD with equivalent patch only
 
 **Keep.** Cherry-pick the detached commit onto the target with a different commit ID, remove remote refs containing the original, and verify the patch IDs match. **Differs.** The sibling checkout commands have no exact reachability gate.
 
-### WL-017 Nested repository or submodule
+<a name="wl-nested-repository"></a>
+
+### WL-nested-repository Nested repository or submodule
 
 **Keep.** Create a registered child worktree, ignored clone, bare repository, or gitlink in separate fixtures. Include an initialized submodule with a commit in its worktree-specific Git administration. Removing that administration can delete the submodule's local repository under the checkout admin directory's `modules/`. **Differs.** Agent-orchestration guards registered descendants, nested Git metadata, and gitlinks. [Sibling B](#sibling-b) checks submodule status.
 
-### WL-018 Protected checkout or branch
+<a name="wl-protected-checkout"></a>
+
+### WL-protected-checkout Protected checkout or branch
 
 **Keep.** Target the primary checkout. Separately invoke from the candidate root and from a candidate subdirectory, move the default branch to a linked checkout, and add a topic branch to protected-branch policy. **Differs.** Agent-orchestration checks whether the candidate contains the cwd. Sibling A uses the invoking checkout's root. Sibling B compares the canonical candidate with the exact canonical cwd, so a cwd in a candidate subdirectory bypasses its invoking-checkout guard.
 
-### WL-019 Worktree lock
+<a name="wl-worktree-lock"></a>
+
+### WL-worktree-lock Worktree lock
 
 **Keep.** Lock the candidate with `git worktree lock` and verify the lock remains.
 
-### WL-020 Recent activity
+<a name="wl-recent-activity"></a>
+
+### WL-recent-activity Recent activity
 
 **Keep.** After aging the fixture, touch an ignored file or the worktree index. **Differs.** Agent-orchestration checks tree and Git metadata mtimes. [T3 Code](#t3-code) uses harness activity.
 
-### WL-021 Unreadable or inconsistent Git identity
+<a name="wl-unreadable-git-identity"></a>
+
+### WL-unreadable-git-identity Unreadable or inconsistent Git identity
 
 **Keep.** Make the `.git` pointer unreadable, replace it with a symlink or directory, return a Git command timeout, or give the registration a different HEAD or admin identity in separate runs. Assert the selected directory and other registrations survive. Agent-orchestration reports unreadable Git state as `unreadable` and uses a 2 s Git command timeout.
 
-### WL-022 Unregistered directory under a harness root
+<a name="wl-unregistered-directory"></a>
+
+### WL-unregistered-directory Unregistered directory under a harness root
 
 **Keep.** Put an unrelated directory under the discovery root. Assert inventory grants no eligibility and the directory survives. **Differs.** Agent-orchestration inventories Git registrations. [T3 Code](#t3-code) also reports orphan folders.
 
-### WL-023 Active orchestration owner
+<a name="wl-active-orchestration-owner"></a>
+
+### WL-active-orchestration-owner Active orchestration owner
 
 **Keep.** Return an active claim keyed by canonical path, admin directory, branch, or PR. Include non-terminal plan items in progress, pending, and blocked, plus active threads and delegates. Assert branch and PR claims cover every matching checkout. **Differs.** Agent-orchestration's current retirement checks have no live ownership adapter. The harnesses protect their own active sessions.
 
-### WL-024 Unknown orchestration ownership
+<a name="wl-unknown-orchestration-owner"></a>
 
-**Keep.** Parameterize adapter timeout, error, malformed output, missing or invalid timestamps, future observation, elapsed validity, excessive age, wrong repository, explicit unknown claim, and an unmatched checkout in a partial snapshot. Include an incomplete snapshot with a matching clear claim. An unmatched checkout in a fresh, complete snapshot passes the ownership check. Assert that explicit `ownership: none` reports the mode and that a clear or disabled check leaves every independent keep in effect.
+### WL-unknown-orchestration-owner Unknown orchestration ownership
 
-### WL-025 Another process in the checkout
+**Keep.** Parameterize adapter timeout, error, malformed output, missing or invalid timestamps, future observation, elapsed validity, excessive age, wrong repository, and an explicit unknown claim. Include `complete: true` with empty sources, a missing required source, and duplicate source IDs. Include `complete: false` with all required sources `ok`, with and without a matching clear claim. Add an invalid state, missing or multiple selectors, and a noncanonical path in separate claims that do not match the candidate. Assert an unmatched candidate with a fresh, complete snapshot passes without an explicit clear claim. Assert explicit `ownership: none` reports the mode and neither mode bypasses an independent keep.
+
+<a name="wl-checkout-process"></a>
+
+### WL-checkout-process Another process in the checkout
 
 **Keep.** Start another process with a cwd in the candidate's subdirectory, then invoke retirement from the primary checkout. Repeat with unavailable process inspection. **Differs.** Agent-orchestration checks its caller's cwd. [Sibling A](#sibling-a) checks known services and listeners.
 
-### WL-026 Required evidence lacks a verified export
+<a name="wl-evidence-export-proof"></a>
 
-**Keep.** Write a classified ignored artifact smaller than the unknown-file threshold. Test missing, wrong-path, wrong-digest, expired, and checkout-local receipts. Repeat with matching durable export proof and expect **Retire**. **Differs.** Agent-orchestration can retire aged ignored-only checkouts regardless of evidence class ([WL-004](#wl-004-disposable-ignored-files)).
+### WL-evidence-export-proof Required evidence lacks a verified export
 
-### WL-027 Unknown ignored files at or over the threshold
+**Keep.** Write a classified ignored artifact smaller than the unknown-file threshold. Test missing, wrong-path, wrong-digest, expired, and checkout-local receipts. Repeat with matching durable export proof and expect **Retire**. **Differs.** Agent-orchestration can retire aged ignored-only checkouts regardless of evidence class ([WL-disposable-ignored](#wl-disposable-ignored)).
 
-**Keep** above the limit and emit the configured classification or export command. **Retire** at the exact limit when all other checks pass. Test one file a byte over the limit and several individually small files whose combined size is a byte over. **Differs.** Agent-orchestration applies no size threshold ([WL-004](#wl-004-disposable-ignored-files)).
+<a name="wl-unknown-ignored-limit"></a>
 
-### WL-028 Stopped, verified resources or eligible port reservations
+### WL-unknown-ignored-limit Unknown ignored files above the threshold
+
+**Keep** above the limit and emit the configured classification or export command. **Retire** at the exact limit when all other checks pass. Test one file a byte over the limit and several individually small files whose combined size is a byte over. Unset the threshold and verify that even an empty unknown ignored file yields **Keep** with the classification command. **Differs.** Agent-orchestration applies no size threshold ([WL-disposable-ignored](#wl-disposable-ignored)).
+
+<a name="wl-owned-resource-release"></a>
+
+### WL-owned-resource-release Stopped, verified resources or eligible port reservations
 
 **Retire** after verified release. Register a stopped owned container, volume, and port reservation. Assert release of all three by default. Repeat with explicit volume preservation and assert the volume and its owner record survive. **Differs.** Sibling A preserves volumes. Sibling B checks resource closure. Agent-orchestration's retire operation calls Git alone.
 
-### WL-029 Busy, shared, unknown, or partly released resources
+<a name="wl-incomplete-resource-release"></a>
+
+### WL-incomplete-resource-release Busy, shared, unknown, or partly released resources
 
 **Keep.** Mark the resource active, shared, or owner-unknown in separate runs. Have release fail after releasing one of two resources. Assert preservation of ownership records and release receipts, then retry from live state and release only the outstanding resource. **Differs.** The sibling commands have project resource guards. Agent-orchestration's retire operation calls Git alone.
 
-### WL-030 State changes before final revalidation
+<a name="wl-revalidation-race"></a>
 
-**Keep.** After project release and before final revalidation, swap the registration, change HEAD, add a lock, start a process in the checkout, or add tracked, untracked, ignored, or evidence writes in separate runs. Also reopen the PR and return a new owner claim in separate runs. Assert no Git removal call and preservation of the cleanup record and release receipts. **Differs.** The shared tool pins the candidate identity and HEAD across revalidation. [agent-orchestration](#agent-orchestration), [Sibling A](#sibling-a), [Sibling B](#sibling-b).
+### WL-revalidation-race State changes before final revalidation
 
-### WL-031 Clean sparse checkout
+**Keep.** After project release and before final revalidation, swap the registration, change HEAD, add a lock, start a process in the checkout, or add tracked, untracked, ignored, or evidence writes in separate runs. Also reopen the PR and return a new owner claim in separate runs. Repeat with a file adapter that serves an otherwise fresh clear snapshot observed before release. Assert no Git removal call and preservation of the cleanup record and release receipts. **Differs.** The shared tool pins the candidate identity and HEAD across revalidation. [agent-orchestration](#agent-orchestration), [Sibling A](#sibling-a), [Sibling B](#sibling-b).
+
+<a name="wl-clean-sparse-checkout"></a>
+
+### WL-clean-sparse-checkout Clean sparse checkout
 
 **Retire** when excluded paths and `skip-worktree` flags match the effective sparse configuration and the path checks pass. Run `git sparse-checkout set` in a clean checkout. Repeat with an unexpected flag on an included file or unverifiable patterns and expect **Keep**. **Differs.** Agent-orchestration treats skip-worktree entries as `dirty`, including clean sparse exclusions.
 
-### WL-032 Stash entries shared across worktrees
+<a name="wl-shared-stash"></a>
 
-**Retire.** A normal `refs/stash` entry survives checkout removal and needs no checkout attribution. Stash an edit in the candidate and assert that the original stash commit still resolves after retirement. Keep the stash outside checkout-specific cleanup and omit it from retirement diagnostics.
+### WL-shared-stash Stash entries shared across worktrees
 
-### WL-033 Incomplete tree inspection
+**Retire with the shared stash intact.** Stash an edit in the candidate and assert that the original stash commit still resolves through `refs/stash` after retirement. Keep the stash outside checkout-specific cleanup and omit it from retirement diagnostics.
+
+<a name="wl-incomplete-tree-inspection"></a>
+
+### WL-incomplete-tree-inspection Incomplete tree inspection
 
 **Keep** with `inspection-incomplete`. Use a configurable tree-walk time budget. Stub a monotonic clock to exceed it, and separately deny reads in an ignored subdirectory or inject a read error. Assert a partial scan grants no eligibility. **Differs.** Agent-orchestration uses a 1 s walk budget and reports either case as `nested`.
 
-### WL-034 Git operation in progress
+<a name="wl-git-operation"></a>
+
+### WL-git-operation Git operation in progress
 
 **Keep** even with otherwise clean status. Parameterize over `rebase-merge`, `rebase-apply` (rebase or `git am`), `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `sequencer`, `BISECT_LOG`, and `BISECT_START`. Include a rebase paused at `edit` and a real `git bisect start` with a clean, aged detached checkout whose HEAD a trusted ref contains. **Differs.** Agent-orchestration checks these Git markers. The sibling commands rely on status and Git removal.
 
-### WL-035 Missing worktree admin directory
+<a name="wl-missing-git-admin"></a>
 
-**Retire** via [recorded ownership recovery](#recorded-ownership-recovery) once the resource and directory checks pass. Delete the candidate's `.git/worktrees/<id>` after setup with a durable owner record and a registered resource. With corroborating evidence, assert resource release and scoped directory removal. With valid resource proof and insufficient checkout proof, assert resource release, a kept directory, durable receipts, and the configured repair command. With a mismatched owner, replaced directory, or missing record, assert no release or removal. **Differs.** Agent-orchestration keeps the unreadable checkout. Sibling A can fail its Git checks. Sibling B requires a reachable, verified registration.
+### WL-missing-git-admin Missing worktree admin directory
 
-### WL-036 Prunable registration
+**Retire or Keep according to the available checkout proof.** Set up a durable owner record and a registered resource. Exercise both [recorded ownership recovery](#recorded-ownership-recovery) paths.
+
+- Delete the Git admin directory externally after setup, as in the four observed failures. Assert release of the verified resource, a kept directory, durable receipts, and the configured repair command. With a mismatched owner, replaced directory, or missing record, assert zero release and removal calls.
+- Start retirement and let its final inspection persist the clean checkout record, including the tracked-tree manifest and the inspected ignored entries. In the isolated fixture, pause immediately before Git removal and delete only the admin directory while admission remains held. Use the controlled deletion as proof that the recorded Git state held up to the loss. Assert live filesystem verification against the manifest and ignored entries, scoped removal, and exactly one resource release. Repeat with a tracked file changed or an ignored file added after the record and assert the directory stays.
+
+**Differs.** Agent-orchestration keeps the unreadable checkout. Sibling A can fail its Git checks. Sibling B requires a reachable, verified registration.
+
+<a name="wl-prunable-registration"></a>
+
+### WL-prunable-registration Prunable registration
 
 **Keep** with a protection reason for this checkout operation. A registration with an absent checkout is a candidate for separate resource reconciliation. Move the checkout aside and then remove it in separate runs. Assert no checkout removal or repository-wide pruning. Test resource reconciliation inside and outside the configured grace period, with known and unknown owners, and assert report-only mode never releases anything. **Differs.** Agent-orchestration reports prunable registrations as `protected`. [T3 Code](#t3-code) lists orphan folders separately from Git registrations.
 
-### WL-037 Concurrent retirement
+<a name="wl-concurrent-retirement"></a>
 
-**Retire** once. Start the landing-triggered and explicit retire concurrently for the same recorded checkout identity. Assert one release and one removal. The second invocation waits on the same admission, observes durable completion for that identity, and succeeds without repeating either operation. Reuse the path with a different checkout and assert the stale invocation leaves it untouched.
+### WL-concurrent-retirement Concurrent retirement
 
-### WL-038 Per-PR or global automatic-retirement opt-out
+**Retire** once. Start the landing-triggered and explicit retire concurrently for the same recorded checkout identity. Assert one release and one removal. Let the second invocation acquire admission before its deadline and confirm that durable completion makes it a no-op. Reuse the path with a different checkout and assert the stale invocation leaves it untouched. Kill the admission holder after a partial release and assert the retry acquires admission without intervention, checks live state, and releases only the outstanding resources. Keep the holder alive past the wait limit in a separate run and assert **Keep** with `admission-timeout`, the exact configured retry command, and zero release or removal calls from the waiter.
 
-**Keep.** Apply the configured per-PR opt-out label, then disable automatic retirement globally in a separate run. Assert zero release or removal calls. Report the exact explicit retire command for the checkout, subject to all retirement checks and preferences. Test both merge and terminal-PR reconciliation triggers.
+<a name="wl-automatic-retirement-opt-out"></a>
 
-### WL-039 Several checkouts for the same PR branch
+### WL-automatic-retirement-opt-out Per-PR or global automatic-retirement opt-out
 
-**Retire** the eligible checkouts only. Feed multiple registered candidates on the exact PR head branch through the discovery fixture. Give one an independent keep reason and assert all candidates are checked and only eligible ones are sent through retire. Assert one repository ownership query per pass and no direct directory deletion.
+**Keep.** Apply the configured per-PR opt-out label, then disable automatic retirement globally in a separate run. Repeat with missing, unreadable, incomplete, or stale labels. Assert zero release or removal calls for failed initial checks. Add the opt-out label after release in a separate run and assert no Git removal. Report the exact explicit retire command for the checkout, subject to all retirement checks and preferences. Test both merge and terminal-PR reconciliation triggers.
 
-### WL-040 Copied ignored configuration
+<a name="wl-checkouts-on-pr-branch"></a>
 
-**Retire.** Copy and age a project-classified local config file such as an `.env` file. Assert it is removed with the checkout and its values are absent from diagnostics and receipts. **Differs.** Agent-orchestration can retire these as aged ignored files without a configuration class ([WL-004](#wl-004-disposable-ignored-files)).
+### WL-checkouts-on-pr-branch Several checkouts for the same PR branch
 
-### WL-041 Detached HEAD reachable only from an untrusted remote
+**Retire** the eligible checkouts only. Feed multiple registered candidates on the exact PR head branch through the discovery fixture. Give one an independent keep reason and assert all candidates are checked and only eligible ones are sent through retire. Assert one repository ownership query per inspection pass. Verify that the batch's final ownership observation follows the release phase for all candidates using it. Advance the clock past expiry before a later removal and assert **Keep** for that checkout. Assert no direct directory deletion.
 
-**Keep.** Point a fork or other untrusted remote-tracking ref at the exact detached commit. Assert the commit is unavailable from trusted refs. **Differs.** Agent-orchestration uses all local remote-tracking refs ([WL-015](#wl-015-detached-head-reachable-from-a-trusted-remote)).
+<a name="wl-copied-ignored-config"></a>
 
-### WL-042 Ignored symlink pointing outside the checkout
+### WL-copied-ignored-config Copied ignored configuration
 
-**Retire** when project policy classifies the link itself as disposable and the remaining checks pass. Create an ignored link to an external directory. Age the link with `os.utime(..., follow_symlinks=False)`. Inspect the link with `lstat` and assert the destination and its contents survive removal.
+**Retire.** Copy and age a project-classified local config file such as an `.env` file. Assert it is removed with the checkout and its values are absent from diagnostics and receipts. **Differs.** Agent-orchestration can retire these as aged ignored files without a configuration class ([WL-disposable-ignored](#wl-disposable-ignored)).
 
-### WL-043 Symlink in the registered checkout path
+<a name="wl-detached-untrusted-remote"></a>
+
+### WL-detached-untrusted-remote Detached HEAD reachable only from an untrusted remote
+
+**Keep.** Point a fork or other untrusted remote-tracking ref at the exact detached commit. Assert the commit is unavailable from trusted refs. **Differs.** Agent-orchestration uses all local remote-tracking refs ([WL-detached-trusted-remote](#wl-detached-trusted-remote)).
+
+<a name="wl-ignored-external-symlink"></a>
+
+### WL-ignored-external-symlink Ignored symlink pointing outside the checkout
+
+**Retire** when project policy classifies the link itself as disposable and the remaining checks pass. Create an ignored link to an external directory. Set the link's own modification time without following it. Inspect the link with `lstat` and assert the destination and its contents survive removal.
+
+<a name="wl-registered-path-symlink"></a>
+
+### WL-registered-path-symlink Symlink in the registered checkout path
 
 **Keep** when the canonical target is protected or the registration fails identity validation. Route the registered path through a symlink to the invoking checkout and invoke from a subdirectory. Assert the invoking guard compares canonical paths and prevents deletion. For a valid alias to an otherwise eligible checkout, assert both spellings use one admission key and one verified target.
 
-### WL-044 Non-UTF-8 worktree path or branch
+<a name="wl-non-utf8-registration"></a>
+
+### WL-non-utf8-registration Non-UTF-8 worktree path or branch
 
 **Keep** only the affected entry. Feed NUL-delimited registrations with a non-UTF-8 path and, separately, a non-UTF-8 branch. Assert the other entries retain their verdicts and no removal uses a replacement-character path.
 
-### WL-045 Git removal fails after revalidation
+<a name="wl-git-removal-failed"></a>
+
+### WL-git-removal-failed Git removal fails after revalidation
 
 **Keep** with `remove-failed` and exit 1. Stub failure after final revalidation of an advisory-eligible detached checkout. Assert the checkout remains in the advisory summary and ownership records and release receipts remain available for retry.
 
-### WL-046 Retirement disabled by user preference
+<a name="wl-user-retirement-disabled"></a>
+
+### WL-user-retirement-disabled Retirement disabled by user preference
 
 **Keep.** Disable retirement in user preferences and enable it in repository policy. Assert user preference wins, including for an explicit retire invocation, and report the exact configured command to inspect or change the preference.
 
-### WL-047 Invalid advisory cache
+<a name="wl-invalid-advisory-cache"></a>
+
+### WL-invalid-advisory-cache Invalid advisory cache
 
 Ignore the cache and issue no advice from it. Parameterize over a FIFO, symlink, another owner, mode other than `0600`, oversized data, expired TTL, and mismatched idle threshold. Include a valid cache as a positive advisory control.
 
-### WL-048 Inventory cache at retirement
+<a name="wl-live-retirement"></a>
+
+### WL-live-retirement Inventory cache at retirement
 
 **Keep** when live inspection finds a keep reason, even with a valid cache showing eligibility. Repeat with current eligibility and a cached keep. Assert that retirement derives both verdicts from live state and never reads inventory or advisory caches as input.
 
-Git LFS upload and local LFS object retention are outside this fixture catalog. Exact Git commit reachability proves publication of the Git history, including LFS pointer files.
+Git LFS keeps objects under the repository's common Git directory by default and resolves relative `lfs.storage` paths from that directory. The common store survives checkout removal. Keep the checkout if the effective `lfs.storage` resolves inside the checkout or its worktree-specific Git admin directory. Exercise an override into each path and use the common store as a positive control. Upload state is outside this catalog. [Git LFS storage resolution](https://github.com/git-lfs/git-lfs/blob/v3.8.1/fs/fs.go).
 
 ## Retirement protocol
 
-Take admission for the verified checkout identity. Inspect live eligibility, release verified project resources as needed, and immediately revalidate before `git worktree remove` without force. Compare canonical path, Git admin identity, branch or detached state, and HEAD against the initial inspection. Recheck required forge, activity, process, evidence, policy, and ownership signals. Hold admission through removal and verification of deregistration. Preserve other registrations and branch refs.
+Take admission for the verified checkout identity before live inspection. Then release verified project resources as needed. Immediately before `git worktree remove` without force, revalidate canonical path, Git admin identity, branch or detached state, and HEAD against the initial inspection. Recheck required forge, activity, process, evidence, policy, and ownership signals. Hold admission through removal and verification of deregistration. Preserve other registrations and branch refs.
 
-Keep a durable completion record keyed by checkout identity for concurrent retries. Retain ownership records and release receipts following a failed check or partial release, and retry from live state. Admission serializes cooperating setup, retirement, and resource acquisition.
+Admission serializes cooperating setup, retirement, and resource acquisition with a process-held lock outside the checkout. Admission expires automatically when the last lock holder exits or dies. Keep the lock held by the processes that can still mutate the checkout or its resources. Never take admission from a live holder based on age alone. Bound acquisition with a configurable monotonic deadline of 5 s by default. On expiry, keep the checkout with `admission-timeout` and print the exact configured explicit retire command for its canonical path. A batch takes its candidate admissions in a consistent order to avoid deadlock with other batches.
+
+Keep a durable completion record keyed by checkout identity for concurrent retries. Retain ownership records and release receipts following a failed check or partial release, and retry from live state after acquiring admission.
 
 ### Recorded ownership recovery
 
 When the Git admin directory is missing, use the recorded owner ID, repository identity, canonical checkout path, and durable directory identity recorded at setup. Verify the current directory matches those records. Reject path substitution or uncertain resource ownership. Under admission, release only verified, stopped or otherwise eligible resources belonging to that owner. Recheck current ownership and activity before release.
 
-Remove the directory only if independently verifiable evidence supplies the otherwise missing Git safety checks. Require a durable clean checkout record with branch or detached state, exact HEAD, and a tracked-tree manifest, plus live verification of the filesystem against that manifest and the project's ignored-path policy. The evidence must rule out staged or hidden changes, a worktree lock, operation markers, and local-only refs up to the loss of the admin directory. For example, a recorded final inspection remains usable when administration vanishes during retirement and admission has stayed in effect, with independent proof that nothing changed the Git state after inspection. A setup-time ownership receipt establishes resource scope only. Recheck publication for that exact HEAD, protected paths and branches, idle state, processes, ownership, nested repositories, and export proof. If the project cannot substantiate any check, keep the directory and print its configured repair command. With complete proof, use a path-scoped recovery operation under the same admission and verify the target is gone. The normal Git removal path remains mandatory for registered checkouts with intact administration.
+Remove the directory only if independently verifiable evidence supplies the otherwise missing Git safety checks. Persist the normal retirement's clean final inspection before Git removal. Record the checkout identity, branch or detached state, exact HEAD, tracked-tree manifest, and inspected ignored entries. Verify the live filesystem against that record and the project's ignored-path policy. A changed tracked file or a new ignored entry invalidates the record. Require proof that no staged or hidden changes, worktree locks, operation markers, or local-only refs appeared after inspection and before the admin directory was lost. Admission must have stayed in effect through that loss. A setup-time ownership receipt establishes resource scope only. Recheck publication for that exact HEAD, protected paths and branches, idle state, processes, ownership, nested repositories, and export proof. If the project cannot substantiate any check, keep the directory and print its configured repair command. With complete proof, use a path-scoped recovery operation under the same admission and verify the target is gone. The normal Git removal path remains mandatory for registered checkouts with intact administration.
 
 ### Accepted risks
 
 - Removing a checkout drops its HEAD reflog. A commit reachable only through that reflog can become unreachable and be pruned, as with commits superseded by amend or rebase. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
 - A writer outside admission can race the final check. Unforced Git removal rejects tracked or untracked changes and a Git lock. A new ignored file written after the final check can be deleted, including a newly written ignored artifact. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
+- A checkout kept after project release may have lost its released volumes or ports. The release hook rechecks process activity and ownership immediately before destroying a volume. Final revalidation and Git removal can still fail after release. Durable receipts record which resources were released.
+- Unpublished edits can remain in the repository-wide `refs/stash` without a checkout-level diagnostic. Retirement leaves those entries in the shared stash, subject to the repository's normal stash retention.
 
 ## Interfaces
 
@@ -263,17 +368,19 @@ Resource acquisition records the stable checkout owner and resource handles outs
 
 ### Orchestration ownership snapshot
 
-Query once per repository per inspection pass and match the result against checkouts locally. For a retirement batch, share one fresh repository snapshot across its final revalidation pass after project release. Evaluate freshness at each removal and keep candidates whose snapshot expires before use. A configured command reads the repository identity, writes JSON to stdout, and runs with a configured timeout. A configured file may supply the same JSON envelope. Re-read it at final revalidation and apply the same freshness and completeness checks.
+Query once per repository at the start of each inspection pass and match the result against checkouts locally. For retirement, take the first snapshot before initial eligibility checks and before any release. Finish the batch's release phase for all initially eligible candidates. Keep candidates whose release failed, and query again at the start of final revalidation for the remaining candidates. Require that final snapshot's `observed_at` to be at or after the end of the release phase. Use the same sequence for a single checkout. Check freshness again immediately before each removal and keep candidates whose snapshot expires before use. A configured command reads the repository identity, writes JSON to stdout, and runs with a configured timeout. A configured file may supply the same envelope and must satisfy the same observation requirements.
 
-The envelope is `{repo, observed_at, valid_until, complete, sources[], claims[]}`. Each source reports its identifier and status. Each claim carries one selector (`path`, `admin_dir`, `branch`, or `pr`), a state (`active`, `clear`, or `unknown`), and an opaque `owner_ref`. Paths and admin directories are canonical. Branches are full refs. PR identities include the forge, repository, and PR identifier. A selector matches every applicable checkout in the named repository. Active claims include every non-terminal plan item, including pending and blocked ones, and active threads and delegates.
+The envelope is `{repo, observed_at, valid_until, complete, sources[], claims[]}`. Each source reports its identifier and status. Each claim carries one selector (`path`, `admin_dir`, `branch`, or `pr`), a state (`active`, `clear`, or `unknown`), and an opaque `owner_ref`. Paths and admin directories are canonical. Branches are full refs. PR identities include the forge, repository, and PR identifier. A selector matches every applicable checkout in the named repository. Active claims include every non-terminal plan item, including pending and blocked ones, and active threads and delegates. An invalid individual claim makes the snapshot incomplete even if its selector would not match the candidate.
 
-A fresh snapshot satisfies `observed_at <= now < valid_until` and `now - observed_at <= max_age`, where the consumer configures a positive maximum age. Missing, malformed, future-dated, expired, or too-old observations yield `unknown`, as do adapter failure, timeout, and a mismatched repository. Completeness means all configured sources succeeded and the snapshot covers the repository. A matching active or unknown claim keeps the checkout, including when sources are partial. An unmatched checkout or a matching clear claim passes the ownership check only with a fresh, complete snapshot. When claims conflict, keep.
+A fresh snapshot satisfies `observed_at <= now < valid_until` and `now - observed_at <= max_age`, where the consumer configures a positive maximum age. Missing, malformed, future-dated, expired, too-old, or pre-release final observations yield `unknown`, as do adapter failure, timeout, and a mismatched repository. The consumer configures a nonempty required source set. A snapshot is complete only if `complete` is `true`, `sources` is nonempty, every required source appears, reported source IDs are unique, all reported sources are `ok`, the snapshot covers the repository, and every claim is valid. Incomplete snapshots cannot grant clearance. A matching active or unknown claim or conflicting claims keep the checkout. With a fresh, complete snapshot, either a matching clear claim or no matching claim passes the ownership check. Producers may omit clear claims.
 
 Set `ownership: none` explicitly for a standalone repository and include that mode in output. Unset or failed configuration yields `unknown`. Ownership only adds keeps. A clear or disabled ownership check leaves the Git, forge, idle, and other checks in effect.
 
 ### Forge and trusted remotes
 
-For an attached checkout, query the configured forge adapter with the repository identity and exact head branch. The response carries PR identity, head repository and branch, state (`open`, `merged`, `closed`, or `unknown`), exact published head commit, observation and expiry timestamps, and pagination completeness. Use a fresh observation within the configured maximum age, with a complete result set. The current capped GitHub lookup treats results of 100 or more as incomplete. Any same-repository open PR for the branch blocks retirement. Otherwise require one unambiguous same-repository terminal PR at the exact HEAD. Keep on incomplete, stale, unknown, or conflicting forge evidence. Verify terminal PR publication after upstream branch deletion through the forge's retained PR head.
+For an attached checkout, query the configured forge adapter with the repository identity and exact head branch. The response carries PR identity, head repository and branch, state (`open`, `merged`, `closed`, or `unknown`), exact published head commit, `labels`, label completeness, observation and expiry timestamps, and pagination completeness. Use a fresh observation within the configured maximum age, with a complete result set. The same freshness window covers labels. A complete empty list means the PR has no labels. When applying the automatic opt-out, keep on missing, unreadable, incomplete, or stale labels. The current capped GitHub lookup treats results of 100 or more as incomplete. Any same-repository open PR for the branch blocks retirement. Otherwise require one unambiguous same-repository terminal PR at exact HEAD. Keep on incomplete, stale, unknown, or conflicting publication evidence.
+
+The adapter also reports the upstream head ref state (`present`, `deleted`, or `unknown`) from a read-only lookup on the verified head repository. For `deleted`, it resolves the forge's retained PR head ref on that repository and returns the resulting `retained_head_sha` in the same fresh observation. For example, the GitHub adapter can query `refs/pull/<number>/head` with `git ls-remote` against the verified forge repository. Require that SHA to equal both the published PR head and the checkout's exact HEAD. Keep on an unknown upstream ref state or a required retained-head lookup that is missing, unreadable, or mismatched. [GitHub retained PR refs](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/checking-out-pull-requests-locally).
 
 For a detached checkout or worktree-local ref, test exact commit ancestry against local remote-tracking refs from an explicit repository allowlist of remotes. Verify each allowed remote still resolves to its configured repository identity. A same-named remote, a fork outside policy, or a local branch supplies no proof. Run the reachability check without a fetch or forge query for detached HEAD. Worktree-local refs must independently pass this publication check even for attached checkouts.
 
@@ -283,6 +390,6 @@ Read the default branch and the repository's additional exact protected refs or 
 
 ### Ignored paths and export receipts
 
-The project supplies repository-relative patterns for evidence, disposable paths, and local configuration copied from the primary checkout. Evidence matches take precedence. Ambiguous rules keep the checkout pending classification. Unmatched paths are unknown. Sum the logical sizes of unknown ignored entries across the whole checkout and keep when the total exceeds the configured byte threshold. Count a symlink using its own metadata, and do not traverse its target. Use the configured export and classification commands in diagnostics.
+The project supplies repository-relative patterns for evidence, disposable paths, and local configuration copied from the primary checkout. Evidence matches take precedence. Ambiguous rules keep the checkout pending classification. Unmatched paths are unknown. Sum the logical sizes of unknown ignored entries across the whole checkout and keep when the total exceeds the configured byte threshold. The default policy keeps any unknown ignored entry, including zero-byte files, until the project sets a threshold or classifies the entry. Count a symlink using its own metadata and leave its target uninspected. Use the configured export and classification commands in diagnostics.
 
 For each evidence artifact, verify a receipt from the configured evidence-store adapter. Bind the receipt to the repository and checkout identity, relative artifact path, SHA-256 digest of the current bytes, and a durable object reference outside the checkout. The adapter verifies that the object is available under its retention policy and has the same digest. Missing, unavailable, mismatched, or expired proof keeps the checkout. Revalidate proof after release, before removal.
