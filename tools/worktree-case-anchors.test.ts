@@ -38,13 +38,9 @@ await test("worktree case validation catches colliding IDs and broken links", ()
 
 await test("a case heading requires an anchor with the same slug", () => {
   const document = ['<a name="wl-old"></a>', "", "### WL-new Title"];
-  assert.ok(
-    checkWorktreeCaseAnchors(pathname, document.join("\n")).some((error) =>
-      error.includes(
-        `${pathname}:3: swarmready-check(worktree-case): expected '<a name="wl-new"></a>' followed by a blank line above this heading.`,
-      ),
-    ),
-  );
+  assert.deepEqual(checkWorktreeCaseAnchors(pathname, document.join("\n")), [
+    `${pathname}:3: swarmready-check(worktree-case): expected '<a name="wl-new"></a>' followed by a blank line above this heading.`,
+  ]);
 });
 
 await test("every ATX heading level can declare a worktree case", () => {
@@ -112,9 +108,88 @@ await test("orphan and fenced anchors cannot satisfy worktree case links", () =>
 });
 
 await test("a long sequence of incomplete destinations leaves the final link intact", () => {
-  const document = `${"](#wl-a".repeat(16_000)}](#wl-missing)`;
+  const document = `${"](#wl-a".repeat(16_000)}[x](#wl-missing)`;
   assert.match(
     checkWorktreeCaseAnchors(pathname, document).join("\n"),
     /^docs\/worktree-lifecycle-cases\.md:1: swarmready-check\(worktree-case\): unknown anchor wl-missing\.[^\n]+$/u,
   );
+});
+
+await test("closed and unclosed fences cannot hide complete case blocks", () => {
+  const block = '<a name="wl-foo"></a>\n\n### WL-foo Title\n';
+  for (const close of ["~~~\n", ""]) {
+    const errors = checkWorktreeCaseAnchors(pathname, block + "\n~~~markdown\n" + block + close);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0] ?? "", /:5: swarmready-check\(worktree-case\): .*WL-foo.*line 6/u);
+  }
+});
+
+await test("case block diagnostics cover CRLF and show the repair for invalid headings", () => {
+  const anchor = '<a name="wl-foo"></a>';
+  const caseBlock = [anchor, "", "### WL-foo Title", ""].join("\r\n");
+  const duplicates = checkWorktreeCaseAnchors(pathname, caseBlock + caseBlock);
+  assert.equal(duplicates.length, 1);
+  assert.match(duplicates[0] ?? "", /:4: .*duplicate anchor wl-foo \(first at line 1\)/u);
+
+  for (const [document, repair] of [
+    ['<a name="wl-Foo"></a>\n\n### WL-Foo Title', /expected '### WL-foo Title'/u],
+    [anchor + "\n### WL-foo Title", /followed by a blank line/u],
+    [anchor + "\n\n### WL-foo", /expected '### WL-foo <title>'/u],
+    [anchor + "\n\n### WL-foo ###", /expected '### WL-foo <title>'/u],
+  ] as const) {
+    const errors = checkWorktreeCaseAnchors(pathname, document);
+    assert.equal(errors.length, 1, document);
+    assert.match(errors[0] ?? "", repair);
+  }
+});
+
+await test("links using case variants or generated heading IDs suggest the explicit anchor", () => {
+  const document = [
+    '<a name="wl-clean"></a>',
+    "",
+    "### WL-clean An example",
+    "",
+    '<a name="wl-clean-idle"></a>',
+    "",
+    "### WL-clean-idle Clean, idle, verified checkout",
+    "",
+    "[case](#WL-clean-idle)",
+    "[generated](#wl-clean-idle-clean-idle-verified-checkout)",
+  ].join("\n");
+  const errors = checkWorktreeCaseAnchors(pathname, document);
+  assert.equal(errors.length, 2);
+  assert.ok(errors.every((error) => /use (?:the explicit anchor )?#wl-clean-idle\b/iu.test(error)));
+});
+
+await test("catalog prose ignores fragments of identifiers, issue keys, URLs, and code examples", () => {
+  const document = [
+    '<a name="wl-a"></a>',
+    "",
+    "### WL-a Title",
+    "",
+    "See WL-a- and WL-other_suffix. For WL-123 see https://example.com/issues/WL-unrelated.",
+    "",
+    "- An example",
+    "",
+    "    ~~~markdown",
+    "    See WL-ignored and [example](#wl-ignored).",
+    "    ~~~",
+    "",
+    "Write a sample link inside inline code: `[x](#wl-example)`",
+    '<a href="#wl-html">HTML link</a>',
+    "[angle](<#wl-angle>)",
+    "See WL-missing.",
+  ].join("\n");
+  const errors = checkWorktreeCaseAnchors(pathname, document);
+  assert.deepEqual(
+    errors.map((error) => /:\d+: .*unknown (?:anchor|case) ([^. ]+)/u.exec(error)?.[1]),
+    ["WL-missing", "wl-html", "wl-angle"],
+  );
+});
+
+await test("large catalogs report link findings without exceeding the argument limit", () => {
+  const document = "[x](#wl-missing)\n".repeat(150_000);
+  const errors = checkWorktreeCaseAnchors(pathname, document);
+  assert.equal(errors.length, 150_000);
+  assert.equal(errors.at(-1)?.startsWith(pathname + ":150000: "), true);
 });

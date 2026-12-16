@@ -148,42 +148,68 @@ await test("CLI reports duplicate case anchors, cross-document targets, and a mo
     assert.equal(single.stdout + single.stderr, "");
   });
 
-  await t.test("validates only links resolving to the catalog", async () => {
-    for (const [file, target] of [
-      ["docs/guide.md", "worktree-lifecycle-cases.md"],
-      ["rules/_template.md", "../docs/worktree-lifecycle-cases.md"],
-      ["research/nested/guide.md", "../../docs/worktree-lifecycle-cases.md"],
-    ] as const) {
+  await t.test(
+    "reports cross-document fragments once and resolves them from the linking file",
+    async () => {
+      const catalogLink = "../../docs/worktree-lifecycle-cases.md";
+      await mkdir(path.join(repo, "research/docs"));
       await writeFile(
-        path.join(repo, file),
-        `[valid](${target}#wl-example "title")\n[local](#wl-missing)\n[unrelated](other/${target.split("/").at(-1)}#wl-missing)\n[broken]: ${target}#wl-missing\n`,
+        path.join(repo, "research/docs/worktree-lifecycle-cases.md"),
+        '# Other page\n\n<a name="WL-example"></a>\n',
       );
-      git("add", file);
-    }
-    const external = check();
-    assert.equal(external.status, 1, external.stderr + external.stdout);
-    const diagnostics = external.stderr
-      .split("\n")
-      .filter((line) => line.includes("worktree-case"));
-    assert.deepEqual(
-      diagnostics.map((line) => line.split(":")[0]),
-      ["docs/guide.md", "research/nested/guide.md", "rules/_template.md"],
-    );
-    assert.ok(
-      diagnostics.every(
-        (line) => line.includes(":4:") && line.includes("unknown anchor wl-missing"),
-      ),
-    );
-  });
+      const guide = "research/nested/guide.md";
+      await writeFile(
+        path.join(repo, guide),
+        [
+          "[valid](<" + catalogLink + '#wl-example> "title")',
+          "[wrong-case](<" + catalogLink + "#WL-example>)",
+          "[broken]: " + catalogLink + "#wl-missing",
+          "[same basename](../docs/worktree-lifecycle-cases.md#WL-example)",
+          "",
+        ].join("\n"),
+      );
+      git("add", "research");
+      const regular = check();
+      assert.equal(regular.status, 0, regular.stderr + regular.stdout);
+      assert.equal(regular.stderr + regular.stdout, "");
+      const links = spawnSync(process.execPath, ["tools/lint-checks/docs-links.ts"], {
+        cwd: repo,
+        encoding: "utf8",
+      });
+      assert.equal(links.status, 1, links.stderr + links.stdout);
+      assert.deepEqual(
+        (links.stderr + regular.stderr)
+          .trim()
+          .split("\n")
+          .map((line) => line.split(":").slice(0, 2))
+          .sort((left, right) => Number(left[1]) - Number(right[1])),
+        [
+          [guide, "2"],
+          [guide, "3"],
+        ],
+      );
+      assert.match(links.stderr, /use (?:the explicit anchor )?#wl-example\b/iu);
+    },
+  );
 
-  await t.test("reports the configured path when the catalog is moved", async () => {
-    await rename(path.join(repo, catalog), path.join(repo, "docs/renamed.md"));
-    const missing = check();
-    assert.equal(missing.status, 1, missing.stderr + missing.stdout);
-    assert.equal(missing.stderr.trim().split("\n").length, 1);
-    assert.match(
-      missing.stderr,
-      /^docs\/worktree-lifecycle-cases\.md:1: swarmready-check\(worktree-case\): missing catalog\. Update worktreeCaseCatalogPath in tools\/check\.ts/u,
-    );
-  });
+  await t.test(
+    "names moved case catalogs whether the configured path is missing, empty, or a stub",
+    async () => {
+      await rename(path.join(repo, catalog), path.join(repo, "docs/renamed.md"));
+      await writeFile(path.join(repo, "docs/another.md"), caseBlock);
+      for (const stub of [undefined, "", "# Catalog moved\n\n[New path](renamed.md).\n"]) {
+        if (stub !== undefined) await writeFile(path.join(repo, catalog), stub);
+        const missing = check();
+        assert.equal(missing.status, 1, missing.stderr + missing.stdout);
+        assert.equal(missing.stderr.trim().split("\n").length, 1);
+        assert.match(
+          missing.stderr,
+          /^docs\/worktree-lifecycle-cases\.md:1: swarmready-check\(worktree-case\):/u,
+        );
+        assert.match(missing.stderr, /docs\/renamed\.md/u);
+        assert.match(missing.stderr, /docs\/another\.md/u);
+        assert.match(missing.stderr, /worktreeCaseCatalogPath/u);
+      }
+    },
+  );
 });

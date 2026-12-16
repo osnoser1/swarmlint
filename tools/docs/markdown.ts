@@ -1,6 +1,14 @@
+import path from "node:path";
+
 export interface Reference {
   value: string;
   line: number;
+}
+
+interface Fence {
+  line: number;
+  marker: string;
+  end?: number;
 }
 
 interface Document {
@@ -8,6 +16,8 @@ interface Document {
   uncertainAnchors: boolean;
   links: Reference[];
   commands: Reference[];
+  prose: Reference[];
+  fences: Fence[];
 }
 
 const inlineCode = /(?<!`)(`+)(?!`)(.*?)\1(?!`)/gu;
@@ -134,9 +144,11 @@ export function readMarkdown(source: string): Document {
     uncertainAnchors: false,
     links: [],
     commands: [],
+    prose: [],
+    fences: [],
   };
-  const content = { prose: [] as Reference[], labels: new Set<string>(), headings: [] as string[] };
-  let fence: string | undefined;
+  const content = { prose: document.prose, labels: new Set<string>(), headings: [] as string[] };
+  let fence: Fence | undefined;
   let inComment = false;
   const code = { continuation: [] as string[] };
   let previous = "";
@@ -150,10 +162,13 @@ export function readMarkdown(source: string): Document {
     let value = continued === undefined ? raw : "CODE" + raw.slice(continued.length);
     const marker = inComment ? undefined : fenceMarker.exec(value)?.[1];
     if (fence !== undefined) {
-      if (marker?.startsWith(fence) === true && value.trim() === marker) fence = undefined;
-      else document.commands.push({ value, line });
+      if (marker?.startsWith(fence.marker) === true && value.trim() === marker) {
+        fence.end = line;
+        fence = undefined;
+      } else document.commands.push({ value, line });
     } else if (marker !== undefined) {
-      fence = marker;
+      fence = { line, marker };
+      document.fences.push(fence);
       previous = "";
     } else if (!inComment && /^(?: {4}| {0,3}\t)/u.test(value)) {
       document.commands.push({ value, line });
@@ -294,12 +309,12 @@ function readContent(
   else if (/^ {0,3}(?:=+|-+)\s*$/u.test(value) && previous.trim() !== "") {
     headings.push(previous);
   }
-  readHtmlAnchors(document, value);
+  readHtmlReferences(document, value, line);
   prose.push({ value, line });
   return false;
 }
 
-function readHtmlAnchors(document: Document, value: string): void {
+function readHtmlReferences(document: Document, value: string, line: number): void {
   for (const [, element = "", attrs = ""] of value
     .replaceAll(inlineCode, "")
     .matchAll(/<([a-z][\w:-]*)(\s+(?:"[^"]*"|'[^']*'|[^'">])*)>/giu)) {
@@ -307,6 +322,14 @@ function readHtmlAnchors(document: Document, value: string): void {
       /\s+([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/gu,
     )) {
       const anchor = double ?? single ?? bare;
+      if (
+        element.toLowerCase() === "a" &&
+        name.toLowerCase() === "href" &&
+        anchor !== undefined &&
+        anchor !== ""
+      ) {
+        document.links.push({ value: decodeEntities(anchor), line });
+      }
       if (
         anchor !== undefined &&
         anchor !== "" &&
@@ -317,5 +340,33 @@ function readHtmlAnchors(document: Document, value: string): void {
         else document.anchors.add(decodeEntities(anchor));
       }
     }
+  }
+}
+
+export function resolveDocLink(
+  file: string,
+  value: string,
+): { target: string; fragment: string | undefined } | undefined {
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(value) || value.startsWith("[")) return undefined;
+  const [raw = "", fragment] = value.split(/#(.*)/su);
+  const decoded = decode(raw.split("?")[0] ?? "");
+  const target =
+    decoded === ""
+      ? file
+      : path.posix
+          .normalize(
+            decoded.startsWith("/")
+              ? decoded.slice(1)
+              : path.posix.join(path.posix.dirname(file), decoded),
+          )
+          .replace(/\/$/u, "");
+  return { target, fragment: fragment === undefined ? undefined : decode(fragment) };
+}
+
+function decode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
   }
 }

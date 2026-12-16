@@ -2,6 +2,15 @@ import { lstat, readFile, readdir, readlink } from "node:fs/promises";
 import path from "node:path";
 
 import { parseOptions, printReport, reportCliError, singleLine } from "./diagnostic.ts";
+import { readMarkdown, resolveDocLink } from "./docs/markdown.ts";
+import {
+  checkWorktreeCaseProse,
+  inspectWorktreeCases,
+  isWorktreeCaseFragment,
+  worktreeCaseCatalogPath,
+  worktreeCaseLinkFix,
+  worktreeCaseProblem,
+} from "./docs/worktree-cases.ts";
 import { gitFiles, repositoryRoot } from "./git.ts";
 import { checkPrBody } from "./pr-body.ts";
 import { syncPresets } from "./presets.ts";
@@ -12,7 +21,6 @@ import { checkTrackedPaths } from "./schema/privacy-paths.ts";
 
 const usage = "node tools/check.ts [--full] [--json] [--pr-body <file>] [--pr-sections <file>]";
 const categoryLimit = 10;
-const worktreeCaseCatalogPath = "docs/worktree-lifecycle-cases.md";
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -119,7 +127,7 @@ async function readTracked(root: string, pathname: string) {
 }
 
 async function checkDocumentation(root: string, version: string): Promise<string[]> {
-  const docPaths = (await readdir(path.join(root, "docs")))
+  const docPaths = ((await readdir(path.join(root, "docs")).catch(ignoreMissing)) ?? [])
     .filter((name) => name.endsWith(".md"))
     .map((name) => `docs/${name}`);
   docPaths.push("packages/swarmready/README.md");
@@ -129,214 +137,71 @@ async function checkDocumentation(root: string, version: string): Promise<string
       .map(async (pathname) => ({ pathname, contents: await readFile(path.join(root, pathname)) })),
   );
   const catalog = files.find(({ pathname }) => pathname === worktreeCaseCatalogPath);
-  const contents =
+  const source =
     catalog?.contents.toString("utf8") ??
-    (await readFile(path.join(root, worktreeCaseCatalogPath), "utf8").catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-        return undefined;
-      },
-    ));
+    (await readFile(path.join(root, worktreeCaseCatalogPath), "utf8").catch(ignoreMissing));
   const errors = checkDocVersions(files, version);
-  if (contents === undefined) {
-    errors.push(
-      worktreeCaseProblem(
-        worktreeCaseCatalogPath,
-        1,
-        "missing catalog. Update worktreeCaseCatalogPath in tools/check.ts to the new catalog path, or restore the catalog here.",
-      ),
-    );
+  const document = readMarkdown(source ?? "");
+  const cases = inspectWorktreeCases(worktreeCaseCatalogPath, source ?? "", document);
+  if (cases.anchors.size === 0) {
+    const moved = await findMovedCatalogs(root);
+    const problem = source === undefined ? "missing catalog" : "no WL- case blocks here";
+    const fix =
+      moved.length === 0
+        ? "Restore a catalog with WL- case blocks here, or update worktreeCaseCatalogPath in tools/docs/worktree-cases.ts."
+        : `Found WL- case blocks in ${moved.map((file) => JSON.stringify(file)).join(", ")}. Set worktreeCaseCatalogPath in tools/docs/worktree-cases.ts to the catalog's new path.`;
+    const firstCaseError = cases.errors[0];
+    if (moved.length === 0 && firstCaseError !== undefined) {
+      errors.push(firstCaseError);
+      return errors;
+    }
+    errors.push(worktreeCaseProblem(worktreeCaseCatalogPath, 1, `${problem}. ${fix}`));
     return errors;
   }
-  const otherPaths = await Promise.all(
-    ["docs", "rules", "research"].map(async (dir) => {
-      const entries = await readdir(path.join(root, dir), {
-        recursive: true,
-        withFileTypes: true,
-      }).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-        return [];
-      });
-      return entries
-        .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-        .map((entry) =>
-          path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"),
-        );
-    }),
+  return errors.concat(
+    checkWorktreeCaseAnchors(worktreeCaseCatalogPath, source ?? "", document, cases),
   );
-  const readDocs = new Map(files.map(({ pathname, contents }) => [pathname, contents]));
-  const otherDocs = await Promise.all(
-    otherPaths
-      .flat()
-      .filter((pathname) => pathname !== worktreeCaseCatalogPath)
-      .sort()
-      .map(async (pathname) => ({
-        pathname,
-        contents: (readDocs.get(pathname) ?? (await readFile(path.join(root, pathname)))).toString(
-          "utf8",
-        ),
-      })),
-  );
-  return [...errors, ...checkWorktreeCaseAnchors(worktreeCaseCatalogPath, contents, otherDocs)];
 }
 
-const caseHeading = /^(#{1,6}) WL-/u;
-const caseSlug = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
-const caseAnchor = /^<a name="(wl-[a-z][a-z0-9]*(?:-[a-z0-9]+)*)"><\/a>$/u;
-const proseCaseId = /(?<![\w-])WL-([a-zA-Z0-9][\w-]*)/gu;
-const fenceMarker = /^ {0,3}(`{3,}|~{3,})/u;
-
-// A destination stops at brackets so an incomplete link cannot consume the next link.
-const caseDestination =
-  /([^\s()[\]#<>]*)#(wl-[^\s()[\]<>]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*/u;
-const inlineCaseLink = new RegExp(
-  /\]\([ \t]*/u.source + caseDestination.source + /\)/u.source,
-  "giu",
-);
-const referenceCaseLink = new RegExp(
-  /^ {0,3}\[[^[\]]+\]:[ \t]*/u.source + caseDestination.source + "$",
-  "iu",
-);
-
-function worktreeCaseProblem(pathname: string, line: number, problem: string): string {
-  return `${pathname}:${line}: swarmready-check(worktree-case): ${problem}`;
+function ignoreMissing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
 }
 
-function markdownLines(contents: string): (string | undefined)[] {
-  let fence: string | undefined;
-  return contents.split(/\r?\n/u).map((line) => {
-    const marker = fenceMarker.exec(line)?.[1];
-    if (fence !== undefined) {
-      if (marker?.startsWith(fence) === true && line.trim() === marker) fence = undefined;
-      return undefined;
-    }
-    fence = marker;
-    return marker === undefined ? line : undefined;
-  });
-}
-
-function worktreeHeadingSlug(line: string): string | undefined {
-  const [, slug = "", title = ""] = /^#{1,6} WL-(\S+)[ \t]+(\S.*)$/u.exec(line) ?? [];
-  return caseSlug.test(slug) && !/^#+[ \t]*$/u.test(title) ? slug : undefined;
-}
-
-function anchorLine(anchor: string): string {
-  return `<a name="${anchor}"></a>`;
-}
-
-function caseBlock(anchor: string): string {
-  return `'${anchorLine(anchor)}' and a blank line above '### WL-${anchor.slice(3)} <title>'.`;
-}
-
-interface CaseDocument {
-  pathname: string;
-  contents: string;
+async function findMovedCatalogs(root: string): Promise<string[]> {
+  const candidates = gitFiles(root, ["--cached", "--others", "--exclude-standard", "--deduplicate"])
+    .filter((file) => /\.md$/iu.test(file) && file !== worktreeCaseCatalogPath)
+    .sort();
+  const moved: string[] = [];
+  for (const file of candidates) {
+    const source = (await readTracked(root, file))?.contents.toString("utf8");
+    if (source?.includes('<a name="wl-') !== true || !source.includes(" WL-")) continue;
+    if (inspectWorktreeCases(file, source, readMarkdown(source)).anchors.size !== 0)
+      moved.push(file);
+  }
+  return moved;
 }
 
 export function checkWorktreeCaseAnchors(
   pathname: string,
   contents: string,
-  otherDocs: CaseDocument[] = [],
+  document = readMarkdown(contents),
+  cases = inspectWorktreeCases(pathname, contents, document),
 ): string[] {
-  const lines = markdownLines(contents);
-  const anchors = new Map<string, number>();
-  const caseIds = new Set<string>();
-  const errors: string[] = [];
-
-  for (const [index, line] of lines.entries()) {
-    if (line === undefined) continue;
-    const prefix = (problem: string) => worktreeCaseProblem(pathname, index + 1, problem);
-    const heading = caseHeading.exec(line)?.[1];
-    if (heading !== undefined) {
-      const slug = worktreeHeadingSlug(line);
-      if (slug === undefined) {
-        errors.push(
-          prefix(`expected '${heading} WL-<case-slug> <title>' with a lowercase case slug.`),
-        );
-      } else {
-        caseIds.add(slug);
-        const expected = anchorLine(`wl-${slug}`);
-        if (lines[index - 2] !== expected || lines[index - 1] !== "") {
-          errors.push(
-            prefix(`expected '${expected}' followed by a blank line above this heading.`),
-          );
-        }
-      }
-    }
-
-    const anchor = caseAnchor.exec(line)?.[1];
-    if (anchor === undefined) continue;
-    const slug = worktreeHeadingSlug(lines[index + 2] ?? "");
-    if (lines[index + 1] !== "" || slug !== anchor.slice(3)) {
-      errors.push(
-        prefix(
-          `orphan anchor ${anchor}. Add a blank line followed by '### WL-${anchor.slice(3)} <title>' immediately below it.`,
-        ),
-      );
+  const errors = cases.errors.concat(checkWorktreeCaseProse(pathname, document, cases.ids));
+  for (const { value, line } of document.links) {
+    const resolved = resolveDocLink(pathname, value);
+    if (
+      resolved?.target !== pathname ||
+      resolved.fragment === undefined ||
+      !isWorktreeCaseFragment(resolved.fragment)
+    )
       continue;
-    }
-    const first = anchors.get(anchor);
-    if (first === undefined) anchors.set(anchor, index + 1);
-    else
+    const fix = worktreeCaseLinkFix(resolved.fragment, cases.anchors);
+    if (fix !== undefined)
       errors.push(
-        prefix(
-          `duplicate anchor ${anchor} (first at line ${first}). Give the new case its own slug and update its links.`,
-        ),
+        worktreeCaseProblem(pathname, line, `unknown anchor ${resolved.fragment}. ${fix}`),
       );
-  }
-
-  for (const [index, line] of lines.entries()) {
-    if (line === undefined || caseHeading.test(line)) continue;
-    for (const [, slug = ""] of line.matchAll(proseCaseId)) {
-      if (caseIds.has(slug)) continue;
-      const expected = caseSlug.test(slug) ? slug : "<case-slug>";
-      errors.push(
-        worktreeCaseProblem(
-          pathname,
-          index + 1,
-          `unknown case WL-${slug}. Use an existing case ID or add ${caseBlock(`wl-${expected}`)}`,
-        ),
-      );
-    }
-  }
-
-  errors.push(...checkWorktreeCaseLinks(pathname, pathname, lines, anchors));
-  const basename = path.posix.basename(pathname);
-  for (const doc of otherDocs) {
-    if (!doc.contents.includes(basename) || !/#wl-/iu.test(doc.contents)) continue;
-    errors.push(
-      ...checkWorktreeCaseLinks(doc.pathname, pathname, markdownLines(doc.contents), anchors),
-    );
-  }
-  return errors;
-}
-
-function checkWorktreeCaseLinks(
-  pathname: string,
-  catalogPath: string,
-  lines: (string | undefined)[],
-  anchors: ReadonlyMap<string, number>,
-): string[] {
-  const errors: string[] = [];
-  const folder = path.posix.dirname(pathname);
-  for (const [index, line] of lines.entries()) {
-    if (line === undefined || !/#wl-/iu.test(line)) continue;
-    const reference = referenceCaseLink.exec(line);
-    const links = reference === null ? line.matchAll(inlineCaseLink) : [reference];
-    for (const [, target = "", anchor = ""] of links) {
-      if (anchors.has(anchor) || target.includes(":") || target.startsWith("//")) continue;
-      const resolved = target === "" ? pathname : path.posix.resolve("/", folder, target).slice(1);
-      if (resolved !== catalogPath) continue;
-      const slug = anchor.slice(3).toLowerCase();
-      const expected = caseSlug.test(slug) ? `wl-${slug}` : "wl-<case-slug>";
-      errors.push(
-        worktreeCaseProblem(
-          pathname,
-          index + 1,
-          `unknown anchor ${anchor}. Link to a case with an explicit lowercase anchor, or add ${caseBlock(expected)}`,
-        ),
-      );
-    }
   }
   return errors;
 }
