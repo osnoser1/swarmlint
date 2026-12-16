@@ -435,3 +435,64 @@ await test("requires a fragment for package contents and resolved build inputs",
     else rmSync(path.join(root, file));
   }
 });
+
+await test("corrects a pending fragment through supersedes", (t) => {
+  const { root, git, write, commit, ok, fails } = fixture(t);
+  const original = ok("--add", "minor", "Changed", "The strict preset no longer enables it.");
+  const other = ok("--add", "patch", "Fixed", "Repair release output.");
+  commit();
+  write(original, "---\nbump: minor\nsection: Changed\n---\n\n- Edited in place instead.\n");
+  git("add", "--", original);
+  fails(/pending fragment edited.*changes:add --supersedes/u, "--base", "HEAD");
+  git("restore", "--staged", "--worktree", "--", original);
+  fails(
+    /changes\/missing\.md: not a pending fragment/u,
+    "--add",
+    "--supersedes",
+    "changes/missing.md",
+    "patch",
+    "Fixed",
+    "Repair release output.",
+  );
+  const amend = ok(
+    "--add",
+    "--supersedes",
+    original,
+    "minor",
+    "Changed",
+    "No preset enables the rule.",
+  );
+  assert.match(
+    readFileSync(path.join(root, amend), "utf8"),
+    new RegExp(`^supersedes: ${original}$`, "mu"),
+  );
+  git("add", "--", amend);
+  assert.equal(ok("--base", "HEAD"), "");
+  commit();
+
+  assert.equal(ok("--prepare"), "0.3.0");
+  const changelog = readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /- No preset enables the rule\./u);
+  assert.doesNotMatch(changelog, /no longer enables/u);
+  assert.match(changelog, /- Repair release output\./u);
+  const status = runCommand("git", ["status", "--porcelain"], root);
+  assert.deepEqual(
+    status.stdout.trimEnd().split("\n").sort(),
+    ["M  CHANGELOG.md", `D  ${amend}`, `D  ${original}`, `D  ${other}`, `M  ${manifest}`].sort(),
+  );
+  assert.equal(ok("--base", "HEAD"), "");
+});
+
+await test("rejects a supersedes target that is not pending", (t) => {
+  const { root, git, write, fails } = fixture(t);
+  mkdirSync(path.join(root, "changes"));
+  const file = "changes/amend.md";
+  for (const target of ["changes/missing.md", file, "README.md"]) {
+    write(
+      file,
+      `---\nbump: patch\nsection: Fixed\nsupersedes: ${target}\n---\n\n- Repair release output.\n`,
+    );
+    git("add", "--", file);
+    fails(/supersedes/u, "--base", "HEAD");
+  }
+});

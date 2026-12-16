@@ -55,6 +55,17 @@ fragments appear first; fragments in each group are ordered by filename.
 After staging the fragment, check with
 `node tools/release-fragments.ts --base origin/main`.
 
+Merged fragments are never edited in place. To correct the wording of a
+pending fragment before release, add a superseding fragment in a new PR:
+
+```sh
+pnpm changes:add --supersedes changes/<name>.md minor Changed "Corrected release note."
+```
+
+The new fragment records `supersedes: changes/<name>.md`; `--prepare` uses its
+bump, section, and bullets in place of the superseded fragment and consumes
+both. If two fragments supersede the same one, both replace it.
+
 ## Tag releases
 
 Ship a release whenever `main` contains a releasable change.
