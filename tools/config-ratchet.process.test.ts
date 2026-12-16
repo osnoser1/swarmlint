@@ -580,7 +580,7 @@ void test("prints one line per applied exception fragment", async (t) => {
     mixed.stdout,
     applied(`${allowlist}/b.json`, changes[1] ?? [], "Allow the second scope.").stdout,
   );
-  assert.equal(mixed.stderr.trimEnd().split("\n").length, 1, mixed.stderr);
+  assert.match(mixed.stderr, /^[^\n\r\u0085\u2028\u2029]+\n$/u);
   assert.ok(mixed.stderr.includes(JSON.stringify(changes[0])));
   await commit(cwd, { [`${allowlist}/a.json`]: { change: changes[0], reason: separated } });
   const both = check(cwd);
