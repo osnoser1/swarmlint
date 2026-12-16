@@ -13,7 +13,8 @@ import { join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  atomicWrite,
+  recordBytes,
+  writeRecord,
   fingerprint,
   currentOwner,
   hostId,
@@ -46,11 +47,10 @@ import {
   subdir,
   type Binding,
 } from "./layout.ts";
-import { manifestFor, MAX_RECORD_BYTES } from "./records.ts";
+import { manifestFor, MAX_MANIFEST_BYTES } from "./records.ts";
 import { locked, reserve, RUN_ID, STAGE, type Effects, type Outcome } from "./reservation.ts";
 import type {
   CommittedRun,
-  DurableRunOptions,
   EvidenceManifestV2,
   EvidenceStore,
   EvidenceWarning,
@@ -90,12 +90,35 @@ function summary(m: EvidenceManifestV2) {
 }
 
 function pointer(base: string, kind: string, key: string, id: string, data: object) {
-  atomicWrite(join(subdir(base, "links", kind, key), id + ".json"), JSON.stringify(data), "create");
+  writeRecord(join(subdir(base, "links", kind, key), id + ".json"), JSON.stringify(data), "create");
+}
+
+const PIN_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}-[a-f0-9]{8}$/u;
+
+// A receipt can only restore the initial pin for this one run. Check its
+// identity before creating any paths or pointers during recovery.
+function validatePin(value: unknown, id: string): void {
+  if (value === null) return;
+  const pin = value as Partial<PinRecord> | undefined;
+  if (
+    pin?.version !== 1 ||
+    typeof pin.pinId !== "string" ||
+    !PIN_ID.test(pin.pinId) ||
+    !Array.isArray(pin.runIds) ||
+    pin.runIds.length !== 1 ||
+    pin.runIds[0] !== id
+  )
+    throw new ToolError(
+      "EVIDENCE_RECOVERY_REQUIRED",
+      "Invalid planned pin for " + id + ".",
+      "swarmready evidence reconcile --apply",
+    );
 }
 
 // Publish the remaining immutable pointers and the planned pin. Every write is
 // no-clobber, so a retry that completes a crashed attempt repeats it safely.
 function index(base: string, m: EvidenceManifestV2, pin: PinRecord | null, recovering: boolean) {
+  validatePin(pin, m.runId);
   const record = summary(m);
   const { runId: id, producer, source } = m;
   if (recovering) pointer(base, "by-day", day(id), id, record);
@@ -108,7 +131,7 @@ function index(base: string, m: EvidenceManifestV2, pin: PinRecord | null, recov
     pointer(base, "worktree", hash, id, record);
     const meta = join(base, "links/worktree", hash, ".worktree.json");
     if (!present(meta))
-      atomicWrite(
+      writeRecord(
         meta,
         JSON.stringify({ version: 1, path: source.worktree, goneObservedAt: null }),
         "create",
@@ -121,12 +144,12 @@ function index(base: string, m: EvidenceManifestV2, pin: PinRecord | null, recov
   const cr = source.initialChangeRequest;
   if (cr !== null) {
     const path = join(subdir(base, "links", "change-request", cr), id + ".json");
-    if (atomicWrite(path, JSON.stringify({ ...record, linkedAt: m.createdAt }), "create"))
+    if (writeRecord(path, JSON.stringify({ ...record, linkedAt: m.createdAt }), "create"))
       created.push(path);
   }
   if (pin) {
     const path = join(subdir(base, "pins"), pin.pinId + ".json");
-    if (atomicWrite(path, JSON.stringify(pin), "create")) created.push(path);
+    if (writeRecord(path, JSON.stringify(pin), "create")) created.push(path);
   }
   if ((cr !== null || pin) && !present(join(base, "runs", id, "manifest.json"))) {
     for (const path of created) rmSync(path, { force: true });
@@ -199,8 +222,39 @@ function changeRequestId(options: PutOptions): string | null {
   return kind + "-" + suffix;
 }
 
-function validate(config: StoreConfig, options: PutOptions, paths: string[] | undefined) {
-  const { producer, pin } = options;
+function validate(state: State, options: PutOptions, paths: string[] | undefined) {
+  const { config, binding, root } = state;
+  const { producer, pin: input, approvalReason } = options;
+  const pin =
+    input === undefined ? undefined : { ref: input.ref, reason: input.reason, days: input.days };
+  const changeRequest = changeRequestId(options);
+  const metadata = describe(options, binding, config, root, changeRequest);
+  // Measure escaped UTF-8 together. Reserve space for the generated IDs,
+  // timestamps, field names and receipt reference in the publication intent.
+  const fields = JSON.stringify([
+    binding.repo,
+    producer,
+    changeRequest,
+    metadata.actor,
+    pin,
+    approvalReason,
+  ]);
+  if (Buffer.byteLength(fields) > recordBytes - 4096)
+    refuse(
+      "EVIDENCE_INVALID_INPUT",
+      "Evidence metadata exceeds the small record limit.",
+      "Shorten the pin, actor and approval fields or store large text in evidence files.",
+    );
+
+  if (
+    options.extensions !== undefined &&
+    Buffer.byteLength(JSON.stringify(options.extensions)) > MAX_MANIFEST_BYTES
+  )
+    refuse(
+      "EVIDENCE_INVALID_INPUT",
+      "Extension metadata exceeds the manifest limit.",
+      "Store large extension data in evidence files.",
+    );
   if (!PRODUCER.test(producer) || producer.length > 255)
     usage(
       "Invalid producer " + JSON.stringify(producer) + ".",
@@ -224,7 +278,7 @@ function validate(config: StoreConfig, options: PutOptions, paths: string[] | un
   )
     usage("Invalid run limit.", "Set maxBytes to nonnegative integer bytes within the ceiling.");
   if (paths?.length === 0) usage("No input files.", "Supply at least one regular file.");
-  return { limit, changeRequest: changeRequestId(options) };
+  return { limit, changeRequest, metadata, producer, pin, approvalReason };
 }
 
 function canonical(value: unknown): unknown {
@@ -239,7 +293,7 @@ function canonical(value: unknown): unknown {
 }
 
 function plan(
-  pin: NonNullable<DurableRunOptions["pin"]>,
+  pin: { ref: string; reason: string; days: number | null | undefined },
   host: string,
   now: number,
   id: string,
@@ -270,8 +324,8 @@ function snapshotResult(value: unknown): { json: string; copy: unknown } {
   }
   refuse(
     "EVIDENCE_INVALID_INPUT",
-    "Keyed producer result does not survive JSON.",
-    "Return null, booleans, finite numbers, strings, arrays or plain objects, or omit idempotencyKey.",
+    "Keyed results reject null-prototype objects, -0, Date and lossy toJSON methods or getters.",
+    "Return data that round-trips through JSON unchanged, or omit idempotencyKey.",
   );
 }
 
@@ -355,11 +409,17 @@ async function write<T>(
 ): Promise<CommittedRun & { result: T }> {
   const { root, config, hooks, binding } = state;
   const { repo } = binding;
-  const { limit, changeRequest } = validate(config, options, paths);
-  const { idempotencyKey: key, signal, producer } = options;
+  const { idempotencyKey: key, signal } = options;
   cancelled(signal);
   checkDir(root);
-  const metadata = describe(options, binding, config, root, changeRequest);
+  const {
+    limit,
+    changeRequest,
+    metadata,
+    producer,
+    pin: requestedPin,
+    approvalReason,
+  } = validate(state, options, paths);
   const requested =
     paths === undefined ? undefined : resolve(options.base ?? metadata.source.worktree ?? ".");
   // Inspect and copy through the real path, so a symlinked base cannot hide it.
@@ -367,7 +427,7 @@ async function write<T>(
   const approved = putBase !== undefined && options.approveSensitive === true;
   if (
     approved &&
-    (paths?.length !== 1 || !named(putBase, paths[0]) || !(options.approvalReason ?? "").trim())
+    (paths?.length !== 1 || !named(putBase, paths[0]) || !(approvalReason ?? "").trim())
   )
     usage(
       "Invalid sensitivity approval.",
@@ -389,18 +449,18 @@ async function write<T>(
         repo,
         metadata,
         producer,
-        options.pin
+        requestedPin
           ? {
-              ref: options.pin.ref,
-              reason: options.pin.reason,
-              days: options.pin.days === undefined ? 180 : options.pin.days,
+              ref: requestedPin.ref,
+              reason: requestedPin.reason,
+              days: requestedPin.days === undefined ? 180 : requestedPin.days,
             }
           : null,
         limit,
         options.commitOnError === true,
         options.extensions ?? {},
         approved,
-        approved ? options.approvalReason : null,
+        approved ? approvalReason : null,
         putBase ?? null,
         requested === undefined
           ? null
@@ -451,7 +511,7 @@ async function write<T>(
     mkdirSync(stage, { mode: 0o700 });
     const stageDir = identity(stage);
     const dir = subdir(stage, "files");
-    atomicWrite(join(stage, ".owner.json"), JSON.stringify(owner), "create");
+    writeRecord(join(stage, ".owner.json"), JSON.stringify(owner), "create");
     await hooks.checkpoint?.("stage");
     const extensions: Record<string, unknown> = { ...options.extensions };
     const sources =
@@ -510,13 +570,13 @@ async function write<T>(
       class: "durable",
       createdAt: new Date(now).toISOString(),
       retention: { policy: "default", maxBytesOverride: options.maxBytes ?? null },
-      sensitivityOverride: { approved, reason: approved ? (options.approvalReason ?? null) : null },
+      sensitivityOverride: { approved, reason: approved ? (approvalReason ?? null) : null },
       ...content,
       extensions,
     };
-    const pin = options.pin ? plan(options.pin, host, now, id, metadata.actor) : null;
+    const pin = requestedPin ? plan(requestedPin, host, now, id, metadata.actor) : null;
     const json = JSON.stringify(manifest);
-    if (Buffer.byteLength(json) > MAX_RECORD_BYTES)
+    if (Buffer.byteLength(json) > MAX_MANIFEST_BYTES)
       refuse(
         "EVIDENCE_INVALID_INPUT",
         "Evidence manifest exceeds the record limit.",
@@ -532,7 +592,7 @@ async function write<T>(
     flush(committed);
     await hooks.checkpoint?.("manifest");
     cancelled(signal);
-    atomicWrite(
+    writeRecord(
       join(stage, ".intent.json"),
       JSON.stringify({
         version: 1,
@@ -550,7 +610,7 @@ async function write<T>(
     reservation?.plan({ stage: stageName, ...planned });
     const record = summary(manifest);
     recorded = id;
-    atomicWrite(
+    writeRecord(
       join(subdir(base, "status-deltas"), id + ".json"),
       JSON.stringify({ ...record, stage: stageName }),
       "create",

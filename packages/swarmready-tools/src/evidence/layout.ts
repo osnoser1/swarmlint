@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import {
-  atomicWrite,
+  writeRecord,
   fingerprint,
   gitContext,
   originUrl,
@@ -275,7 +275,7 @@ export function repoDir(root: string, repo: string): string {
         "Repository key " + repo + " is a prefix of another repository key.",
         "Open the longer repository key instead.",
       );
-    atomicWrite(marker, JSON.stringify({ version: 1, repo }), "create");
+    writeRecord(marker, JSON.stringify({ version: 1, repo }), "create");
   }
   let marked: unknown;
   try {

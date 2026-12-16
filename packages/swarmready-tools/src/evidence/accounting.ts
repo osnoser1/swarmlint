@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { opendirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { atomicWrite, isTimestamp, ToolError, uuidv7 } from "../shared/index.ts";
+import { writeRecord, isTimestamp, ToolError, uuidv7 } from "../shared/index.ts";
 import { flush, present, subdir } from "./layout.ts";
 import { record, invalidRecord } from "./records.ts";
 import { locked, RUN_ID, STAGE } from "./reservation.ts";
@@ -32,7 +32,7 @@ export function recordCounters(base: string, counters: ReadonlyMap<string, numbe
   for (const [name, value] of counters)
     if (value > 0) {
       const eventId = uuidv7();
-      atomicWrite(
+      writeRecord(
         join(subdir(base, "diagnostics"), eventId + ".json"),
         JSON.stringify({ version: 1, eventId, name, value, createdAt: new Date().toISOString() }),
         "create",
@@ -155,7 +155,7 @@ function names(dir: string, limit: number): string[] {
   try {
     for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
       if (found.length >= limit) break;
-      // Skip atomicWrite temporaries, which start with a dot.
+      // Skip writeRecord temporaries, which start with a dot.
       if (!entry.name.startsWith(".") && entry.name.endsWith(".json")) found.push(entry.name);
     }
   } finally {
@@ -165,8 +165,8 @@ function names(dir: string, limit: number): string[] {
 }
 
 /**
- * Whether the deletion journal may still restore a run. A journal this version
- * cannot read protects every run.
+ * An unreadable journal stops recovery. An entry with unknown scope
+ * keeps every run protected until reconciliation resolves it.
  */
 export function journaled(base: string): (runId: string) => boolean {
   const journal = read<{ entries: unknown[] }>(join(base, "gc.pending.json"), (j) =>
@@ -281,7 +281,7 @@ export function fold(
     !producerCounts(next.byProducer)
   )
     invalidRecord(path);
-  atomicWrite(path, JSON.stringify(next));
+  writeRecord(path, JSON.stringify(next));
   for (const id of next.folded) removeDelta(base, id);
   for (const id of next.foldedEvents) removeEvent(diagnostics, id);
   flush(deltas);
@@ -304,7 +304,7 @@ export function requestPrune(base: string, now = Date.now()): boolean {
       : read<{ createdAt: string }>(join(dir, latest), (r) => isTimestamp(r.createdAt));
   if (request !== undefined && now - Date.parse(request.createdAt) < PRUNE_INTERVAL_MS)
     return false;
-  return atomicWrite(
+  return writeRecord(
     join(dir, String(sequence + 1).padStart(12, "0") + ".json"),
     JSON.stringify({ version: 1, sequence: sequence + 1, createdAt: new Date(now).toISOString() }),
     "create",
