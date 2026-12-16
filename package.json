@@ -15,9 +15,9 @@
     "research:rule-timing": "node tools/research/rule-timing.ts",
     "research:inventory": "node tools/research/inventory.ts",
     "research:gap": "node tools/research/gap.ts",
-    "build": "pnpm --filter @swarm-ax/swarmready run build",
+    "build": "pnpm --filter \"./packages/*\" run build",
     "presets:generate": "node tools/presets.ts",
-    "test:pack": "SWARMREADY_PACK_IT=1 node --test tools/pack.process.test.ts",
+    "test:pack": "SWARMREADY_PACK_IT=1 node --test tools/pack.process.test.ts tools/tools-pack.process.test.ts",
     "precommit": "node tools/release-fragments.ts --base origin/main && pnpm format:check && pnpm check && pnpm lint && pnpm test && pnpm test:pack"
   },
   "devDependencies": {

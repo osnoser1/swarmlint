@@ -1,0 +1,41 @@
+{
+  "name": "@swarm-ax/swarmready-tools",
+  "version": "0.0.0",
+  "description": "Command-line tools for concurrent agent workflows.",
+  "homepage": "https://github.com/swarm-ax/swarmready#readme",
+  "bugs": {
+    "url": "https://github.com/swarm-ax/swarmready/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/swarm-ax/swarmready.git",
+    "directory": "packages/swarmready-tools"
+  },
+  "bin": {
+    "swarmready": "./dist/cli.js",
+    "swarmready-evidence": "./dist/cli.js"
+  },
+  "files": [
+    "dist/"
+  ],
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "directory": ".pack",
+    "linkDirectory": false
+  },
+  "scripts": {
+    "build": "node build.ts --clean && tsrs -p tsconfig.build.json && node build.ts",
+    "prepack": "pnpm run build"
+  },
+  "engines": {
+    "node": ">=22.17.0"
+  }
+}
