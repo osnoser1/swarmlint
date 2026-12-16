@@ -6,7 +6,9 @@ import { test, type TestContext } from "node:test";
 
 import {
   atomicWrite,
+  emit,
   envelope,
+  exitStatus,
   fingerprint,
   hostId,
   processToken,
@@ -25,17 +27,50 @@ function temporary(t: TestContext) {
   return dir;
 }
 
-void test("schema 1 carries actionable errors and warnings", () => {
+void test("schema 1 carries actionable errors and coded warnings", () => {
   const error = new ToolError("BUSY", "Busy", "Retry");
-  assert.deepEqual(envelope("put", null, error, ["warning"]), {
+  const warning = { code: "EVIDENCE_RESOLVER_FAILED", message: "Offline", extra: true };
+  assert.deepEqual(envelope("swarmready evidence put", null, error, [warning]), {
     schema: 1,
-    command: "put",
+    command: "swarmready evidence put",
     ok: false,
     data: null,
-    warnings: ["warning"],
+    warnings: [{ code: "EVIDENCE_RESOLVER_FAILED", message: "Offline" }],
     error: { code: "BUSY", message: "Busy", nextAction: "Retry" },
   });
   assert.throws(() => requirePlatform("win32"), { code: "UNSUPPORTED_PLATFORM" });
+});
+
+void test("usage and config errors exit 2 and warnings go to stderr", (t) => {
+  for (const code of ["EVIDENCE_USAGE", "EVIDENCE_CONFIG", "USAGE"])
+    assert.equal(exitStatus(code), 2);
+  for (const code of ["EVIDENCE_IO", "EVIDENCE_USAGE_LIMIT", "MISUSAGE", "COMMAND_FAILED"])
+    assert.equal(exitStatus(code), 1);
+  const stderr = t.mock.method(console, "error", () => undefined);
+  const stdout = t.mock.method(console, "log", () => undefined);
+  const previous = process.exitCode;
+  t.after(() => {
+    process.exitCode = previous;
+  });
+  const warnings = [{ code: "EVIDENCE_RESOLVER_FAILED", message: "Offline\n\u001b[31mfallback" }];
+  emit(envelope("swarmready evidence put", "done", null, warnings), false);
+  assert.equal(process.exitCode, previous);
+  emit(
+    envelope("swarmready evidence put", null, new ToolError("EVIDENCE_CONFIG", "Bad", "Fix")),
+    false,
+  );
+  assert.equal(process.exitCode, 2);
+  emit(
+    envelope("swarmready evidence put", null, new ToolError("EVIDENCE_IO", "Lost", "Retry")),
+    true,
+  );
+  assert.equal(process.exitCode, 1);
+  const lines = (calls: { arguments: unknown[] }[]) => calls.map((call) => call.arguments[0]);
+  assert.deepEqual(lines(stderr.mock.calls), [
+    "EVIDENCE_RESOLVER_FAILED Offline fallback",
+    "EVIDENCE_CONFIG Bad Fix",
+  ]);
+  assert.equal(lines(stdout.mock.calls)[0], "done");
 });
 
 void test("run id uses UTC, UUIDv7 variant and host prefix", () => {
@@ -105,10 +140,101 @@ void test("a handle never writes over a receipt it no longer owns", async (t) =>
     reservation: "other",
   });
   writeFileSync(path, foreign);
-  assert.throws(() => reserved.plan({ runId: "run" }), { code: "EVIDENCE_RESERVATION_LOST" });
+  assert.throws(() => reserved.plan({ runId: "run" }), {
+    code: "EVIDENCE_IN_PROGRESS",
+    message: /took over key/u,
+  });
   assert.throws(() => reserved.complete(null), { code: "EVIDENCE_USAGE" });
   reserved.abandon();
   assert.equal(readFileSync(path, "utf8"), foreign);
+});
+
+void test("a reservation rejects calls made while it serializes", async (t) => {
+  const dir = temporary(t);
+  const lock = <T>(work: () => T) => withMaintenanceLock(join(dir, "lock.sqlite"), work);
+  const request = { command: "put", fingerprint: fingerprint("A") };
+  const reserved = await reserveReceipt(dir, "key", request, { lock });
+  assert.equal(reserved.replay, false);
+  const codes: unknown[] = [];
+  const reenter = (call: () => void) => ({
+    toJSON() {
+      try {
+        call();
+      } catch (error) {
+        codes.push((error as { code?: unknown }).code);
+      }
+      return "A";
+    },
+  });
+  reserved.plan(reenter(() => reserved.complete("B")));
+  reserved.complete(reenter(() => reserved.plan("B")));
+  assert.deepEqual(codes, ["EVIDENCE_USAGE", "EVIDENCE_USAGE"]);
+  assert.deepEqual(await reserveReceipt(dir, "key", request, { lock }), {
+    replay: true,
+    data: "A",
+  });
+  // A failed serialization leaves the reservation open for another attempt.
+  const other = await reserveReceipt(dir, "other", request, { lock });
+  assert.equal(other.replay, false);
+  assert.throws(() => other.complete(1n), TypeError);
+  other.complete("C");
+  assert.deepEqual(await reserveReceipt(dir, "other", request, { lock }), {
+    replay: true,
+    data: "C",
+  });
+});
+
+void test("a reservation keeps the request it was made with", async (t) => {
+  const dir = temporary(t);
+  const lock = <T>(work: () => T) => withMaintenanceLock(join(dir, "lock.sqlite"), work);
+  const request = { command: "put", fingerprint: fingerprint("A") };
+  const reserved = await reserveReceipt(dir, "key", request, { lock });
+  assert.equal(reserved.replay, false);
+  reserved.plan("A");
+  request.fingerprint = fingerprint("B");
+  reserved.complete("A");
+  await assert.rejects(reserveReceipt(dir, "key", request, { lock }), {
+    code: "EVIDENCE_IDEMPOTENCY_MISMATCH",
+  });
+  const original = { command: "put", fingerprint: fingerprint("A") };
+  assert.deepEqual(await reserveReceipt(dir, "key", original, { lock }), {
+    replay: true,
+    data: "A",
+  });
+});
+
+void test("recovery writes only the receipt it recovered and replays what it wrote", async (t) => {
+  const dir = temporary(t);
+  const lock = <T>(work: () => T) => withMaintenanceLock(join(dir, "lock.sqlite"), work);
+  const request = { command: "put", fingerprint: fingerprint("A") };
+  const path = join(dir, fingerprint("key") + ".json");
+  // PID 99999999 exceeds pid_max on Linux and macOS, so this owner is dead.
+  const owner = { pid: 99999999, processToken: null, startedAt: new Date().toISOString() };
+  const dead = { version: 1, state: "pending", ...request, reservation: "dead", owner };
+  writeFileSync(path, JSON.stringify(dead));
+  await assert.rejects(
+    reserveReceipt(dir, "key", request, {
+      lock,
+      recover: () => {
+        rmSync(path);
+        return { data: "A" };
+      },
+    }),
+    { code: "EVIDENCE_USAGE" },
+  );
+  writeFileSync(path, JSON.stringify(dead));
+  let reads = 0;
+  const replay = await reserveReceipt(dir, "key", request, {
+    lock,
+    recover: () => ({
+      get data() {
+        reads++;
+        return "read " + reads;
+      },
+    }),
+  });
+  assert.deepEqual(replay, { replay: true, data: "read 1" });
+  assert.deepEqual(await reserveReceipt(dir, "key", request, { lock }), replay);
 });
 
 void test("the sweep keeps pending and unreadable receipts and drops expired ones", async (t) => {

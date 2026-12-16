@@ -40,7 +40,7 @@ try {
     [["schema"], 0],
     [["evidence", "put", "--json"], 1],
     [["evidence", "put"], 1],
-    [["unknown"], 1],
+    [["unknown"], 2],
   ] as const) {
     const actual = run(bin, [...args], status);
     const expected = run(process.execPath, ["src/cli.ts", ...args], status);

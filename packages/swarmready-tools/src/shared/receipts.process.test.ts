@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -196,4 +196,56 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.equal(await c.send("reserve"), "replay");
   assert.deepEqual(await Promise.all([a.end(), b.end(), c.end()]), [0, 0, 0]);
   assert.equal(readFileSync(log, "utf8"), "B");
+});
+
+void test("caller code inside complete() cannot hand the key to another process", async (t) => {
+  const dir = temporary(t);
+  const log = join(dir, "effects.log");
+  writeFileSync(log, "");
+  const lock = <T>(work: () => T) => withMaintenanceLock(join(dir, "lock.sqlite"), work);
+  // B applies and completes its own effect whenever it can reserve the key.
+  const other = `import {appendFileSync} from "node:fs";
+import {reserveReceipt, withMaintenanceLock} from "./index.ts";
+const [dir, log] = process.argv.slice(1);
+try {
+  const reserved = await reserveReceipt(dir, "key", ${JSON.stringify(request)}, {
+    lock: (work) => withMaintenanceLock(dir + "/lock.sqlite", work),
+  });
+  if (reserved.replay) console.log("replay");
+  else {
+    reserved.plan({ effect: "B" });
+    appendFileSync(log, "B");
+    reserved.complete({ effect: "B" });
+    console.log("completed");
+  }
+} catch (error) {
+  console.log(error.code);
+}`;
+  const reserved = await reserveReceipt(dir, "key", request, { lock });
+  assert.equal(reserved.replay, false);
+  reserved.plan({ effect: "A" });
+  appendFileSync(log, "A");
+  const inner: { abandon?: unknown; other?: string } = {};
+  // toJSON abandons the reservation and runs B before A's write finishes.
+  reserved.complete({
+    toJSON() {
+      try {
+        reserved.abandon();
+      } catch (error) {
+        inner.abandon = (error as { code?: unknown }).code;
+      }
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", other, dir, log], {
+        cwd: import.meta.dirname,
+        encoding: "utf8",
+      });
+      inner.other = result.stdout.trim();
+      return { effect: "A" };
+    },
+  });
+  assert.deepEqual(inner, { abandon: "EVIDENCE_USAGE", other: "EVIDENCE_IN_PROGRESS" });
+  assert.equal(readFileSync(log, "utf8"), "A");
+  assert.deepEqual(await reserveReceipt(dir, "key", request, { lock }), {
+    replay: true,
+    data: { effect: "A" },
+  });
 });

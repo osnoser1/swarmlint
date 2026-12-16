@@ -36,7 +36,7 @@ export type Reserved = Reservation | { replay: true; data: unknown };
 
 export interface ReserveOptions {
   // Runs work under the lock that guards recovery and sweeps of this directory.
-  lock<T>(work: () => T): Promise<T>;
+  lock: <T>(work: () => T) => Promise<T>;
   // Called under the lock for a pending receipt whose owner died. Return
   // { data } if its planned effects were applied, or nothing after undoing them.
   // Without it, the receipt stays and the call fails with EVIDENCE_RECOVERY_REQUIRED.
@@ -49,17 +49,18 @@ type Receipt =
       reservation: string;
       owner: Owner;
       effects?: unknown;
+      record: Record<string, unknown>;
     })
   | (ReceiptRequest & { state: "completed"; completedAt: string; data?: unknown });
 
 function parse(path: string): Receipt | undefined {
   const record = readRecord(path);
   if (record === undefined) return undefined;
-  const { state, command, fingerprint: hash, completedAt, reservation } = record;
+  const { state, command, fingerprint: hash, completedAt, reservation, effects } = record;
   if (typeof command === "string" && typeof hash === "string") {
     const owner = parseOwner(record.owner);
     if (state === "pending" && owner !== undefined && typeof reservation === "string")
-      return { state, command, fingerprint: hash, reservation, owner, effects: record.effects };
+      return { state, command, fingerprint: hash, reservation, owner, effects, record };
     if (state === "completed" && isTimestamp(completedAt))
       return { state, command, fingerprint: hash, completedAt, data: record.data };
   }
@@ -80,6 +81,79 @@ function inspect(path: string, key: string, request: ReceiptRequest): Receipt | 
   return receipt;
 }
 
+// Caller code can run inside JSON.stringify (toJSON, getters, proxies). Every
+// write below serializes first and checks the receipt afterwards, so that code
+// cannot change ownership between the check and the write.
+function handle(
+  path: string,
+  key: string,
+  reservation: string,
+  pending: (effects?: unknown) => string,
+  completed: (data: unknown) => string,
+): Reservation {
+  let closed: string | undefined;
+  let busy = false;
+  const usage = (action: string) =>
+    busy
+      ? new ToolError(
+          "EVIDENCE_USAGE",
+          "Cannot " + action + " key " + key + " while another call on its reservation runs.",
+          "Call plan, complete and abandon one at a time, never from the data's toJSON.",
+        )
+      : new ToolError(
+          "EVIDENCE_USAGE",
+          "Cannot " + action + " key " + key + " after its reservation was " + closed + ".",
+          "Call reserveReceipt again to start a new reservation.",
+        );
+  // Others replace a pending receipt only after its owner died, so the ID
+  // still names this reservation until the following write.
+  const ours = () => {
+    const current = parse(path);
+    return current?.state === "pending" && current.reservation === reservation;
+  };
+  const write = (action: string, serialize: () => string, after?: string) => {
+    if (busy || closed !== undefined) throw usage(action);
+    busy = true;
+    try {
+      const text = serialize();
+      if (!ours()) {
+        closed = "taken over";
+        throw new ToolError(
+          "EVIDENCE_IN_PROGRESS",
+          "Another process took over key " + key + " from this reservation.",
+          "Stop applying effects for this key, then retry the same command.",
+        );
+      }
+      atomicWrite(path, text);
+      if (after !== undefined) closed = after;
+    } finally {
+      busy = false;
+    }
+  };
+  return {
+    replay: false,
+    plan: (effects) => {
+      write("plan", () => pending(effects));
+    },
+    complete: (data) => {
+      write("complete", () => completed(data), "completed");
+    },
+    abandon: () => {
+      if (busy) throw usage("abandon");
+      if (closed !== undefined) return;
+      closed = "abandoned";
+      let mine = false;
+      try {
+        mine = ours();
+      } catch (error) {
+        // Leave an unreadable receipt for maintenance to report.
+        if (!(error instanceof ToolError)) throw error;
+      }
+      if (mine) rmSync(path, { force: true });
+    },
+  };
+}
+
 // Reserve a key with a pending receipt created no-clobber. A completed receipt
 // replays; a live owner's pending receipt yields EVIDENCE_IN_PROGRESS.
 export async function reserveReceipt(
@@ -88,69 +162,34 @@ export async function reserveReceipt(
   request: ReceiptRequest,
   options: ReserveOptions,
 ): Promise<Reserved> {
+  // Copy what the caller passed; later changes to those objects must not
+  // alter what this reservation compares or writes.
+  const { command, fingerprint: hash } = request;
+  const { lock, recover } = options;
+  if (typeof command !== "string" || typeof hash !== "string")
+    throw new ToolError(
+      "EVIDENCE_USAGE",
+      "A receipt request needs a string command and fingerprint.",
+      "Pass { command, fingerprint } with string values.",
+    );
+  const expected = { command, fingerprint: hash };
   const path = join(dir, fingerprint(key) + ".json");
   const owner = currentOwner();
   const reservation = randomUUID();
   const pending = (effects?: unknown) =>
-    JSON.stringify({ version: 1, state: "pending", ...request, reservation, owner, effects });
+    JSON.stringify({ version: 1, state: "pending", ...expected, reservation, owner, effects });
   const completed = (data: unknown) =>
     JSON.stringify({
       version: 1,
       state: "completed",
-      ...request,
+      ...expected,
       completedAt: new Date().toISOString(),
       data,
     });
   for (;;) {
-    if (atomicWrite(path, pending(), "create")) {
-      let closed: string | undefined;
-      // Others replace a pending receipt only after its owner died, so the ID
-      // still names this reservation until the following write.
-      const ours = () => {
-        const current = parse(path);
-        return current?.state === "pending" && current.reservation === reservation;
-      };
-      const open = (action: string) => {
-        if (closed !== undefined)
-          throw new ToolError(
-            "EVIDENCE_USAGE",
-            "Cannot " + action + " key " + key + " after its reservation was " + closed + ".",
-            "Call reserveReceipt again to start a new reservation.",
-          );
-        if (ours()) return;
-        closed = "taken over";
-        throw new ToolError(
-          "EVIDENCE_RESERVATION_LOST",
-          "Another process recovered key " + key + " from this reservation.",
-          "Stop applying effects for this key, then retry the same command.",
-        );
-      };
-      return {
-        replay: false,
-        plan: (effects) => {
-          open("plan");
-          atomicWrite(path, pending(effects));
-        },
-        complete: (data) => {
-          open("complete");
-          atomicWrite(path, completed(data));
-          closed = "completed";
-        },
-        abandon: () => {
-          if (closed !== undefined) return;
-          closed = "abandoned";
-          let mine = false;
-          try {
-            mine = ours();
-          } catch (error) {
-            // Leave an unreadable receipt for maintenance to report.
-            if (!(error instanceof ToolError)) throw error;
-          }
-          if (mine) rmSync(path, { force: true });
-        },
-      };
-    }
-    const receipt = inspect(path, key, request);
+    if (atomicWrite(path, pending(), "create"))
+      return handle(path, key, reservation, pending, completed);
+    const receipt = inspect(path, key, expected);
     if (receipt === undefined) continue;
     if (receipt.state === "completed") return { replay: true, data: receipt.data };
     if (ownerAlive(receipt.owner))
@@ -170,7 +209,6 @@ export async function reserveReceipt(
           ".",
       );
     // The dead owner may have applied effects; deleting its receipt would repeat them.
-    const { recover } = options;
     if (recover === undefined)
       throw new ToolError(
         "EVIDENCE_RECOVERY_REQUIRED",
@@ -181,20 +219,38 @@ export async function reserveReceipt(
           ", which exited before completing; its effects are unresolved.",
         "Run swarmready evidence reconcile --apply, then retry the same command.",
       );
-    const recovered = await options.lock(() => {
+    const replay = await lock(() => {
       // Only lock holders remove another owner's receipt, so it stays put here.
-      const current = inspect(path, key, request);
+      const current = inspect(path, key, expected);
       if (current?.state !== "pending" || ownerAlive(current.owner)) return undefined;
       const outcome = recover(current.effects);
-      if (outcome === undefined) rmSync(path, { force: true });
-      else {
-        // Keep fields that a newer writer may have added to the record.
-        const record = { ...readRecord(path), state: "completed", data: outcome.data };
-        atomicWrite(path, JSON.stringify({ ...record, completedAt: new Date().toISOString() }));
+      // Keep fields that a newer writer may have added to the record.
+      const text =
+        outcome === undefined
+          ? undefined
+          : JSON.stringify({
+              ...current.record,
+              state: "completed",
+              completedAt: new Date().toISOString(),
+              data: outcome.data,
+            });
+      // recover and toJSON ran caller code; act only on the receipt recovered.
+      const again = inspect(path, key, expected);
+      if (again?.state !== "pending" || again.reservation !== current.reservation)
+        throw new ToolError(
+          "EVIDENCE_USAGE",
+          "The recover callback changed the receipt of key " + key + ".",
+          "Undo or confirm the effects in recover without touching the receipt.",
+        );
+      if (text === undefined) {
+        rmSync(path, { force: true });
+        return undefined;
       }
-      return outcome;
+      atomicWrite(path, text);
+      // Replay what was persisted, as later retries will.
+      return { data: (JSON.parse(text) as { data?: unknown }).data };
     });
-    if (recovered !== undefined) return { replay: true, data: recovered.data };
+    if (replay !== undefined) return { replay: true, data: replay.data };
   }
 }
 

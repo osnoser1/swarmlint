@@ -12,7 +12,10 @@ const content =
   imports.join("\n") +
   "\nexport const registry = [" +
   modules
-    .map((_, index) => "{schema:tool" + index + ".schema,run:tool" + index + ".run}")
+    .map((_, index) => {
+      const tool = "tool" + index;
+      return "{schema:" + tool + ".schema,run:" + tool + ".run,codes:" + tool + ".codes}";
+    })
     .join(", ") +
   "];\n";
 const src = import.meta.dirname + "/src";

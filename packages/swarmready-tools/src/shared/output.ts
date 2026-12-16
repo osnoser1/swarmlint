@@ -24,26 +24,30 @@ export function requirePlatform(platform: NodeJS.Platform = process.platform): v
     );
 }
 
+export interface Warning {
+  code: string;
+  message: string;
+}
 interface Envelope {
   schema: 1;
   ok: boolean;
   command: string;
   data: unknown;
-  warnings: string[];
+  warnings: Warning[];
   error: { code: string; message: string; nextAction: string } | null;
 }
 export function envelope(
   command: string,
   data: unknown,
   error: ToolError | null = null,
-  warnings: string[] = [],
+  warnings: Warning[] = [],
 ): Envelope {
   return {
     schema: 1 as const,
     ok: error === null,
     command,
     data,
-    warnings,
+    warnings: warnings.map(({ code, message }) => ({ code, message })),
     error:
       error === null
         ? null
@@ -51,19 +55,25 @@ export function envelope(
   };
 }
 
+// Usage and configuration errors exit 2, so a caller can tell a wrong
+// invocation from a failed operation. Every other failure exits 1.
+export function exitStatus(code: string): 1 | 2 {
+  return /(?:^|_)(?:USAGE|CONFIG)$/u.test(code) ? 2 : 1;
+}
+
+function line(text: string): string {
+  return stripVTControlCharacters(text).replace(/[\r\n]+/gu, " ");
+}
+
 export function emit(result: Envelope, json: boolean): void {
   const { error, data } = result;
   if (json) console.log(JSON.stringify(result));
   else {
-    const text =
-      error === null
-        ? typeof data === "string"
-          ? data
-          : JSON.stringify(data)
-        : [error.code, error.message, error.nextAction].join(" ");
-    const line = stripVTControlCharacters(text).replace(/[\r\n]+/gu, " ");
-    if (error === null) console.log(line);
-    else console.error(line);
+    for (const warning of result.warnings)
+      console.error(line(warning.code + " " + warning.message));
+    if (error !== null)
+      console.error(line([error.code, error.message, error.nextAction].join(" ")));
+    else console.log(line(typeof data === "string" ? data : JSON.stringify(data)));
   }
-  if (error !== null) process.exitCode = 1;
+  if (error !== null) process.exitCode = exitStatus(error.code);
 }
