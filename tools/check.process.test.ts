@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { runCommand } from "./git.ts";
+import { syncPresets } from "./presets.ts";
 
 await test("CLI resolves the repository root from its own location", async (t) => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-cwd-"));
@@ -97,4 +100,90 @@ await test("CLI caps findings and supports full and JSON output", async (t) => {
     assert.match(invalid.stderr, /Usage: node tools\/check.ts/u);
     assert.doesNotMatch(invalid.stderr, /TypeError/u);
   }
+});
+
+await test("CLI reports duplicate case anchors, cross-document targets, and a moved catalog", async (t) => {
+  const repo = await mkdtemp(path.join(os.tmpdir(), "swarmready-cases-"));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  await cp(new URL(".", import.meta.url), path.join(repo, "tools"), { recursive: true });
+  await symlink(
+    fileURLToPath(new URL("../node_modules", import.meta.url)),
+    path.join(repo, "node_modules"),
+    "junction",
+  );
+  for (const dir of ["docs", "rules", "research/nested", "packages/swarmready/src/policy"])
+    await mkdir(path.join(repo, dir), { recursive: true });
+  await writeFile(path.join(repo, "packages/swarmready/package.json"), '{"version":"1.0.0"}');
+  await writeFile(path.join(repo, "packages/swarmready/README.md"), "");
+  await writeFile(path.join(repo, "package.json"), '{"type":"module"}');
+  await syncPresets(repo, [], true);
+  const terms = path.join(repo, "terms.txt");
+  await writeFile(terms, "");
+  const git = (...args: string[]) => {
+    const result = runCommand("git", args, repo);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git("init", "-q");
+  const catalog = "docs/worktree-lifecycle-cases.md";
+  const caseBlock = '<a name="wl-example"></a>\n\n### WL-example Title\n\n';
+  const check = () =>
+    spawnSync(process.execPath, ["tools/check.ts"], {
+      cwd: repo,
+      encoding: "utf8",
+      env: { ...process.env, SWARMREADY_PRIVATE_TERMS_FILE: terms },
+    });
+
+  await t.test("rejects a duplicate anchor through the CLI", async () => {
+    await writeFile(path.join(repo, catalog), caseBlock.repeat(2));
+    git("add", catalog);
+    const duplicate = check();
+    assert.equal(duplicate.status, 1, duplicate.stderr + duplicate.stdout);
+    assert.match(
+      duplicate.stderr,
+      /swarmready-check\(worktree-case\): duplicate anchor wl-example/u,
+    );
+    await writeFile(path.join(repo, catalog), caseBlock);
+    const single = check();
+    assert.equal(single.status, 0, single.stderr);
+    assert.equal(single.stdout + single.stderr, "");
+  });
+
+  await t.test("validates only links resolving to the catalog", async () => {
+    for (const [file, target] of [
+      ["docs/guide.md", "worktree-lifecycle-cases.md"],
+      ["rules/_template.md", "../docs/worktree-lifecycle-cases.md"],
+      ["research/nested/guide.md", "../../docs/worktree-lifecycle-cases.md"],
+    ] as const) {
+      await writeFile(
+        path.join(repo, file),
+        `[valid](${target}#wl-example "title")\n[local](#wl-missing)\n[unrelated](other/${target.split("/").at(-1)}#wl-missing)\n[broken]: ${target}#wl-missing\n`,
+      );
+      git("add", file);
+    }
+    const external = check();
+    assert.equal(external.status, 1, external.stderr + external.stdout);
+    const diagnostics = external.stderr
+      .split("\n")
+      .filter((line) => line.includes("worktree-case"));
+    assert.deepEqual(
+      diagnostics.map((line) => line.split(":")[0]),
+      ["docs/guide.md", "research/nested/guide.md", "rules/_template.md"],
+    );
+    assert.ok(
+      diagnostics.every(
+        (line) => line.includes(":4:") && line.includes("unknown anchor wl-missing"),
+      ),
+    );
+  });
+
+  await t.test("reports the configured path when the catalog is moved", async () => {
+    await rename(path.join(repo, catalog), path.join(repo, "docs/renamed.md"));
+    const missing = check();
+    assert.equal(missing.status, 1, missing.stderr + missing.stdout);
+    assert.equal(missing.stderr.trim().split("\n").length, 1);
+    assert.match(
+      missing.stderr,
+      /^docs\/worktree-lifecycle-cases\.md:1: swarmready-check\(worktree-case\): missing catalog\. Update worktreeCaseCatalogPath in tools\/check\.ts/u,
+    );
+  });
 });
