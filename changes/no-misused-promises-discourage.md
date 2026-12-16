@@ -3,4 +3,4 @@ bump: minor
 section: Changed
 ---
 
-- The strict preset no longer enables `typescript/no-misused-promises`; the catalog discourages it.
+- The catalog now discourages `typescript/no-misused-promises`, so no preset enables it, including the new strict preset.
