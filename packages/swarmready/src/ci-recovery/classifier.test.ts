@@ -174,8 +174,30 @@ await test("each pytest failure marker vetoes a transient signature on its own",
     assert.equal(
       classifyFailure({ complete: true, logs: [log] }).classification,
       "functional-defect",
+      line,
     );
   }
+});
+
+// Captured reporter output, including tracebacks shown by --rerun-show-tracebacks.
+for (const reporter of ["playwright-flaky", "pytest-rerun", "npm-econnreset"]) {
+  await test(`real ${reporter} output preserves a transient classification`, () => {
+    const output = fixture(reporter);
+    const log = failedStep(
+      reporter === "npm-econnreset" ? output : `npm error code ECONNRESET\n${output}`,
+    );
+    const result = classifyFailure({ complete: true, logs: [log] });
+    assert.equal(result.classification, "infrastructure");
+    assert.deepEqual(result.signatures, ["npm-connection"]);
+  });
+}
+
+await test("a terminal pytest failure still vetoes a transient after a rerun traceback", () => {
+  const log = failedStep(`npm error code ECONNRESET\n${fixture("pytest-rerun-mixed")}`);
+  assert.equal(
+    classifyFailure({ complete: true, logs: [log] }).classification,
+    "functional-defect",
+  );
 });
 
 await test("passing summaries and unrelated failure text preserve a transient classification", () => {

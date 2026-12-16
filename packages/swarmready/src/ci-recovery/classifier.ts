@@ -82,7 +82,10 @@ const nonzeroExit = /^Process completed with exit code -?[1-9]\d*\.?\s*$/u;
 const functionalFailure =
   /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b|(?:ℹ fail [1-9]\d*|[1-9]\d* failed)\s*$)/u;
 const pytestFailure =
-  /^\s*(?:E {7}AssertionError\b|FAILED .+?\.py(?:::|\s|$)|={2,} +[1-9]\d* failed\b[^=]*={2,}\s*$)/u;
+  /^\s*(?:FAILED .+?(?:::\S|\.py(?:\s|$))|={2,} +[1-9]\d* failed\b[^=]*={2,}\s*$|[1-9]\d* failed(?:, \d+ [a-z]+)* in \d+\.\d+s(?: \([\d:]+\))?\s*$)/u;
+const pytestAssertion = /^\s*E[ \t]+(?:assert|AssertionError)\b/u;
+const pytestRerun = /^RERUN .+?::\S/u;
+const pytestRerunEnd = /^(?:={2,}|(?:FAILED|PASSED|ERROR|SKIPPED|XFAIL|XPASS) .+?::\S)/u;
 const stableTestId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/u;
 
 interface LogStep {
@@ -233,11 +236,22 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
   let sawTransient = false;
+  let inPytestRerunTraceback = false;
   for (const line of lines) {
     const hadTransient = sawTransient;
-    if (hadTransient) {
+    if (hadTransient || inPytestRerunTraceback || line.includes("RERUN ")) {
       const output = stripVTControlCharacters(line);
-      if (functionalFailure.test(output) || pytestFailure.test(output)) {
+      if (output.startsWith("RERUN ") && pytestRerun.test(output)) {
+        inPytestRerunTraceback = true;
+      } else if (inPytestRerunTraceback && pytestRerunEnd.test(output)) {
+        inPytestRerunTraceback = false;
+      }
+      if (
+        hadTransient &&
+        (functionalFailure.test(output) ||
+          pytestFailure.test(output) ||
+          (!inPytestRerunTraceback && pytestAssertion.test(output)))
+      ) {
         return { classification: "functional-defect" as const, ids: [], testIds };
       }
     }
