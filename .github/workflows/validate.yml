@@ -66,7 +66,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           SWARMREADY_COMMIT_TYPES: ${{ vars.SWARMREADY_COMMIT_TYPES }}
-        run: node tools/commit-subject.ts --commit-range "${PR_BASE}..${PR_HEAD}" --pr-title="$PR_TITLE"
+        run: node tools/commit-subject.ts --commit-range "${PR_BASE}..${PR_HEAD}" --allow-merge-commits --pr-title="$PR_TITLE"
       - name: Remove private terms file
         if: always()
         uses: ./.github/actions/private-terms

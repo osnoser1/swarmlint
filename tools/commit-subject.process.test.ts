@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -37,9 +38,10 @@ await test("shallow range failure explains how to recover", async (t) => {
   });
 });
 
-function git(cwd: string, ...args: string[]): void {
+function git(cwd: string, ...args: string[]): string {
   const result = runCommand("git", args, cwd);
   assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
 }
 
 await test("range mode validates only introduced commits and catches merges by ancestry", async (t) => {
@@ -91,11 +93,223 @@ await test("range mode validates only introduced commits and catches merges by a
   git(cwd, "merge", "base", "-m", "fix: disguise the merge");
   const invalid = runCommand(process.execPath, [cli, "--commit-range", "base..HEAD"], cwd);
   assert.equal(invalid.status, 1);
-  assert.match(invalid.stderr, /git rebase -i --autosquash/u);
+  assert.match(invalid.stderr, /git rebase -i --autosquash <base>\./u);
   assert.match(invalid.stderr, /without the merge commit/u);
   assert.equal(invalid.stderr.trim().split("\n").length, 4);
   for (const line of invalid.stderr.trim().split("\n")) {
     assert.match(line, /^swarmready-check\(commit-subject\): [a-f0-9]+: /u);
+  }
+});
+
+await test("range mode can allow a base merge while checking autosquash markers and PR titles", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-merge-subject-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  git(cwd, "init", "-b", "main");
+  git(cwd, "config", "user.name", "Fixture");
+  git(cwd, "config", "user.email", ["fixture", "example.org"].join("@"));
+  git(cwd, "commit", "--allow-empty", "-m", "Base");
+  git(cwd, "switch", "-c", "feature");
+  git(cwd, "commit", "--allow-empty", "-m", "fix: preserve the change");
+  git(cwd, "switch", "main");
+  git(cwd, "commit", "--allow-empty", "-m", "Advance the base");
+  git(cwd, "switch", "feature");
+  git(cwd, "merge", "--no-edit", "main");
+  assert.equal(
+    runCommand("git", ["log", "-1", "--format=%s"], cwd).stdout.trim(),
+    "Merge branch 'main' into feature",
+  );
+
+  const args = [cli, "--commit-range", "main..HEAD"];
+  const merge = runCommand(process.execPath, args, cwd);
+  assert.equal(merge.status, 1);
+  assert.match(merge.stderr, /git rebase --force-rebase --no-rebase-merges <base>[^\n]*\n$/u);
+
+  const allowMerges = [...args, "--allow-merge-commits"];
+  assert.deepEqual(runCommand(process.execPath, allowMerges, cwd), {
+    status: 0,
+    stdout: "",
+    stderr: "",
+  });
+
+  const wrongTitle = spawnSync(process.execPath, [...allowMerges, "--pr-title=Untyped title"], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, SWARMREADY_COMMIT_TYPES: "fix" },
+  });
+  assert.equal(wrongTitle.status, 1);
+  assert.match(wrongTitle.stderr, /Edit the pull request title/u);
+
+  git(cwd, "commit", "--amend", "--allow-empty", "-m", "fixup! Merge main into feature");
+  const marked = git(cwd, "rev-parse", "--short", "HEAD");
+  assert.deepEqual(runCommand(process.execPath, args, cwd), {
+    status: 1,
+    stdout: "",
+    stderr: `swarmready-check(commit-subject): ${marked}: Rebase the branch onto the base with git rebase --force-rebase --no-rebase-merges <base> to replay its changes without the merge commit.\n`,
+  });
+});
+
+await test("linear marker diagnostics and default usage match the original output", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "swarmready-linear-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  git(cwd, "init", "-b", "main");
+  git(cwd, "config", "user.name", "Fixture");
+  git(cwd, "config", "user.email", ["fixture", "example.org"].join("@"));
+  git(cwd, "commit", "--allow-empty", "-m", "Base");
+  git(cwd, "switch", "-c", "feature");
+  const markers = ["fixup!", "squash!", "amend!"].map((prefix) => {
+    git(cwd, "commit", "--allow-empty", "-m", `${prefix} Change the feature`);
+    return git(cwd, "rev-parse", "--short", "HEAD");
+  });
+  const args = [cli, "--commit-range", "main..HEAD"];
+  const expected = {
+    status: 1,
+    stdout: "",
+    stderr: markers
+      .reverse()
+      .map(
+        (id) =>
+          `swarmready-check(commit-subject): ${id}: Fold the temporary commit with git rebase -i --autosquash <base>.\n`,
+      )
+      .join(""),
+  };
+  assert.deepEqual(runCommand(process.execPath, args, cwd), expected);
+  assert.deepEqual(runCommand(process.execPath, [...args, "--allow-merge-commits"], cwd), expected);
+
+  const usage =
+    "node tools/commit-subject.ts --commit-range <base>..<head> [--pr-title=<title>] | --message <file>";
+  assert.deepEqual(runCommand(process.execPath, [cli], cwd), {
+    status: 2,
+    stdout: "",
+    stderr: `swarmready-check(commit-subject): Usage: ${usage}\n`,
+  });
+  assert.deepEqual(runCommand(process.execPath, [cli, "--commit-range", "main...HEAD"], cwd), {
+    status: 2,
+    stdout: "",
+    stderr: `swarmready-check(commit-subject): Supply one base..head range. Usage: ${usage}\n`,
+  });
+});
+
+const mergeRepair = 'git reset --soft "$(git merge-base <base> HEAD)" && git commit --allow-empty';
+
+await test("the printed repair preserves trees across merge histories", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "swarmready-merge-repair-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const cases = [
+    "marked merge with advanced base",
+    "later merges with their own changes",
+    "marker on a merged side branch",
+    "octopus with its own changes",
+    "fixup before a base merge",
+  ];
+  for (const [index, scenario] of cases.entries()) {
+    await t.test(scenario, () => {
+      const cwd = path.join(root, String(index));
+      git(root, "init", "-b", "main", cwd);
+      git(cwd, "config", "user.name", "Fixture");
+      git(cwd, "config", "user.email", ["fixture", "example.org"].join("@"));
+      git(cwd, "commit", "--allow-empty", "-m", "Base");
+      const fork = git(cwd, "rev-parse", "HEAD");
+      git(cwd, "switch", "-c", "feature");
+      git(cwd, "commit", "--allow-empty", "-m", "fix: change the feature");
+
+      function advanceBase(name: string): string {
+        git(cwd, "switch", "main");
+        commitWithFile("base.txt", name);
+        const tip = git(cwd, "rev-parse", "HEAD");
+        git(cwd, "switch", "feature");
+        return tip;
+      }
+
+      function commitWithFile(file: string, subject: string): string {
+        writeFileSync(path.join(cwd, file), subject + "\n");
+        git(cwd, "add", file);
+        git(cwd, "commit", "-m", subject);
+        return git(cwd, "rev-parse", "--short", "HEAD");
+      }
+
+      const markers: string[] = [];
+      let parent = fork;
+      if (scenario === "marker on a merged side branch") {
+        git(cwd, "switch", "-c", "side", fork);
+        markers.push(commitWithFile("side.txt", "amend! Change the side branch"));
+        git(cwd, "switch", "feature");
+        git(cwd, "merge", "--no-ff", "--no-commit", "side");
+        commitWithFile("side-merge.txt", "Merge the side branch");
+        advanceBase("Advance the unmerged base");
+      } else if (scenario === "octopus with its own changes") {
+        git(cwd, "switch", "-c", "side", fork);
+        commitWithFile("side.txt", "Change the side branch");
+        git(cwd, "switch", "feature");
+        parent = advanceBase("Prepare the octopus base parent");
+        git(cwd, "merge", "--no-commit", "main", "side");
+        commitWithFile("octopus.txt", "Merge main and side");
+        assert.equal(git(cwd, "rev-list", "--parents", "-1", "HEAD").split(" ").length, 4);
+        markers.push(commitWithFile("fixup.txt", "fixup! fix: change the feature"));
+      } else if (scenario === "fixup before a base merge") {
+        git(cwd, "commit", "--allow-empty", "-m", "fixup! fix: change the feature");
+        markers.push(git(cwd, "rev-parse", "--short", "HEAD"));
+        parent = advanceBase("Prepare the base merge");
+        git(cwd, "merge", "--no-edit", "main");
+      } else {
+        parent = advanceBase("Prepare the marked merge");
+        git(cwd, "merge", "--no-commit", "main");
+        markers.push(commitWithFile("marked-merge.txt", "squash! fix: change the feature"));
+        if (scenario === "later merges with their own changes") {
+          parent = advanceBase("Prepare the later base merge");
+          git(cwd, "merge", "--no-commit", "main");
+          commitWithFile("later-base-merge.txt", "Merge main again");
+          git(cwd, "switch", "-c", "side", fork);
+          commitWithFile("side.txt", "Change the side branch");
+          git(cwd, "switch", "feature");
+          git(cwd, "merge", "--no-commit", "side");
+          commitWithFile("later-side-merge.txt", "Merge the side branch");
+          markers.unshift(commitWithFile("fixup.txt", "fixup! fix: change the feature"));
+        }
+        commitWithFile("finish.txt", "Finish the feature");
+        advanceBase("Advance the base after the merges");
+      }
+
+      const before = git(cwd, "rev-parse", "HEAD^{tree}");
+      const args = [
+        cli,
+        "--commit-range",
+        "main..HEAD",
+        "--allow-merge-commits",
+        "--pr-title=fix: preserve the feature",
+      ];
+      const env = { ...process.env, SWARMREADY_COMMIT_TYPES: "fix" };
+      const failure = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
+      assert.equal(failure.status, 1, failure.stderr);
+      assert.equal(failure.stdout, "");
+      const lines = failure.stderr.trimEnd().split("\n");
+      assert.deepEqual(
+        lines,
+        markers.map(
+          (id) =>
+            `swarmready-check(commit-subject): ${id}: On a clean branch, run ${mergeRepair}. Use a valid squash subject.`,
+        ),
+      );
+      const command = lines[0]?.match(/: On a clean branch, run (.+)\. Use /u)?.[1];
+      assert.ok(command !== undefined, failure.stderr);
+      const result = spawnSync("sh", ["-c", command.replace("<base>", "main")], {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...env,
+          GIT_EDITOR: `sh -c 'printf "%s\\n" "fix: preserve the feature" > "$1"' sh`,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(git(cwd, "rev-parse", "HEAD^{tree}"), before);
+      assert.equal(
+        git(cwd, "rev-list", "--parents", "-1", "HEAD"),
+        `${git(cwd, "rev-parse", "HEAD")} ${parent}`,
+      );
+      const after = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
+      assert.equal(after.status, 0, after.stderr);
+      assert.equal(after.stdout + after.stderr, "");
+    });
   }
 });
 
@@ -112,6 +326,13 @@ await test("message mode detects markers after Git cleanup and ignores scissors 
     stdout: "",
     stderr: "",
   });
+  const incompatible = runCommand(
+    process.execPath,
+    [cli, "--message", message, "--allow-merge-commits"],
+    cwd,
+  );
+  assert.equal(incompatible.status, 2);
+  assert.match(incompatible.stderr, /Usage:/u);
   await writeFile(message, "; comment\n\nfixup! Preserve the change\n");
   const temporary = runCommand(process.execPath, [cli, "--message", message], cwd);
   assert.equal(temporary.status, 1);
