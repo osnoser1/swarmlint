@@ -242,10 +242,12 @@ await test("stripping terminal controls preserves a raw assertion word boundary"
   );
 });
 
-await test("CSI and OSC controls do not hide reporter failures", () => {
+await test("terminal controls do not hide reporter failures", () => {
   const markers = [
     ["CSI with an intermediate byte", "\x1b[1 q  1 failed"],
     ["CSI with private parameters", "\x1b[<0;1;2M  1 failed"],
+    ["8-bit CSI colors", "\u009b31mFAIL\u009b39m  a.test.ts"],
+    ["ESC character set selection", "\x1b(B  1 failed"],
     ["8-bit OSC and string terminator", "\u009d8;;https://example.com/a\u009cFAIL  a.test.ts"],
     [
       "OSC hyperlink with a comma",
@@ -264,15 +266,22 @@ await test("CSI and OSC controls do not hide reporter failures", () => {
   }
 });
 
-await test("long unterminated terminal controls keep classification time bounded", () => {
-  const log = failedStep("npm error code ECONNRESET\n\u009b" + ";?".repeat(100_000));
-  // Measure CPU time so scheduling delays on shared runners do not count against the budget.
-  const start = process.cpuUsage();
-  const result = classifyFailure({ complete: true, logs: [log] });
-  const { user, system } = process.cpuUsage(start);
-  assert.equal(result.classification, "infrastructure");
-  assert.ok(user + system < 200_000, "Classify a 200 KB line in under 200 ms of CPU time.");
-});
+for (const [name, line] of [
+  ["CSI", "\u009b" + ";?".repeat(100_000)],
+  ["7-bit OSC", "\x1b]".repeat(100_000)],
+  ["8-bit OSC", "\u009d;".repeat(100_000)],
+  ["ESC with intermediate bytes", "\x1b ".repeat(100_000)],
+]) {
+  await test(`long unterminated ${name} stays within the classification CPU budget`, () => {
+    const log = failedStep(`npm error code ECONNRESET\n${line}`);
+    // Measure CPU time so scheduling delays on shared runners do not count against the budget.
+    const start = process.cpuUsage();
+    const result = classifyFailure({ complete: true, logs: [log] });
+    const { user, system } = process.cpuUsage(start);
+    assert.equal(result.classification, "infrastructure");
+    assert.ok(user + system < 200_000, "Classify the log in under 200 ms of CPU time.");
+  });
+}
 
 await test("passing summaries and unrelated failure text preserve a transient classification", () => {
   const log = failedStep(
