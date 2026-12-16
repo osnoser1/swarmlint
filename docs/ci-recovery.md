@@ -14,7 +14,7 @@ pnpm exec swarmready-ci-classify --complete job-build.log job-tests.log > result
 
 The CLI writes one JSON record to stdout and one human summary to stderr. The record includes `classification`, `complete`, the winning class's signature IDs, and sorted, unique `testIds`. Test IDs are present only when `intermittent-test` wins. The classification is available to JavaScript via `import { classifyFailure } from "@swarm-ax/swarmready/ci-recovery"`. Pass `{ complete, logs }` with one string per failed job and `null` for unavailable logs. The classifier operates on these inputs alone. To use the same evidence as the workflow, pass `jobSteps` with the jobs API's ordered steps for each corresponding log.
 
-The built-in patterns cover explicit runner or package network failures, Docker registry failures, disk exhaustion, container memory exhaustion, and an explicit test-runner marker. A recognized assertion or test failure after a transient signature in the same failing step takes precedence over the transient match.
+The built-in patterns cover explicit runner or package network failures, Docker registry failures, Git remote failures (including curl diagnostics from Git RPCs), disk exhaustion, container memory exhaustion, and an explicit test-runner marker. A recognized assertion or test failure after a transient signature in the same failing step takes precedence over the transient match.
 
 The classifier strips ANSI terminal control sequences, including SGR colors, before checking for test-failure markers. It recognizes lines starting with `AssertionError`, `not ok` followed by a TAP test number, `FAIL` followed by whitespace, and `N test(s) failed`. It also recognizes standalone `ℹ fail N` and `N failed` lines with positive counts, as reported by the Node.js spec reporter and Playwright. For pytest, it recognizes `E` followed by whitespace and `assert` or `AssertionError` (including `--tb=short`), `FAILED path::test` or `FAILED path.py` entries, and summaries starting with a positive failure count such as `=== 3 failed, 1 passed in 0.01s ===` or `3 failed, 1 passed in 0.01s` (including `-q -rN`).
 
@@ -28,16 +28,27 @@ SWARMREADY_INTERMITTENT_TEST tests/cart.test.ts::loads-cart
 
 Use a permanent ID independent of attempt, worker, and matrix configuration. It may contain up to 120 ASCII characters from letters, digits, periods, underscores, colons, slashes, and hyphens, starting with a letter or digit. An assertion failure or a passing workflow rerun alone supplies no test ID.
 
+### Network and runner signatures
+
+- `pnpm-connection` recognizes registry and tarball HTTP 5xx errors, the resolver network error code on a headline or a continuation line, and explicit connection failures in metadata fetch errors. pnpm also emits `ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR` for refused connections, nonexistent DNS names, and misconfigured TLS. Those failures are eligible for one automatic retry. HTTP 401 and 404 remain `functional-defect`. A bare `ERR_PNPM_META_FETCH_FAIL` or an offline cache miss supplies no transient evidence.
+- `git-remote-transient` recognizes HTTP 500, 502, 503, and 504 in Git remote access and RPC errors, as well as resets or timeouts in both contexts. Git RPC errors can omit the host, so a matching failure against a Git server started by the job can also trigger one automatic retry. Run tests of the job's Git server under a reporter that emits a recognized failure marker after the Git output to suppress that retry.
+
+Both signatures recognize diagnostics with ANSI terminal colors.
+
+GitHub Actions emits `The runner has received a shutdown signal` as a job-level annotation. The job log and step timeline cannot reliably attribute it to a failed step, so the shutdown notice alone does not qualify for a retry. The GitHub adapter skips cancelled runs before downloading logs.
+
 ### Add consumer signatures
 
 Keep a JSON signature file in the consumer repository and pass it with `--signatures ci-signatures.json`. The entries extend the built-ins. Each has a unique kebab-case `id`, a `classification` from the four classes above, and a JavaScript regular expression string `pattern`. Patterns use Unicode mode and match one line at a time after removing the GitHub Actions timestamp and `##[error]` prefix. An intermittent test pattern must extract the stable ID in a named group `testId`. Keep patterns narrow and test them with sanitized matching and non-matching samples.
 
+Opt into `curl-connection` only when the classified workflows use curl exclusively against external hosts. The signature applies to every failed step in those workflows. A curl error line can omit the host and look identical for an external download and a smoke test of the job's own service. The example matches HTTP 500, 502, 503, and 504, connection resets, and timeouts.
+
 ```json
 [
   {
-    "id": "worker-image-boot",
-    "classification": "environment",
-    "pattern": "^Worker image boot interrupted$"
+    "id": "curl-connection",
+    "classification": "infrastructure",
+    "pattern": "^curl: \\((?:22\\) The requested URL returned error: 50[0234]\\s*$|(?:28|35|56)\\) [^\\r\\n]*(?:[Cc]onnection reset by peer|\\b(?:ECONNRESET|ETIMEDOUT)\\b|[Tt]imed out))"
   }
 ]
 ```

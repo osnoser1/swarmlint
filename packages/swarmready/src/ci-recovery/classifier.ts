@@ -13,6 +13,8 @@ export interface FailureSignature {
   readonly pattern: RegExp;
 }
 
+type LogSignature = FailureSignature & { readonly stripTerminalControls?: true };
+
 export interface FailureSample {
   readonly complete: boolean;
   readonly logs: readonly (string | null)[];
@@ -36,7 +38,7 @@ export interface FailureResult {
   readonly summary: string;
 }
 
-const signatures: readonly FailureSignature[] = [
+const signatures: readonly LogSignature[] = [
   {
     id: "registry-connection",
     classification: "infrastructure",
@@ -55,6 +57,28 @@ const signatures: readonly FailureSignature[] = [
     pattern: /^npm (?:error|ERR!) code (?:ECONNRESET|ETIMEDOUT)\s*$/iu,
   },
   {
+    id: "pnpm-connection",
+    classification: "infrastructure",
+    stripTerminalControls: true,
+    // Headline padding and continuation prefixes preserve indentation in assertion diffs.
+    pattern: new RegExp(
+      String.raw`^(?:[\u2009 ]?(?:Error:\s+)?|  [├╰]─▶\s+)(?:` +
+        String.raw`ERR_PNPM_(?:FETCH_5\d{2}|RESOLVING_NPM_RESOLVER_NETWORK_ERROR)(?=[:\s]|$)|` +
+        String.raw`\[ERR_PNPM_FETCH_5\d{2}\] GET https?://\S+|` +
+        String.raw`ERR_PNPM_META_FETCH_FAIL\s+GET https?://\S+: request to https?://\S+ failed, reason: ` +
+        String.raw`(?:(?:read |connect |getaddrinfo )?(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)(?:\s|$)|socket hang up\s*$)|` +
+        String.raw`(?:ERR_PNPM_TARBALL_HTTP_STATUS: |Failed to resolve dependency tree: Failed to resolve dependency: )?Tarball server returned HTTP 5\d{2} for https?://\S+)`,
+      "u",
+    ),
+  },
+  {
+    id: "git-remote-transient",
+    classification: "infrastructure",
+    stripTerminalControls: true,
+    pattern:
+      /^(?:fatal: unable to access 'https?:\/\/[^']+': (?:The requested URL returned error: 50[0234]\s*$|[^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))|error: RPC failed; (?:HTTP 50[0234] curl 22 The requested URL returned error: 50[0234]\s*$|curl (?:28|35|56) [^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out)))/u,
+  },
+  {
     id: "disk-full",
     classification: "environment",
     pattern: /^(?:(?:Error: )?ENOSPC: |write [^:]{1,512}: )?no space left on device\b/iu,
@@ -70,6 +94,12 @@ const signatures: readonly FailureSignature[] = [
     pattern: /^SWARMREADY_INTERMITTENT_TEST (?<testId>\S+)\s*$/u,
   },
 ];
+
+for (const { id, pattern } of signatures) {
+  if (pattern.global || pattern.sticky) {
+    throw new Error(`Remove the g and y flags from the built-in CI recovery signature ${id}.`);
+  }
+}
 
 const timestamp = /^\uFEFF?(?:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z )?/u;
 const errorPrefix = "##[error]";
@@ -234,14 +264,14 @@ export function parseSignatures(input: unknown): FailureSignature[] {
   });
 }
 
-function classifyStep(lines: readonly string[], table: readonly FailureSignature[]) {
+function classifyStep(lines: readonly string[], table: readonly LogSignature[]) {
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
   let sawTransient = false;
   for (const line of lines) {
     const hadTransient = sawTransient;
+    const output = terminalIntroducer.test(line) ? line.replace(terminalControl, "") : line;
     if (hadTransient) {
-      const output = terminalIntroducer.test(line) ? line.replace(terminalControl, "") : line;
       // Keep raw-line vetoes that ANSI normalization could hide.
       if (
         functionalFailure.test(output) ||
@@ -252,8 +282,10 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
         return { classification: "functional-defect" as const, ids: [], testIds };
       }
     }
-    for (const { id, classification, pattern } of table) {
-      const match = pattern.exec(line);
+    for (const { id, classification, pattern, stripTerminalControls } of table) {
+      const match =
+        pattern.exec(line) ??
+        (output !== line && stripTerminalControls ? pattern.exec(output) : null);
       if (match === null) continue;
       if (classification === "intermittent-test") {
         const testId = match.groups?.testId;
@@ -287,11 +319,14 @@ export function classifyFailure(
     return resultFor("functional-defect", false, [], []);
   }
 
-  const table = [...signatures, ...extraSignatures].map(({ id, classification, pattern }) => ({
-    id,
-    classification,
-    pattern: new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/gu, "")),
-  }));
+  const table = [
+    ...signatures,
+    ...extraSignatures.map(({ id, classification, pattern }) => ({
+      id,
+      classification,
+      pattern: new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/gu, "")),
+    })),
+  ];
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
   let undelimited = false;
