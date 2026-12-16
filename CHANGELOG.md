@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0
+
+### Added
+
+- Report newly applied config ratchet exceptions with their reasons.
+- Add a generated opt-in strict preset and strict catalog verdict.
+
+### Changed
+
+- The base and node-cli presets now report CommonJS through `import/no-commonjs`. Migrate to ESM or configure an Oxlint override to disable the rule for intentional `.cjs` files.
+- The base and derived presets now report import cycles with `import/no-cycle`. Extract shared code into a leaf module to break a cycle; fix violations without a baseline by default. Reciprocal `export type * from` re-exports are reported too; rewrite them as `export type { Name } from`.
+- The catalog now discourages `typescript/no-misused-promises`, so no preset enables it, including the new strict preset.
+
+### Fixed
+
+- Protect type-aware Oxlint options in the config ratchet.
+- Detect policy regressions in committed nested Oxlint JSON and JSONC configs.
+
 ## 0.7.1
 
 ### Fixed
