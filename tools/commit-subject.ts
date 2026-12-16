@@ -12,8 +12,10 @@ const autosquash = /^(?:fixup|squash|amend)!/u;
 const rangeFormat = /^[\w./@{}^~+:-]+\.\.[\w./@{}^~+:-]+$/u;
 
 const autosquashFix = "Fold the temporary commit with git rebase -i --autosquash <base>.";
+const autosquashMergeFix =
+  "Fold the temporary commit with git rebase -i --autosquash --rebase-merges --keep-base <base>. Compare the trees with git diff ORIG_HEAD HEAD and restore any changes dropped when Git replayed a merge.";
 const mergeMarkerFix =
-  "Reword the merge with git rebase -i --rebase-merges <base> by changing its merge -C to merge -c. If it is HEAD, run git commit --amend.";
+  "Reword the merge with git rebase -i --rebase-merges --keep-base <base> by changing its merge -C to merge -c. If it is HEAD, run git commit --amend.";
 
 function typeProblem(subject: string, types: Set<string>): string | undefined {
   if (types.size === 0 || revert.test(subject)) return undefined;
@@ -52,6 +54,7 @@ function rangeProblems(
     throw new Error("Git could not read the range. Fetch both endpoints and retry.");
   }
   const records = result.stdout.split("\0");
+  const foldMarker = allowMergeCommits ? autosquashMergeFix : autosquashFix;
   const problems: string[] = [];
   for (let index = 0; index + 2 < records.length; index += 3) {
     const [commit = "", parents = "", subject = ""] = records.slice(index, index + 3);
@@ -61,7 +64,7 @@ function rangeProblems(
       problem =
         "Rebase the branch onto the base with git rebase --force-rebase --no-rebase-merges <base> to replay its changes without the merge commit.";
     } else if (autosquash.test(subject)) {
-      problem = merge ? mergeMarkerFix : autosquashFix;
+      problem = merge ? mergeMarkerFix : foldMarker;
     }
     if (problem !== undefined) problems.push(`swarmready-check(${check}): ${commit}: ${problem}`);
   }

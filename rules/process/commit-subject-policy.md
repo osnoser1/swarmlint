@@ -18,7 +18,7 @@ Configure the optional [squash subject type policy](commit-subject-types.md) ind
 
 ## Message contract
 
-Stay silent on success. Report one line per rejected commit with its ID and a repair command. Use autosquash for a marker on a regular commit, reword the subject for a marker on an allowed merge, and rebase for a blocked merge.
+Stay silent on success. Report one line per rejected commit with its ID and a repair command. For a marker on a regular commit, run `git rebase -i --autosquash <base>` in default mode or `git rebase -i --autosquash --rebase-merges --keep-base <base>` when merges are allowed. After autosquash with merges allowed, compare the trees with `git diff ORIG_HEAD HEAD` and restore any changes dropped when Git replayed a merge. For a marker on an allowed merge at HEAD, run `git commit --amend`. For an earlier merge, run `git rebase -i --rebase-merges --keep-base <base>` and change its `merge -C` to `merge -c`. Rebase for a blocked merge.
 
 ## Evidence
 
@@ -26,7 +26,7 @@ A sibling repo that keeps PR commits audited 650 PRs and recorded 13 evictions a
 
 ## Cost
 
-The review found no measurable change over 31 paired warm CLI runs on Node 24.17.0 with 30 topic commits in a linear range. The median paired delta with `--allow-merge-commits` was −1.18 ms (interquartile range −6.86 to +6.06 ms). The default-mode control gave −1.75 ms (−11.58 to +2.90 ms). These measurements include Node startup and Git.
+A 31-run paired measurement on Node 24.17.0 found no measurable change. In a linear range of 30 topic commits, the median paired delta with `--allow-merge-commits` was +4.54 ms (interquartile range −5.20 to +15.33 ms). The default-mode control gave +3.96 ms (−10.92 to +18.41 ms). In a range containing a base merge, checking merge subjects for markers added a median +8.35 ms (−3.66 to +14.13 ms) with merges allowed. These measurements include Node startup and Git.
 
 An earlier nine-run measurement found a 68 ms median for a valid hook message (62–93 ms). The range check reads PR-only commits in one Git call. CI needs complete Git history on PR events.
 
