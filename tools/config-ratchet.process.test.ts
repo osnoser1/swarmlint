@@ -54,10 +54,18 @@ function check(cwd: string, ...args: string[]) {
   return runCommand(process.execPath, [cli, "--base", "main", ...args], cwd);
 }
 
+/** The CLI escapes the separators JSON leaves raw, so each entry stays on one line. */
+function oneLine(text: string): string {
+  return text.replaceAll(
+    /[\u0085\u2028\u2029]/gu,
+    (char) => `\\u${char.codePointAt(0)?.toString(16).padStart(4, "0")}`,
+  );
+}
+
 function applied(file: string, change: unknown[], reason: string) {
   return {
     status: 0,
-    stdout: `swarmready-config-ratchet: applied ${JSON.stringify(file)}: ${JSON.stringify({ change, reason })}\n`,
+    stdout: `swarmready-config-ratchet: applied ${JSON.stringify(file)}: ${oneLine(JSON.stringify({ change, reason }))}\n`,
     stderr: "",
   };
 }
@@ -265,9 +273,14 @@ void test("compares new nested configs with root policy and existing configs wit
       reason: "Allow cycles during migration.",
     },
   });
-  const approved = check(cwd);
-  assert.equal(approved.status, 0, approved.stderr);
-  assert.equal(approved.stderr, "");
+  assert.deepEqual(
+    check(cwd),
+    applied(
+      `${nestedAllowlist}/cycle.json`,
+      ["rule", "import/no-cycle", "warn"],
+      "Allow cycles during migration.",
+    ),
+  );
 });
 
 void test("compares a removed nested config with its nearest surviving config", async (t) => {
@@ -551,6 +564,49 @@ void test("deleting a protected rule with options needs only the severity except
     check(cwd),
     applied(`${allowlist}/rule.json`, [...change], "Allow the published signature."),
   );
+});
+
+void test("prints one line per applied exception fragment", async (t) => {
+  const off = { [protectedRule]: "off" };
+  // The pending pattern carries the separators; z.json holds the change that sorts first.
+  const [a, b] = [{ files: ["a\u2028\u2029\u0085/**"] }, { files: ["b/**"] }];
+  const changes = [
+    ["override", protectedRule, "off", a.files, []],
+    ["override", protectedRule, "off", b.files, []],
+  ];
+  const cwd = await repository(t, { [config]: { rules: { [protectedRule]: "error" } } });
+  await commit(cwd, {
+    [config]: {
+      rules: { [protectedRule]: "error" },
+      overrides: [
+        { ...a, rules: off },
+        { ...b, rules: off },
+      ],
+    },
+  });
+  const separated = "Allow the\u2028published\u2029signature\u0085now.";
+  await commit(cwd, {
+    [`${allowlist}/b.json`]: { change: changes[1], reason: "Allow the second scope." },
+  });
+  const mixed = check(cwd);
+  assert.equal(mixed.status, 1, mixed.stderr);
+  assert.equal(
+    mixed.stdout,
+    applied(`${allowlist}/b.json`, changes[1] ?? [], "Allow the second scope.").stdout,
+  );
+  assert.match(mixed.stderr, /^[^\n\r\u0085\u2028\u2029]+\n$/u);
+  assert.ok(mixed.stderr.includes(oneLine(JSON.stringify(changes[0]))), mixed.stderr);
+  await commit(cwd, { [`${allowlist}/z.json`]: { change: changes[0], reason: separated } });
+  const both = check(cwd);
+  assert.equal(both.status, 0, both.stderr);
+  assert.equal(both.stderr, "");
+  assert.equal(
+    both.stdout,
+    applied(`${allowlist}/b.json`, changes[1] ?? [], "Allow the second scope.").stdout +
+      applied(`${allowlist}/z.json`, changes[0] ?? [], separated).stdout,
+  );
+  assert.doesNotMatch(both.stdout, /[\u0085\u2028\u2029]/u);
+  assert.equal(both.stdout.split("\n").length, 3);
 });
 
 void test("a single empty rule options object is equivalent to omitting options", async (t) => {
