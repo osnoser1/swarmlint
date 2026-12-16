@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import { classifyFailure, parseSignatures } from "./classifier.ts";
 
+const fixtures = new URL("../test/fixtures/ci-recovery/", import.meta.url);
+
 function fixture(name: string): string {
-  return readFileSync(new URL(`../test/fixtures/ci-recovery/${name}.log`, import.meta.url), "utf8");
+  return readFileSync(new URL(`${name}.log`, fixtures), "utf8");
 }
 
 function failedStep(output: string): string {
@@ -150,12 +152,145 @@ await test("a nested Run group cannot hide earlier output from the failing step"
   );
 });
 
-await test("a later assertion vetoes a transient signature in the same step", () => {
-  const log = failedStep("npm error code ECONNRESET\nAssertionError: wrong result");
+await test("plain assertions and test counts veto a transient signature in the same step", () => {
+  for (const marker of ["AssertionError: wrong result", "3 tests failed"]) {
+    const log = failedStep(`npm error code ECONNRESET\n${marker}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      marker,
+    );
+  }
+});
+
+// Excerpts captured from failing runs of each reporter. Keep Vitest's SGR bytes.
+for (const reporter of ["vitest", "pytest", "node-spec", "playwright", "node-tap"]) {
+  await test(`a later ${reporter} failure vetoes a transient signature`, () => {
+    const log = failedStep(`npm error code ECONNRESET\n${fixture(`${reporter}-failure`)}`);
+    const result = classifyFailure({ complete: true, logs: [log] });
+    assert.equal(result.classification, "functional-defect");
+    assert.deepEqual(result.signatures, []);
+  });
+}
+
+await test("each pytest failure marker vetoes a transient signature on its own", () => {
+  const markers = [
+    ...fixture("pytest-failure").trimEnd().split("\n"),
+    "FAILED tests/test_example.py - AssertionError: wrong result",
+  ];
+  for (const line of markers) {
+    const log = failedStep(`npm error code ECONNRESET\n${line}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      line,
+    );
+  }
+});
+
+for (const reporter of ["playwright-flaky", "npm-econnreset"]) {
+  await test(`real ${reporter} output preserves a transient classification`, () => {
+    const output = fixture(reporter);
+    const log = failedStep(
+      reporter === "npm-econnreset" ? output : `npm error code ECONNRESET\n${output}`,
+    );
+    const result = classifyFailure({ complete: true, logs: [log] });
+    assert.equal(result.classification, "infrastructure");
+    assert.deepEqual(result.signatures, ["npm-connection"]);
+  });
+}
+
+for (const name of ["pytest-rerun", "pytest-rerun-native"]) {
+  await test(`${name} traceback vetoes a transient even when the rerun passes`, () => {
+    const log = failedStep(`npm error code ECONNRESET\n${fixture(name)}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+    );
+  });
+}
+
+await test("reporter markers preserve every base failure veto in the fixture corpus", () => {
+  const baseFailureMarker = /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b)/u;
+  const actionsPrefix = /^\uFEFF?(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z )?(?:##\[error\])?/u;
+  for (const file of readdirSync(fixtures).filter((file) => file.endsWith(".log"))) {
+    // Replay both full job logs and reporter excerpts as output of one failed step.
+    const lines = fixture(file.slice(0, -4))
+      .split(/\r?\n/u)
+      .map((line) => line.replace(actionsPrefix, ""))
+      .filter(
+        (line) =>
+          !line.startsWith("##[") &&
+          line !== "Post job cleanup." &&
+          line !== "Cleaning up orphan processes",
+      );
+    if (!lines.some((line) => baseFailureMarker.test(line))) continue;
+    const log = failedStep(`npm error code ECONNRESET\n${lines.join("\n")}`);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      file,
+    );
+  }
+});
+
+await test("stripping terminal controls preserves a raw assertion word boundary", () => {
+  const log = failedStep("npm error code ECONNRESET\nAssertionError\x1b[0ms");
   assert.equal(
     classifyFailure({ complete: true, logs: [log] }).classification,
     "functional-defect",
   );
+});
+
+await test("CSI and OSC controls do not hide reporter failures", () => {
+  const markers = [
+    ["CSI with an intermediate byte", "\x1b[1 q  1 failed"],
+    ["CSI with private parameters", "\x1b[<0;1;2M  1 failed"],
+    ["8-bit OSC and string terminator", "\u009d8;;https://example.com/a\u009cFAIL  a.test.ts"],
+    [
+      "OSC hyperlink with a comma",
+      "\x1b]8;;https://example.com/a,b\x07FAIL  a.test.ts\x1b]8;;\x07",
+    ],
+    ["OSC hyperlink with parentheses", "\x1b]8;;https://example.com/a(b)\x07FAIL  a.test.ts"],
+    ["OSC hyperlink with a space", "\x1b]8;;https://example.com/a b\x07FAIL  a.test.ts"],
+  ];
+  for (const [name, marker] of markers) {
+    const log = failedStep("npm error code ECONNRESET\n" + marker);
+    assert.equal(
+      classifyFailure({ complete: true, logs: [log] }).classification,
+      "functional-defect",
+      name,
+    );
+  }
+});
+
+await test("long unterminated terminal controls keep classification time bounded", () => {
+  const log = failedStep("npm error code ECONNRESET\n\u009b" + ";?".repeat(100_000));
+  // Measure CPU time so scheduling delays on shared runners do not count against the budget.
+  const start = process.cpuUsage();
+  const result = classifyFailure({ complete: true, logs: [log] });
+  const { user, system } = process.cpuUsage(start);
+  assert.equal(result.classification, "infrastructure");
+  assert.ok(user + system < 200_000, "Classify a 200 KB line in under 200 ms of CPU time.");
+});
+
+await test("passing summaries and unrelated failure text preserve a transient classification", () => {
+  const log = failedStep(
+    [
+      "npm error code ECONNRESET",
+      "ℹ fail 0",
+      "✖ Download failed",
+      "  1 passed",
+      "  0 failed",
+      "  1 failed to download a package",
+      "FAILED to contact the registry",
+      "FAILED - RETRYING: [::1]: Wait for registry (3 retries left).",
+      "========================= 1 passed in 0.01s ==========================",
+    ].join("\n"),
+  );
+  const result = classifyFailure({ complete: true, logs: [log] });
+  assert.equal(result.classification, "infrastructure");
+  assert.deepEqual(result.signatures, ["npm-connection"]);
 });
 
 await test("log-only samples cannot ignore a final step with no conclusion marker", () => {
