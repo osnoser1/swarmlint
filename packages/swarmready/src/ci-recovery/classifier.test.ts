@@ -180,7 +180,12 @@ await test("each pytest failure marker vetoes a transient signature on its own",
 });
 
 // Captured reporter output, including tracebacks shown by --rerun-show-tracebacks.
-for (const reporter of ["playwright-flaky", "pytest-rerun", "npm-econnreset"]) {
+for (const reporter of [
+  "playwright-flaky",
+  "pytest-rerun",
+  "pytest-rerun-native",
+  "npm-econnreset",
+]) {
   await test(`real ${reporter} output preserves a transient classification`, () => {
     const output = fixture(reporter);
     const log = failedStep(
@@ -200,6 +205,14 @@ await test("a terminal pytest failure still vetoes a transient after a rerun tra
   );
 });
 
+await test("a quiet failure in a later pytest run vetoes a transient after a passing rerun", () => {
+  const log = failedStep(`npm error code ECONNRESET\n${fixture("pytest-rerun-then-failure")}`);
+  assert.equal(
+    classifyFailure({ complete: true, logs: [log] }).classification,
+    "functional-defect",
+  );
+});
+
 await test("passing summaries and unrelated failure text preserve a transient classification", () => {
   const log = failedStep(
     [
@@ -210,6 +223,7 @@ await test("passing summaries and unrelated failure text preserve a transient cl
       "  0 failed",
       "  1 failed to download a package",
       "FAILED to contact the registry",
+      "FAILED - RETRYING: [::1]: Wait for registry (3 retries left).",
       "========================= 1 passed in 0.01s ==========================",
     ].join("\n"),
   );

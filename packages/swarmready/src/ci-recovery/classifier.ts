@@ -82,7 +82,7 @@ const nonzeroExit = /^Process completed with exit code -?[1-9]\d*\.?\s*$/u;
 const functionalFailure =
   /^\s*(?:AssertionError\b|not ok \d+\b|FAIL\s+|\d+ tests? failed\b|(?:ℹ fail [1-9]\d*|[1-9]\d* failed)\s*$)/u;
 const pytestFailure =
-  /^\s*(?:FAILED .+?(?:::\S|\.py(?:\s|$))|={2,} +[1-9]\d* failed\b[^=]*={2,}\s*$|[1-9]\d* failed(?:, \d+ [a-z]+)* in \d+\.\d+s(?: \([\d:]+\))?\s*$)/u;
+  /^\s*(?:FAILED (?:\S+?::\S|.+?\.py(?:\s|$))|={2,} +[1-9]\d* failed\b[^=]*={2,}\s*$|[1-9]\d* failed(?:, \d+ [a-z]+)* in \d+\.\d+s(?: \([\d:]+\))?\s*$)/u;
 const pytestAssertion = /^\s*E[ \t]+(?:assert|AssertionError)\b/u;
 const pytestRerun = /^RERUN .+?::\S/u;
 const pytestRerunEnd = /^(?:={2,}|(?:FAILED|PASSED|ERROR|SKIPPED|XFAIL|XPASS) .+?::\S)/u;
@@ -248,9 +248,10 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
       }
       if (
         hadTransient &&
+        !inPytestRerunTraceback &&
         (functionalFailure.test(output) ||
           pytestFailure.test(output) ||
-          (!inPytestRerunTraceback && pytestAssertion.test(output)))
+          pytestAssertion.test(output))
       ) {
         return { classification: "functional-defect" as const, ids: [], testIds };
       }
