@@ -1,78 +1,95 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 
 import { gitFiles } from "../git.ts";
 
-type Inspect = (cwd: string, args: string[]) => string;
+type Inspect = (cwd: string, args: string[]) => Promise<string>;
 
-// Leave room for the environment, fixed arguments, and argv pointers.
-const pathBudget = (process.platform === "win32" ? 24 : 96) * 1024;
-
-export function lintFiles(
+export async function lintFiles(
   cwd: string,
   control: string,
   toggled: string,
   inspect: Inspect,
-): { files: string[]; paths: string[] } {
+): Promise<{ files: string[]; paths: string[] }> {
   const tracked = gitFiles(cwd)
     .filter((file) => lstatSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile() === true)
+    .map((file) => `./${file}`)
     .sort();
   if (tracked.length === 0)
     throw new Error("No tracked files selected. Point --dir at a source directory.");
 
-  const selected: string[] = [];
-  let batch: string[] = [];
-  let bytes = 0;
-  let useDirectory = false;
-  for (const file of tracked) {
-    const arg = `./${file}`;
-    const size = Buffer.byteLength(arg) + 9;
-    if (bytes + size > pathBudget) {
-      useDirectory = true;
-      selected.push(...debugFiles(cwd, control, batch, inspect));
-      batch = [];
-      bytes = 0;
+  async function discover(paths: string[]): Promise<{ files: string[]; split: boolean }> {
+    try {
+      return { files: await debugFiles(cwd, control, paths, inspect), split: false };
+    } catch (error) {
+      // Keep the whole argument list unless the OS actually rejects it.
+      const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+      if (code !== "E2BIG" && !(process.platform === "win32" && code === "ENAMETOOLONG")) {
+        throw error;
+      }
+      const middle = Math.floor(paths.length / 2);
+      if (middle === 0) {
+        throw new Error(
+          "Oxlint's arguments exceed the OS limit even for one file. Shorten the checkout path or trim the inherited environment.",
+          { cause: error },
+        );
+      }
+      const first = await discover(paths.slice(0, middle));
+      const second = await discover(paths.slice(middle));
+      return { files: first.files.concat(second.files), split: true };
     }
-    batch.push(arg);
-    bytes += size;
   }
-  selected.push(...debugFiles(cwd, control, batch, inspect));
-  selected.sort();
-  if (selected.length === 0) {
+
+  const { files, split } = await discover(tracked);
+  files.sort();
+  if (files.length === 0) {
     throw new Error("No lintable files selected. Check --dir and the config's ignore patterns.");
   }
-  if (useDirectory) verifyDirectoryScope(cwd, control, toggled, selected, inspect);
-  return { files: selected, paths: useDirectory ? ["."] : selected.map((file) => `./${file}`) };
+  if (split) await verifyDirectoryScope(cwd, control, toggled, files, inspect);
+  return { files, paths: split ? ["."] : files.map((file) => `./${file}`) };
 }
 
-export function verifyDirectoryScope(
+export async function verifyDirectoryScope(
   cwd: string,
   control: string,
   toggled: string,
   files: string[],
   inspect: Inspect,
-): void {
+): Promise<void> {
+  const expected = new Set(files);
   for (const config of [control, toggled]) {
-    if (!isDeepStrictEqual(debugFiles(cwd, config, ["."], inspect).sort(), files)) {
+    const walked = new Set((await debugFiles(cwd, config, ["."], inspect)).sort());
+    const added = walked.values().find((file) => !expected.has(file));
+    const omitted = files.find((file) => !walked.has(file));
+    const differences = [];
+    if (added !== undefined) differences.push(`adds ${JSON.stringify(added)}`);
+    if (omitted !== undefined) differences.push(`skips ${JSON.stringify(omitted)}`);
+    if (differences.length > 0) {
       throw new Error(
-        "The file list is too large to pass explicitly and directory traversal selects different files. Use a clean checkout with no extra lintable files or point --dir at a smaller source directory.",
+        `The explicit file list exceeds the OS argument limit and directory traversal ${differences.join(" and ")}. Point --dir at a smaller source directory.`,
       );
     }
   }
 }
 
-function debugFiles(cwd: string, config: string, paths: string[], inspect: Inspect): string[] {
-  return inspect(cwd, [
-    "--debug",
-    "files",
-    "--disable-nested-config",
-    "--no-error-on-unmatched-pattern",
-    "-c",
-    config,
-    "--",
-    ...paths,
-  ])
+async function debugFiles(
+  cwd: string,
+  config: string,
+  paths: string[],
+  inspect: Inspect,
+): Promise<string[]> {
+  return (
+    await inspect(cwd, [
+      "--debug",
+      "files",
+      "--disable-nested-config",
+      "--no-error-on-unmatched-pattern",
+      "-c",
+      config,
+      "--",
+      ...paths,
+    ])
+  )
     .split(/\r?\n/u)
     .filter(Boolean);
 }

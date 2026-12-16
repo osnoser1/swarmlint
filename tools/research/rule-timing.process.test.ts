@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { readdirSync, utimesSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readdirSync, symlinkSync, utimesSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -56,7 +56,12 @@ void test("measures an isolated toggle with the same tracked files in both confi
   assert.equal(result.stdout.trim().split("\n").length, 1);
   const output = object(parseJson(result.stdout, "timing result"));
   assert.equal(output.sha, commit);
-  assert.equal(output.toolSha, git(repositoryRoot(), "rev-parse", "HEAD").trim());
+  const toolRoot = repositoryRoot();
+  assert.equal(output.toolSha, git(toolRoot, "rev-parse", "HEAD").trim());
+  assert.equal(
+    output.toolDirty,
+    git(toolRoot, "status", "--porcelain=v1", "--untracked-files=no") !== "",
+  );
   assert.equal(typeof output.command, "string");
   assert.ok(String(output.command).includes("'<measured-checkout>'"));
   assert.ok(!String(output.command).includes(repo));
@@ -168,48 +173,101 @@ void test("rejects unsupported toggles and removes temporary configs", (context)
 });
 
 void test(
-  "cleans configs after SIGINT and SIGTERM",
-  { skip: process.platform === "win32" },
-  (context) => {
+  "cleans configs after SIGINT, SIGTERM, and SIGHUP",
+  { skip: process.platform === "win32", timeout: 15_000 },
+  async (context) => {
     const { repo } = repoFixture(fixture(context), {
       ".oxlintrc.json": '{ "jsPlugins": ["./plugin.mjs"] }',
       "plugin.mjs": `${pluginCode}
-      if (process.argv.includes("-f")) process.kill(process.ppid, process.env.SIGNAL);
+      if (process.argv.includes("-f") && !process.env.SWARMREADY_TEST_TIMING_INSPECT) {
+        process.kill(process.ppid, process.env.SWARMREADY_TEST_TIMING_SIGNAL);
+      }
+      if (process.argv.includes("--debug") && process.env.SWARMREADY_TEST_TIMING_INSPECT) {
+        process.kill(-process.ppid, process.env.SWARMREADY_TEST_TIMING_SIGNAL);
+      }
     `,
       "file.js": "debugger;",
     });
     const before = readdirSync(repo);
-    for (const signal of ["SIGINT", "SIGTERM"]) {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
       const result = spawnSync(process.execPath, [cli, "local/example", "--pairs", "1"], {
         cwd: repo,
-        env: { ...process.env, SIGNAL: signal },
+        env: { ...process.env, SWARMREADY_TEST_TIMING_SIGNAL: signal },
         encoding: "utf8",
         timeout: 10_000,
       });
       assert.equal(result.signal, signal, result.stderr);
       assert.deepEqual(readdirSync(repo), before);
     }
+
+    const interrupted = spawn(process.execPath, [cli, "local/example", "--pairs", "1"], {
+      cwd: repo,
+      detached: true,
+      env: {
+        ...process.env,
+        SWARMREADY_TEST_TIMING_SIGNAL: "SIGINT",
+        SWARMREADY_TEST_TIMING_INSPECT: "1",
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    context.after(() => {
+      if (interrupted.exitCode === null && interrupted.signalCode === null) {
+        interrupted.kill("SIGKILL");
+      }
+    });
+    let stderr = "";
+    interrupted.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const signal = await new Promise<NodeJS.Signals | null>((resolve, reject) => {
+      interrupted.once("error", reject);
+      interrupted.once("close", (_code, signal) => resolve(signal));
+    });
+    assert.equal(signal, "SIGINT", stderr);
+    assert.equal(stderr, "");
+    assert.deepEqual(readdirSync(repo), before);
   },
 );
 
-void test("uses directory traversal for a large file list and rejects extra files", (context) => {
-  const files = Object.fromEntries(
-    Array.from({ length: 500 }, (_, index) => [
-      `src/${"long-file-name-".repeat(14)}${index}.js`,
-      "debugger;",
-    ]),
-  );
-  const { repo } = repoFixture(fixture(context), { ".oxlintrc.json": config, ...files });
-  const args = [cli, "eslint/no-debugger", "--pairs", "1"];
-  const result = runCommand(process.execPath, args, repo);
-  assert.equal(result.status, 0, result.stderr);
-  const output = object(parseJson(result.stdout, "timing result"));
-  assert.equal(output.files, 500);
-  assert.equal(object(output.toggled).diagnostics, 500);
+void test(
+  "keeps the explicit scope for 2,000 files, symlinks, and a force-added ignored file",
+  { skip: process.platform === "win32" },
+  (context) => {
+    const files = Object.fromEntries(
+      Array.from({ length: 2_000 }, (_, index) => [
+        `src/${"long-file-name-".repeat(4)}${index}.js`,
+        "debugger;",
+      ]),
+    );
+    const { repo } = repoFixture(fixture(context), {
+      ".oxlintrc.json": config,
+      ".gitignore": "dist/\n",
+      "tools/skill/run.mjs": "debugger;",
+      ...files,
+    });
+    mkdirSync(`${repo}/.claude/skills`, { recursive: true });
+    symlinkSync("long-file-name-".repeat(4) + "0.js", `${repo}/src/alias.js`);
+    symlinkSync("../../tools/skill", `${repo}/.claude/skills/skill`);
+    write(repo, "dist/vendor.js", "debugger;");
+    git(repo, "add", "-f", "--", "src/alias.js", ".claude/skills/skill", "dist/vendor.js");
+    git(
+      repo,
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "-m",
+      "Add links and vendor fixture",
+    );
 
-  write(repo, "untracked.js", "debugger;");
-  expectRejection(repo, args, /point --dir at a smaller source directory/iu);
-});
+    const result = runCommand(process.execPath, [cli, "eslint/no-debugger", "--pairs", "1"], repo);
+    assert.equal(result.status, 0, result.stderr);
+    const output = object(parseJson(result.stdout, "timing result"));
+    assert.equal(output.files, 2_002);
+    assert.equal(object(output.toggled).diagnostics, 2_002);
+  },
+);
 
 function expectRejection(repo: string, args: string[], message: RegExp): void {
   const before = readdirSync(repo);

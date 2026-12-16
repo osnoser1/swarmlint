@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { parseOptions, reportCliError } from "../diagnostic.ts";
-import { gitFiles, repositoryRoot, runCommand, runCommandAsync } from "../git.ts";
+import { gitFiles, repositoryRoot, runCommandAsync } from "../git.ts";
 import { git } from "./git.ts";
 import { array, object, parseJson } from "./io.ts";
 import {
@@ -59,10 +59,12 @@ async function main(): Promise<void> {
   const root = git(cwd, "rev-parse", "--show-toplevel").trim();
   const sha = treeSha(root);
   const toolRoot = repositoryRoot();
-  const toolSha = root === toolRoot ? sha : git(toolRoot, "rev-parse", "HEAD").trim();
+  const foreign = root !== toolRoot;
+  const toolSha = foreign ? git(toolRoot, "rev-parse", "HEAD").trim() : sha;
+  const toolDirty = foreign && hasTrackedChanges(toolRoot);
   const { directory, config, source } = controlConfig(root, cwd, values.config, values.preset);
   checkBuiltPlugin(root, directory, config);
-  const version = inspect(cwd, ["--version"]).trim();
+  const version = (await inspect(cwd, ["--version"])).trim();
   const token = randomUUID();
   const control = path.join(directory, `.swarmready-timing-${token}-control.json`);
   const toggled = path.join(directory, `.swarmready-timing-${token}-toggled.json`);
@@ -74,13 +76,14 @@ async function main(): Promise<void> {
     cleanup();
     process.kill(process.pid, signal);
   };
-  const sigint = () => interrupt("SIGINT");
-  const sigterm = () => interrupt("SIGTERM");
-  process.once("SIGINT", sigint);
-  process.once("SIGTERM", sigterm);
+  const signals = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => ({
+    signal,
+    handler: () => interrupt(signal),
+  }));
+  for (const { signal, handler } of signals) process.once(signal, handler);
   try {
     writeFileSync(control, JSON.stringify(config), { flag: "wx" });
-    const effective = effectiveConfig(cwd, control);
+    const effective = await effectiveConfig(cwd, control);
     const controlSetting = ruleSetting(effective, candidate.id);
     const severity = ruleSeverity(controlSetting);
     const disabled = severity !== undefined && severity !== "allow";
@@ -92,7 +95,7 @@ async function main(): Promise<void> {
     writeFileSync(toggled, JSON.stringify(withCandidateRule(config, { ...candidate, disabled })), {
       flag: "wx",
     });
-    const changed = effectiveConfig(cwd, toggled);
+    const changed = await effectiveConfig(cwd, toggled);
     const toggledSetting = ruleSetting(changed, candidate.id) ?? "allow";
     if (
       ruleSeverity(toggledSetting) !== (disabled ? "allow" : "deny") ||
@@ -102,13 +105,18 @@ async function main(): Promise<void> {
         "The toggle changed more than one rule or had no effect. Check the rule and its plugin in --config or --preset.",
       );
     }
-    const { files, paths } = lintFiles(cwd, control, toggled, inspect);
+    const { files, paths } = await lintFiles(cwd, control, toggled, inspect);
     const result = await timePairs(pairs, disabled, (side) =>
       sample(cwd, side === "control" ? control : toggled, paths, files.length, candidate.id),
     );
-    if (paths[0] === ".") verifyDirectoryScope(cwd, control, toggled, files, inspect);
+    if (paths[0] === ".") await verifyDirectoryScope(cwd, control, toggled, files, inspect);
     if (treeSha(root) !== sha) {
       throw new Error("The checkout changed during measurement. Retry from a stable checkout.");
+    }
+    if (foreign && git(toolRoot, "rev-parse", "HEAD").trim() !== toolSha) {
+      throw new Error(
+        "The tool revision changed during measurement. Retry from a stable checkout.",
+      );
     }
     const measuredDir = path.relative(root, cwd);
     const target = root === toolRoot ? measuredDir : path.join("<measured-checkout>", measuredDir);
@@ -124,7 +132,7 @@ async function main(): Promise<void> {
     process.stdout.write(
       `${JSON.stringify({
         sha,
-        ...(root === toolRoot ? {} : { toolSha }),
+        ...(foreign ? { toolSha, toolDirty: toolDirty || hasTrackedChanges(toolRoot) } : {}),
         oxlint: version,
         node: process.version,
         rule: candidate.id,
@@ -140,8 +148,7 @@ async function main(): Promise<void> {
       })}\n`,
     );
   } finally {
-    process.off("SIGINT", sigint);
-    process.off("SIGTERM", sigterm);
+    for (const { signal, handler } of signals) process.off(signal, handler);
     cleanup();
   }
 }
@@ -156,8 +163,12 @@ function resolveDirectory(directory: string): string {
   }
 }
 
+function hasTrackedChanges(root: string): boolean {
+  return git(root, "status", "--porcelain=v1", "--untracked-files=no") !== "";
+}
+
 function treeSha(root: string): string {
-  if (git(root, "status", "--porcelain=v1", "--untracked-files=no") !== "") {
+  if (hasTrackedChanges(root)) {
     throw new Error(
       "The measured Git tree has tracked changes. Commit them or use a clean worktree.",
     );
@@ -202,8 +213,16 @@ function controlConfig(
   };
 }
 
-function inspect(cwd: string, args: string[]): string {
-  const result = runCommand(process.execPath, [oxlint, ...args], cwd);
+async function runOxlint(cwd: string, args: string[]) {
+  const result = await runCommandAsync(process.execPath, [oxlint, ...args], cwd);
+  if (result.signal !== null) {
+    throw new Error(`Oxlint was interrupted by ${result.signal}. Retry the measurement.`);
+  }
+  return result;
+}
+
+async function inspect(cwd: string, args: string[]): Promise<string> {
+  const result = await runOxlint(cwd, args);
   if (result.status !== 0) {
     throw new Error(
       `Oxlint ${args[0]} failed. ${commandDetails(result)} Check the config and install the pinned tools with pnpm install --frozen-lockfile.`,
@@ -212,8 +231,9 @@ function inspect(cwd: string, args: string[]): string {
   return result.stdout;
 }
 
-function effectiveConfig(cwd: string, config: string): Record<string, unknown> {
-  return object(parseJson(inspect(cwd, ["--print-config", "-c", config]), "Oxlint --print-config"));
+async function effectiveConfig(cwd: string, config: string): Promise<Record<string, unknown>> {
+  const printed = await inspect(cwd, ["--print-config", "-c", config]);
+  return object(parseJson(printed, "Oxlint --print-config"));
 }
 
 function matchingRule(rules: unknown, id: string): [string, unknown] | undefined {
@@ -246,22 +266,17 @@ function withoutRule(config: Record<string, unknown>, id: string): Record<string
 
 async function sample(cwd: string, config: string, paths: string[], count: number, id: string) {
   const start = performance.now();
-  const result = await runCommandAsync(
-    process.execPath,
-    [
-      oxlint,
-      "--threads",
-      "1",
-      "--disable-nested-config",
-      "-f",
-      "json",
-      "-c",
-      config,
-      "--",
-      ...paths,
-    ],
-    cwd,
-  );
+  const result = await runOxlint(cwd, [
+    "--threads",
+    "1",
+    "--disable-nested-config",
+    "-f",
+    "json",
+    "-c",
+    config,
+    "--",
+    ...paths,
+  ]);
   const ms = performance.now() - start;
   const { files, rules, diagnostics } = lintOutput(result, id);
   if (files !== count || typeof rules !== "number") {

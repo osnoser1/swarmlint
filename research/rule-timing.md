@@ -24,22 +24,25 @@ pnpm --silent research:rule-timing import/no-cycle --config .oxlintrc.json --pai
 
 Use `--dir` to select the measured Git checkout or subdirectory. For another
 repository or worktree, the output records `toolSha` for the swarmready checkout
-and `sha` for the measured checkout. Check out both revisions and replace
+and `sha` for the measured checkout. If `toolDirty` is true, rerun from a clean
+swarmready checkout before citing the result. Check out both revisions and replace
 `<measured-checkout>` in the emitted command with the path to the measured root.
-The default control is its `.oxlintrc.json`. Use `--config` for another tracked JSON or JSONC
-config, or repeat `--preset` to extend named presets in order. Keep configuration
-inputs and project sources at the cited revision, with the same frozen
-dependencies. Use `--options` with a JSON object to enable a rule with custom
+The default control is its `.oxlintrc.json`. Use `--config` for another tracked
+JSON or JSONC config, or repeat `--preset` to extend named presets in order.
+Keep configuration inputs and project sources at the cited revision, with the
+same frozen dependencies. Use `--options` with a JSON object to enable a rule with custom
 options. The control config provides any required plugins and type-aware
 settings. Choose a config without file overrides for the measured rule.
 
 The command uses the locally installed pinned Oxlint and never installs
 dependencies. Both sides use one thread, the same sorted tracked lintable files,
-and the same config precedence with nested config discovery disabled. For large
-file lists, the timer walks the directory after verifying that both configs select
-exactly the tracked lintable files. If the sets differ, use a clean checkout
-without extra lintable files or a smaller `--dir`.
-A warm-up pair is discarded, then the order alternates per pair. Wall time includes Oxlint
-startup, type resolution when enabled, and diagnostic output. The result is one
-JSON line. Use the reported range to show how much the individual differences
-varied on the measurement host.
+and the same config precedence with nested config discovery disabled. If the
+explicit paths exceed the OS argument limit, the timer verifies that both configs
+select the same tracked lintable files when walking the directory. Traversal can
+follow symlinks or skip force-added ignored files. If the file sets differ, the
+error names the first path added or skipped and directs you to a smaller `--dir`.
+
+The timer discards a warm-up pair, then alternates the order per pair. Wall time
+includes Oxlint startup, type resolution when enabled, and diagnostic output.
+The result is one JSON line. Use the reported range to show how much the
+individual differences varied on the measurement host.
