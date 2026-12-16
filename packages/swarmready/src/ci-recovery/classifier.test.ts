@@ -34,6 +34,74 @@ for (const [signature, classification, log] of cases) {
   });
 }
 
+const networkFailures = [
+  ["pnpm-fetch-503", "pnpm-connection"],
+  ["pnpm-resolver-network", "pnpm-connection"],
+  ["pnpm-tarball-503", "pnpm-connection"],
+  ["pnpm-meta-reset", "pnpm-connection"],
+  ["git-remote-502", "git-remote-transient"],
+  ["curl-tls-reset", "curl-connection"],
+  ["curl-recv-reset", "curl-connection"],
+] as const;
+
+for (const [name, signature] of networkFailures) {
+  await test(`classifies ${name} and lets a later assertion veto it`, () => {
+    const log = fixture(name);
+    const failure = classifyFailure({ complete: true, logs: [failedStep(log)] });
+    assert.equal(failure.classification, "infrastructure");
+    assert.deepEqual(failure.signatures, [signature]);
+    const assertion = classifyFailure({
+      complete: true,
+      logs: [failedStep(`${log}AssertionError: wrong result`)],
+    });
+    assert.equal(assertion.classification, "functional-defect");
+    assert.deepEqual(assertion.signatures, []);
+  });
+}
+
+await test("recognizes network diagnostic variants", () => {
+  const cases = [
+    ["pnpm-connection", "Error: ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR"],
+    ["pnpm-connection", "ERR_PNPM_FETCH_504"],
+    [
+      "pnpm-connection",
+      "[ERR_PNPM_FETCH_503] GET https://registry.example.invalid/example-package",
+    ],
+    ["git-remote-transient", "error: RPC failed; curl 56 Recv failure: Connection reset by peer"],
+    ["curl-connection", "curl: (22) The requested URL returned error: 503"],
+    ["curl-connection", "curl: (28) Operation timed out after 1000 milliseconds"],
+  ] as const;
+  for (const [signature, line] of cases) {
+    const result = classifyFailure({ complete: true, logs: [failedStep(line)] });
+    assert.deepEqual(result.signatures, [signature], line);
+  }
+  for (const reason of ["read ECONNRESET", "connect ETIMEDOUT", "getaddrinfo EAI_AGAIN"]) {
+    const log = fixture("pnpm-meta-reset").replace("socket hang up", reason);
+    const result = classifyFailure({ complete: true, logs: [failedStep(log)] });
+    assert.deepEqual(result.signatures, ["pnpm-connection"], reason);
+  }
+});
+
+await test("ignores offline misses, retry warnings, client errors and unscoped errnos", () => {
+  for (const output of [
+    "Error: ERR_PNPM_META_FETCH_FAIL\nError: ERR_PNPM_OUTDATED_LOCKFILE",
+    "ERR_PNPM_NO_OFFLINE_TARBALL: Failed to fetch tarball for example-package@1.502.0 from https://registry.example.invalid/example-package/-/example-package-1.502.0.tgz in offline mode: snapshot not present in local store",
+    "Error: ERR_PNPM_TARBALL_HTTP_STATUS\n  ╰─▶ Tarball server returned HTTP 404 for https://registry.example.invalid/example-package/-/example-package-1.502.0.tgz",
+    "Error: ERR_PNPM_FETCH_404",
+    "[WARN] GET https://registry.example.invalid/example-package error (ERR_PNPM_FETCH_503). Will retry in 10 seconds. 2 retries left.",
+    "fatal: unable to access 'https://example.invalid/repo/': The requested URL returned error: 403",
+    "fatal: unable to access 'https://example.invalid/repo/': Unsupported version 1.502.0",
+    "curl: (22) The requested URL returned error: 404",
+    "curl: (60) SSL certificate problem: self-signed certificate",
+    "curl: (35) OpenSSL SSL_connect: wrong version number",
+    "test diagnostic: read ECONNRESET",
+  ]) {
+    const result = classifyFailure({ complete: true, logs: [failedStep(output)] });
+    assert.equal(result.classification, "functional-defect", output);
+    assert.deepEqual(result.signatures, [], output);
+  }
+});
+
 await test("infrastructure and environment retain precedence when every job is transient", () => {
   const logs = [fixture("intermittent-test"), fixture("environment")];
   assert.deepEqual(classifyFailure({ complete: true, logs }).testIds, []);

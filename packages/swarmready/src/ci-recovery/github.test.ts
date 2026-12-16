@@ -205,6 +205,21 @@ await test("only complete samples from selected first failures may retry", async
   }
 });
 
+await test("a runner shutdown annotation cannot turn a job failure or cancellation into a retry", async () => {
+  const shutdown =
+    "##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.\n";
+  const body = log("functional-defect").toString("utf8");
+  for (const sample of [body + shutdown, body.replace(cleanup, shutdown + cleanup)]) {
+    assert.deepEqual((await simulate([Buffer.from(sample)])).writes, []);
+  }
+
+  const { reads, writes } = await simulate([Buffer.from(shutdown)], {
+    run: { conclusion: "cancelled" },
+  });
+  assert.deepEqual(reads, ["/actions/runs/42"]);
+  assert.deepEqual(writes, []);
+});
+
 await test("reports accepted test IDs from a default-branch push and deduplicates across open issues", async () => {
   const testId = "checkout.test.ts::loads-cart";
   const hash = createHash("sha256").update(testId).digest("hex");
@@ -253,12 +268,15 @@ await test("a superseded default-branch test failure neither retries nor opens a
 
 await test("a successful step's error annotations cannot supply transient evidence", async () => {
   const body =
-    "2026-01-01T00:00:00.0000000Z ##[group]Run npm ci\n##[endgroup]\n" +
-    "##[error]npm error code ECONNRESET\nInstalled after retry\n" +
+    "2026-01-01T00:00:00.0000000Z ##[group]Run pnpm install\n##[endgroup]\n" +
+    "##[error]Error: ERR_PNPM_META_FETCH_FAIL\n" +
+    "  ╰─▶ ERR_PNPM_NO_OFFLINE_META: Failed to resolve example-package in package mirror\n" +
+    "Offline install failed. Retrying with --prefer-offline.\n" +
+    "Error: ERR_PNPM_FETCH_503\nInstalled after retry\n" +
     "2026-01-01T00:00:01.0000000Z ##[group]Run reporter\n##[endgroup]\n" +
-    "##[error]3 tests failed\nUploading report\n";
+    "test diagnostic: read ECONNRESET\n##[error]3 tests failed\nUploading report\n";
   const steps = [
-    { ...step, name: "Run npm ci", conclusion: "success" },
+    { ...step, name: "Run pnpm install", conclusion: "success" },
     { ...step, name: "Publish report", number: 3, started_at: "2026-01-01T00:00:01Z" },
   ];
   const { writes, summaries } = await simulate([Buffer.from(body + cleanup)], { steps });

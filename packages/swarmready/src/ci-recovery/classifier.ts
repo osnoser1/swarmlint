@@ -36,6 +36,7 @@ export interface FailureResult {
   readonly summary: string;
 }
 
+// Built-in patterns use neither the global nor the sticky flag, so classification can reuse them.
 const signatures: readonly FailureSignature[] = [
   {
     id: "registry-connection",
@@ -53,6 +54,31 @@ const signatures: readonly FailureSignature[] = [
     id: "npm-connection",
     classification: "infrastructure",
     pattern: /^npm (?:error|ERR!) code (?:ECONNRESET|ETIMEDOUT)\s*$/iu,
+  },
+  {
+    id: "pnpm-connection",
+    classification: "infrastructure",
+    pattern: new RegExp(
+      String.raw`^\s*(?:(?:Error:|[├╰]─▶)\s+)?(?:` +
+        String.raw`ERR_PNPM_(?:FETCH_5\d{2}|RESOLVING_NPM_RESOLVER_NETWORK_ERROR)(?=[:\s]|$)|` +
+        String.raw`\[ERR_PNPM_FETCH_5\d{2}\] GET https?://\S+|` +
+        String.raw`ERR_PNPM_META_FETCH_FAIL\s+GET https?://\S+: request to https?://\S+ failed, reason: ` +
+        String.raw`(?:(?:read |connect |getaddrinfo )?(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)(?:\s|$)|socket hang up\s*$)|` +
+        String.raw`(?:ERR_PNPM_TARBALL_HTTP_STATUS: |Failed to resolve dependency tree: Failed to resolve dependency: )?Tarball server returned HTTP 5\d{2} for https?://\S+)`,
+      "u",
+    ),
+  },
+  {
+    id: "git-remote-transient",
+    classification: "infrastructure",
+    pattern:
+      /^(?:fatal: unable to access 'https?:\/\/[^']+': (?:The requested URL returned error: 50[0234]\s*$|[^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))|error: RPC failed; curl (?:28|35|56) [^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))/u,
+  },
+  {
+    id: "curl-connection",
+    classification: "infrastructure",
+    pattern:
+      /^curl: \((?:22\) The requested URL returned error: 50[0234]\s*$|(?:28|35|56)\) [^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))/u,
   },
   {
     id: "disk-full",
@@ -268,11 +294,14 @@ export function classifyFailure(
     return resultFor("functional-defect", false, [], []);
   }
 
-  const table = [...signatures, ...extraSignatures].map(({ id, classification, pattern }) => ({
-    id,
-    classification,
-    pattern: new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/gu, "")),
-  }));
+  const table = [
+    ...signatures,
+    ...extraSignatures.map(({ id, classification, pattern }) => ({
+      id,
+      classification,
+      pattern: new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/gu, "")),
+    })),
+  ];
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
   let undelimited = false;

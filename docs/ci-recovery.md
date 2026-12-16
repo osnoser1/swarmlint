@@ -22,6 +22,14 @@ SWARMREADY_INTERMITTENT_TEST tests/cart.test.ts::loads-cart
 
 Use a permanent ID independent of attempt, worker, and matrix configuration. It may contain up to 120 ASCII characters from letters, digits, periods, underscores, colons, slashes, and hyphens, starting with a letter or digit. An assertion failure or a passing workflow rerun alone supplies no test ID.
 
+### Network and runner signatures
+
+- `pnpm-connection` recognizes registry and tarball HTTP 5xx errors, the resolver network error code on a headline or a continuation line, and explicit connection failures in metadata fetch errors. A bare `ERR_PNPM_META_FETCH_FAIL` or an offline cache miss supplies no transient evidence.
+- `git-remote-transient` recognizes HTTP 500, 502, 503, and 504 in Git remote access errors and resets or timeouts in Git remote access and RPC errors.
+- `curl-connection` recognizes the same HTTP statuses in curl HTTP errors, plus connection resets and timeouts in curl transport errors.
+
+GitHub Actions emits `The runner has received a shutdown signal` as a job-level annotation. The job log and step timeline cannot reliably attribute it to a failed step, so the shutdown notice alone does not qualify for a retry. The GitHub adapter skips cancelled runs before downloading logs.
+
 ### Add consumer signatures
 
 Keep a JSON signature file in the consumer repository and pass it with `--signatures ci-signatures.json`. The entries extend the built-ins. Each has a unique kebab-case `id`, a `classification` from the four classes above, and a JavaScript regular expression string `pattern`. Patterns use Unicode mode and match one line at a time after removing the GitHub Actions timestamp and `##[error]` prefix. An intermittent test pattern must extract the stable ID in a named group `testId`. Keep patterns narrow and test them with sanitized matching and non-matching samples.
