@@ -11,7 +11,7 @@ import {
 import { join } from "node:path";
 
 import type { ResolvedProgram } from "./git-program.ts";
-import { launchObserver } from "./git.ts";
+import { launchObserver, protectTransports } from "./git.ts";
 
 const limit = 16 * 1024 * 1024;
 
@@ -57,37 +57,49 @@ export function superviseProcess(
   args: string[],
   timeout = 2000,
   native = process.argv[0] === "scriptc",
+  { input, rejectStderr = false }: { input?: Buffer; rejectStderr?: boolean } = {},
 ): Promise<Buffer | undefined> {
   const deadline = performance.now() + timeout;
+  // scriptc cannot release pipes on timeout or pass a file as stdin.
+  // A stderr file cannot distinguish silence from a full tmpfs.
+  if (
+    !(timeout > 0) ||
+    !Number.isFinite(deadline) ||
+    (native && (rejectStderr || input !== undefined)) ||
+    (input && input.length > limit) ||
+    performance.now() >= deadline
+  )
+    return Promise.resolve(undefined);
   return new Promise<Buffer | undefined>((resolve) => {
     let file: number | undefined;
-    let child: ReturnType<typeof launchObserver> | undefined;
+    let observer: ReturnType<typeof launchObserver> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let done = false;
     let exited = false;
     let ended = native;
+    let silent = !rejectStderr;
+    let sent = input === undefined;
     let size = 0;
     const chunks: Buffer[] = [];
+    const cleanup = protectTransports();
     function finish(success: boolean) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      const child = observer?.child;
+      child?.stdin?.destroy();
       child?.stdout?.destroy();
-      if (child && !exited) {
-        child.unref();
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // The scan still fails if signalling fails.
-        }
-      }
+      child?.stderr?.destroy();
+      if (!exited) child?.unref();
       let result: Buffer | undefined;
       try {
+        if (!exited) observer?.stop();
         if (success && performance.now() < deadline)
           result = file === undefined ? Buffer.concat(chunks) : contents(file);
       } catch {
         result = undefined;
       }
+      cleanup();
       try {
         if (file !== undefined) closeSync(file);
       } catch {
@@ -95,18 +107,37 @@ export function superviseProcess(
       }
       resolve(performance.now() < deadline ? result : undefined);
     }
+    function complete() {
+      if (exited && ended && silent && sent) finish(true);
+    }
     try {
+      if (performance.now() >= deadline) return finish(false);
       if (native) file = resultFile();
-      child = launchObserver(executable, args, file ?? "pipe");
+      if (performance.now() >= deadline) return finish(false);
+      observer = launchObserver(
+        executable,
+        args,
+        file ?? "pipe",
+        input !== undefined,
+        rejectStderr,
+      );
     } catch {
       finish(false);
       return;
     }
+    const { child, stop } = observer;
     timer = setTimeout(() => finish(false), Math.max(0, deadline - performance.now()));
     child.once("error", () => finish(false));
     child.once("exit", (code) => {
+      if (done) return;
       exited = true;
-      if (code !== 0 || ended) finish(code === 0);
+      // Release the group before waiting for pipe EOF to avoid PGID reuse.
+      try {
+        if (stop() || code !== 0) return finish(false);
+      } catch {
+        return finish(false);
+      }
+      complete();
     });
     if (!native) {
       const stream = child.stdout;
@@ -119,8 +150,26 @@ export function superviseProcess(
       stream.once("error", () => finish(false));
       stream.once("end", () => {
         ended = true;
-        if (exited) finish(true);
+        complete();
       });
+      if (rejectStderr) {
+        if (!child.stderr) return finish(false);
+        child.stderr.once("error", () => finish(false));
+        child.stderr.once("data", () => finish(false));
+        child.stderr.once("end", () => {
+          silent = true;
+          complete();
+        });
+      }
+      if (input) {
+        if (!child.stdin) return finish(false);
+        child.stdin.once("error", () => finish(false));
+        child.stdin.once("finish", () => {
+          sent = true;
+          complete();
+        });
+        child.stdin.end(input);
+      }
     }
   });
 }

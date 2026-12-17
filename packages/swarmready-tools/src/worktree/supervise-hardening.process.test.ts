@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
+
+import { childProcess, execFileSync, spawn, testGit } from "../test/worktree-process.ts";
+import { requireProgram, shellProgram } from "./git-program.ts";
+import { superviseProcess } from "./supervise-process.ts";
+
+function fixture(t: TestContext) {
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "supervise-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", dir, ...args], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      stdio: "pipe",
+    });
+  git("init", "-q", "-b", "main");
+  return { dir, git };
+}
+
+void test("expired budgets create no file and launch no child", async (t) => {
+  const create = t.mock.method(fs, "mkdtempSync");
+  const launch = t.mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  try {
+    for (const timeout of [0, -1, Number.MIN_VALUE])
+      for (const native of [true, false])
+        assert.equal(
+          await superviseProcess(shellProgram(), ["-c", "exit 0"], timeout, native),
+          undefined,
+        );
+    assert.equal(launch.mock.callCount(), 0);
+    assert.equal(create.mock.callCount(), 0);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+void test("native input and rejectStderr keep before launch", async (t) => {
+  const launch = t.mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  try {
+    for (const options of [{ input: Buffer.from("x") }, { rejectStderr: true }])
+      assert.equal(
+        await superviseProcess(shellProgram(), ["-c", "exit 0"], 2000, true, options),
+        undefined,
+      );
+    assert.equal(launch.mock.callCount(), 0);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+void test("rejectStderr rejects even one byte after stdout closes", async () => {
+  const args = ["-c", "exec 1>&-; printf x >&2"];
+  assert.equal((await superviseProcess(shellProgram(), args))?.length, 0);
+  assert.equal(
+    await superviseProcess(shellProgram(), args, 2000, false, { rejectStderr: true }),
+    undefined,
+  );
+});
+
+void test(
+  "rejectStderr keeps unreadable non-ignored directory in ignored listing",
+  { skip: process.getuid?.() === 0 },
+  async (t) => {
+    const { dir } = fixture(t);
+    const sub = join(dir, "sub");
+    fs.mkdirSync(sub);
+    fs.writeFileSync(join(dir, ".gitignore"), "*.log\n");
+    fs.writeFileSync(join(sub, "important.log"), "evidence");
+    fs.chmodSync(sub, 0);
+    try {
+      const args = [
+        "-C",
+        dir,
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "-z",
+      ];
+      const direct = childProcess.spawnSync("git", args);
+      assert.equal(direct.status, 0);
+      assert.equal(direct.stdout.length, 0);
+      assert.ok(direct.stderr.length);
+      assert.equal(
+        await superviseProcess(requireProgram(testGit()), args, 2000, false, {
+          rejectStderr: true,
+        }),
+        undefined,
+      );
+    } finally {
+      fs.chmodSync(sub, 0o700);
+    }
+  },
+);
+
+void test("bounded stdin preserves NULs and rejects excess before launch", async () => {
+  const run = (input: Buffer) =>
+    superviseProcess(shellProgram(), ["-c", "cat"], 5000, false, { input, rejectStderr: true });
+  const input = Buffer.from("a\0b\0");
+  assert.deepEqual(await run(input), input);
+  assert.deepEqual(
+    await superviseProcess(shellProgram(), ["-c", "cat"], 2000, false, { input }),
+    input,
+  );
+  const limit = 16 * 1024 * 1024;
+  assert.equal((await run(Buffer.alloc(limit)))?.length, limit);
+  assert.equal(
+    await superviseProcess(shellProgram(), ["-c", "cat >/dev/null"], 2000, false, {
+      input: Buffer.alloc(limit + 1),
+    }),
+    undefined,
+  );
+});
+
+void test("WL-git-removal-failed remove-failed exits 1 without --json", () => {
+  const source = `
+    const { registry } = await import(new URL("../registry.generated.ts",process.argv[1]));
+    const { ToolResult, ToolError } = await import(new URL("../shared/output.ts",process.argv[1]));
+    const { main } = await import(new URL("../main.ts",process.argv[1]));
+    registry.find(t=>t.schema.name==="worktree").run=()=>new ToolResult([{reason:"remove-failed"}],"keep",new ToolError("remove-failed","Removal failed.","Retry."));
+    await main(["worktree","retire"]);
+  `;
+  const result = childProcess.spawnSync(process.execPath, ["-e", source, import.meta.url], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^remove-failed /u);
+});
+
+function stat(pid: number) {
+  try {
+    const fields = fs.readFileSync("/proc/" + String(pid) + "/stat", "utf8").split(" ");
+    if (fields[2] !== "Z") return { parent: Number(fields[3]), group: Number(fields[4]) };
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "ENOENT" && code !== "ESRCH") throw error;
+  }
+  return undefined;
+}
+
+for (const gitChild of [false, true])
+  for (const signal of [undefined, "SIGINT", "SIGTERM", "SIGHUP"] as const)
+    void test(
+      (gitChild ? "git worktree remove → git status" : "shell → grandchild") +
+        " stops group on " +
+        (signal ?? "deadline"),
+      { skip: process.platform !== "linux", timeout: 10000 },
+      async (t) => {
+        const { dir, git } = fixture(t);
+        const ready = join(dir, "ready");
+        const script = join(dir, "block");
+        fs.writeFileSync(
+          script,
+          "#!/bin/sh\n" +
+            (gitChild ? 'case "$PWD" in */tree) ;; *) exit 1;; esac\n' : "") +
+            'echo $$ > "$0.tmp" && mv "$0.tmp" "' +
+            ready +
+            '"\nexec sleep 15\n',
+          { mode: 0o700 },
+        );
+        if (gitChild) {
+          git(
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@localhost",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "init",
+          );
+          git("worktree", "add", "--detach", "tree");
+          git("config", "core.fsmonitor", script);
+        }
+        const args = gitChild
+          ? ["-C", dir, "worktree", "remove", "tree"]
+          : ["-c", ' "$1" & wait', "test", script];
+        const source = `
+    const {superviseProcess}=await import(new URL("./supervise-process.ts",process.argv[1]));
+    const {shellProgram,withGitSelection,gitProgram}=await import(new URL("./git-program.ts",process.argv[1]));
+    const result=await superviseProcess(${gitChild ? "withGitSelection(gitProgram)" : "shellProgram()"},JSON.parse(process.argv[2]),${signal ? "5000" : "1000"});
+    if(result!==undefined) process.exitCode=1;
+  `;
+        const watcher = fs.watch(dir);
+        t.after(() => watcher.close());
+        const published = new Promise<void>((resolve) => {
+          watcher.on("change", (_event, name) => {
+            if (name === "ready") resolve();
+          });
+        });
+        const runner = spawn(process.execPath, [
+          "-e",
+          source,
+          import.meta.url,
+          JSON.stringify(args),
+        ]);
+        const exit = once(runner, "exit");
+        await Promise.race([published, exit]);
+        const leaf = Number(fs.readFileSync(ready, "utf8"));
+        assert.ok(Number.isInteger(leaf) && leaf > 1);
+        const parent = stat(leaf)?.parent;
+        assert.ok(parent !== undefined);
+        if (gitChild)
+          assert.match(
+            fs.readFileSync("/proc/" + String(parent) + "/cmdline", "utf8"),
+            /\0status\0/u,
+          );
+        const leader = gitChild ? stat(parent)?.parent : parent;
+        assert.ok(leader !== undefined);
+        assert.equal(stat(leader)?.parent, runner.pid);
+        const groups = [leaf, parent, leader].map((pid) => stat(pid)?.group);
+        if (signal) runner.kill(signal);
+        assert.deepEqual(await exit, signal ? [null, signal] : [0, null]);
+        const pids = [leaf, parent, leader];
+        const end = performance.now() + 1000;
+        while (pids.some(stat) && performance.now() < end) await setImmediate();
+        assert.deepEqual(pids.filter(stat), []);
+        assert.deepEqual(groups, [leader, leader, leader]);
+      },
+    );

@@ -66,7 +66,7 @@ export async function main(argv: string[], invokedAs = ""): Promise<void> {
       const data = help ? tool.schema : await tool.run(rest, json);
       if (data instanceof ToolResult) {
         const output = json || data.error !== null ? data.data : data.human.split("\n");
-        if (Array.isArray(output) && !json) {
+        if (data.error === null && Array.isArray(output) && !json) {
           for (const [i, line] of output.entries())
             emit(envelope(command, line, null, i === 0 ? data.warnings : []), false);
         } else emit(resultEnvelope(command, data), json);
