@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { renameSync, statSync } from "node:fs";
+import { renameSync, statSync, utimesSync } from "node:fs";
 import {
   existsSync,
   mkdtempSync,
@@ -360,7 +360,8 @@ void test("reconcile preserves invalid status and rebuilds once", async (t) => {
   const invalid = JSON.stringify({ version: 1, runs: -1 });
   writeFileSync(path, invalid);
   for (let i = 0; i < 2; i++) {
-    await store.reconcile({ apply: true });
+    const { issues } = await store.reconcile({ apply: true });
+    assert.equal(issues.filter((i) => i.path === path + ".invalid").length, 1);
     assert.equal(readFileSync(path + ".invalid", "utf8"), invalid);
     assert.equal(record(path)?.runs, 2);
     assert.equal(record(path)?.logicalBytes, 8);
@@ -520,6 +521,9 @@ void test("hung callback leaves uncached runs intact and uses cached activity", 
 
 for (const scenario of [
   "unlinked",
+  "ownerless",
+  "unreadable owner",
+  "vanished",
   "unrelated cache",
   "moved pin",
   "unknown",
@@ -535,7 +539,19 @@ for (const scenario of [
 ] as const) {
   void test("verifyRef and prune agree at the TTL boundary for " + scenario, async (t) => {
     const { base, repo, config } = setup(t);
-    const store = makeStore({ ...config, retention: { minWorktreeGoneDays: 30 } }).openRepo(repo);
+    const stage = join(base, "incoming", "stage-" + randomUUID());
+    let vanished = false;
+    const store = makeStore(
+      { ...config, retention: { minWorktreeGoneDays: 30 } },
+      {
+        checkpoint(step) {
+          if (scenario === "vanished" && step === "stages-listed" && existsSync(stage)) {
+            rmSync(stage, { recursive: true });
+            vanished = true;
+          }
+        },
+      },
+    ).openRepo(repo);
     const linked = ["unknown", "open", "merged", "closed", "pinned"].includes(scenario);
     const { runId, manifest, directory } = await store.withDurableRun(
       { producer: "test", ...(linked ? { pr: 1 } : {}) },
@@ -571,6 +587,9 @@ for (const scenario of [
       created +
       {
         unlinked: 14,
+        ownerless: 14,
+        "unreadable owner": 14,
+        vanished: 14,
         "unrelated cache": 14,
         "moved pin": 14,
         unknown: 21,
@@ -628,6 +647,13 @@ for (const scenario of [
       await store.withDurableRun({ producer: "test", pr: 7 }, async () => {});
       writeFileSync(crPath(base, "pr-7"), "{");
     }
+    const stale = scenario === "ownerless" || scenario === "unreadable owner";
+    if (stale) {
+      mkdirSync(stage, { mode: 0o700 });
+      if (scenario === "unreadable owner") writeFileSync(join(stage, ".owner.json"), "{");
+      const young = new Date(created + 14 * DAY - 60000);
+      utimesSync(stage, young, young);
+    }
     const result = await store.verifyRef({
       version: 1,
       repo,
@@ -646,10 +672,43 @@ for (const scenario of [
     });
     assert.equal(before.removedRuns, 0);
     assert.ok(existsSync(directory));
+    if (stale || scenario === "vanished") {
+      assert.deepEqual(before.issues, []);
+      assert.equal(before.removedStages, 0);
+      assert.equal(existsSync(stage), stale);
+      if (stale) {
+        const old = new Date(created + 14 * DAY - 3600000);
+        utimesSync(stage, old, old);
+      } else mkdirSync(stage, { mode: 0o700 });
+    }
     if (expected !== null) {
       const at = await store.prune({ apply: true, now: new Date(expected) });
+      if (stale || scenario === "vanished") {
+        if (scenario === "vanished") assert.ok(vanished);
+        assert.deepEqual(at.issues, []);
+        assert.equal(at.removedStages, stale ? 1 : 0);
+        assert.ok(!existsSync(stage));
+        assert.deepEqual((await store.reconcile({ apply: true })).issues, []);
+      }
       assert.equal(at.removedRuns, 1, JSON.stringify(at.issues));
       assert.ok(!existsSync(directory));
     }
   });
 }
+
+void test("an unreadable stage intent still protects published evidence", async (t) => {
+  const { base, store, put } = setup(t);
+  const run = await put();
+  const stage = join(base, "incoming", "stage-" + randomUUID());
+  mkdirSync(stage, { mode: 0o700 });
+  const path = join(stage, ".intent.json");
+  writeFileSync(path, "{");
+  const r = await store.prune({ apply: true, now: future() });
+  assert.deepEqual(
+    r.issues.map((i) => i.path),
+    [path],
+  );
+  assert.equal(r.removedStages, 0);
+  assert.equal(r.removedRuns, 0);
+  assert.ok(existsSync(run.directory));
+});

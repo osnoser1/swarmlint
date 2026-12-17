@@ -59,7 +59,7 @@ export function stamp(path: string): { dev: string; ino: string; size: string; m
   };
 }
 
-function preserved(path: string, issues?: MaintenanceIssue[]) {
+export function preserved(path: string, issues?: MaintenanceIssue[]): void {
   issues?.push({
     path,
     code: "EVIDENCE_IO",
@@ -77,9 +77,6 @@ export function pins(
   base: string,
   issues?: MaintenanceIssue[],
 ): { pin: PinRecord; path: string; stamp: ReturnType<typeof stamp> }[] {
-  if (issues)
-    for (const name of list(base))
-      if (name.endsWith(".invalid")) preserved(join(base, name), issues);
   return pinRecords(base, undefined, (path) => preserved(path, issues)).map(({ pin, path }) => ({
     pin,
     path,

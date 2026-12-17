@@ -25,6 +25,7 @@ import {
   list,
   pins,
   policy,
+  preserved,
   resolverSettings,
   resolveStates,
   type Cache,
@@ -195,6 +196,9 @@ export async function maintain(
       const path = join(base, name);
       if (present(path)) checkDir(path);
     }
+    // Snapshot repair reports its own new backup later in this pass.
+    for (const name of list(base))
+      if (name.endsWith(".invalid")) preserved(join(base, name), r.issues);
     if (applied) {
       subdir(base, "trash");
       r.recoveredJournalEntries = gc.recover();
@@ -272,16 +276,35 @@ export async function maintain(
     const stages = new Set<string>();
     const incoming = join(base, "incoming");
     let unsafe = false;
-    for (const name of entries(incoming, STAGE, r.issues)) {
+    const incomingStages = entries(incoming, STAGE, r.issues);
+    await hooks.checkpoint?.("stages-listed");
+    for (const name of incomingStages) {
       const dir = join(incoming, name);
+      let id: unknown;
       try {
         checkDir(dir);
-        const owner = parseOwner(record(join(dir, ".owner.json")));
-        if (!owner) invalidRecord(dir);
-        const intent = record(join(dir, ".intent.json"));
-        const id = intent?.runId;
-        if (intent && (typeof id !== "string" || !RUN_ID.test(id))) invalidRecord(dir);
-        if (ownerAlive(owner)) {
+        let owner: ReturnType<typeof parseOwner>;
+        try {
+          owner = parseOwner(record(join(dir, ".owner.json")));
+        } catch {
+          // A writer may have stopped between mkdir and publishing its owner.
+          owner = undefined;
+        }
+        const since = owner ? Date.parse(owner.startedAt) : lstatSync(dir).mtimeMs;
+        const stale = now - since >= rules.incomingStaleMinutes * 60000;
+        const intentPath = join(dir, ".intent.json");
+        let intent;
+        try {
+          intent = record(intentPath);
+          id = intent?.runId;
+          if (intent && (typeof id !== "string" || !RUN_ID.test(id))) invalidRecord(intentPath);
+        } catch (error) {
+          if (!present(dir)) continue;
+          unsafe = true;
+          issue(intentPath, error);
+          continue;
+        }
+        if (owner ? ownerAlive(owner) : !stale) {
           stages.add(name);
           if (typeof id === "string") blocked.add(id);
           continue;
@@ -297,12 +320,14 @@ export async function maintain(
             }
           }
         }
-        if (now - Date.parse(owner.startedAt) >= rules.incomingStaleMinutes * 60000) {
+        if (stale) {
           if (applied) discard(dir);
           r.removedStages++;
         } else if (typeof id === "string") blocked.add(id);
       } catch (error) {
-        unsafe = true;
+        if ((error as NodeJS.ErrnoException).code === "ENOENT" && !present(dir)) continue;
+        stages.add(name);
+        if (typeof id === "string") blocked.add(id);
         issue(dir, error);
       }
     }
