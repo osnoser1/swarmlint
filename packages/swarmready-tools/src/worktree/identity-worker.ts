@@ -3,7 +3,7 @@
 // registered path, as lowercase hex of the original bytes. It reads metadata
 // and gitfiles, and starts one process per found checkout: Git's own answer
 // for the admin directory, from an environment with LC_ALL=C and no global or
-// system configuration.
+// system configuration, without optional locks.
 //
 // Output protocol SR1. Each line ends in LF:
 //   SR1 BEGIN i                 before entry i is touched
@@ -105,7 +105,7 @@ function unclaimed(paths) {
 function resolve(program, target) {
   const left = (deadline - process.hrtime.bigint()) / 1000000n;
   check(left > 0n);
-  const result = spawnSync(program, ["rev-parse", "--absolute-git-dir"], {
+  const result = spawnSync(program, ["--no-optional-locks", "rev-parse", "--absolute-git-dir"], {
     cwd: target,
     env: { LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
     timeout: Number(left),

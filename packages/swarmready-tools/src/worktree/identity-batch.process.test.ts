@@ -353,7 +353,7 @@ void test("WL-unreadable-git-identity classifier confirms the admin with Git", (
   const [file, argv, options] = (runs[0]?.args ?? []) as [string, string[], child.SpawnSyncOptions];
   assert.equal(file, program);
   // Copies leave the worker's realm, so the comparison sees values only.
-  assert.deepEqual([...argv], ["rev-parse", "--absolute-git-dir"]);
+  assert.deepEqual([...argv], ["--no-optional-locks", "rev-parse", "--absolute-git-dir"]);
   assert.equal(options.cwd, b);
   assert.deepEqual(
     { ...options.env },
