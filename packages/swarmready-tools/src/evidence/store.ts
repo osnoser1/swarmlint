@@ -79,7 +79,7 @@ function validate(state: State, options: PutOptions, paths: string[] | undefined
           reason: input.reason,
           days: input.days === undefined ? (config.retention?.defaultPinDays ?? 180) : input.days,
         };
-  const changeRequest = changeRequestId(options);
+  const changeRequest = changeRequestId({ ...options });
   const metadata = describe(options, binding, config, root, changeRequest);
   // Measure escaped UTF-8 together. Reserve space for the generated IDs,
   // timestamps, field names and receipt reference in the publication intent.
@@ -224,7 +224,7 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
     findRefs: (filter) => boundary(() => findRefs(root, settings, filter)),
     async prune(options) {
       const repos: import("./types.ts").PruneReport[] = [];
-      for (const r of await maintainAll(root, settings, hooks, options, true)) {
+      for (const r of await maintainAll(root, settings, hooks, { ...options }, true)) {
         repos.push({
           repo: r.repo,
           applied: r.applied,
@@ -244,7 +244,7 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
     },
     async reconcile(options) {
       const repos: import("./types.ts").ReconcileReport[] = [];
-      for (const r of await maintainAll(root, settings, hooks, options, false)) {
+      for (const r of await maintainAll(root, settings, hooks, { ...options }, false)) {
         repos.push({
           repo: r.repo,
           applied: r.applied,
@@ -274,10 +274,11 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
       return {
         ...reader(root, state.config, state.binding, hooks),
         repo: state.binding.repo,
-        prune: (options) => maintain(root, state.binding.repo, state.config, hooks, options, true),
+        prune: (options) =>
+          maintain(root, state.binding.repo, state.config, hooks, { ...options }, true),
         reconcile: (options) =>
-          maintain(root, state.binding.repo, state.config, hooks, options, false),
-        withDurableRun: (options, produce) => write(state, options, produce),
+          maintain(root, state.binding.repo, state.config, hooks, { ...options }, false),
+        withDurableRun: (options, produce) => write(state, { ...options }, produce),
         putFiles: async (options, paths) => {
           const run = await write(state, options, async () => undefined, paths);
           return {

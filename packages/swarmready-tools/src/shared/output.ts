@@ -28,6 +28,24 @@ export interface Warning {
   code: string;
   message: string;
 }
+export class ToolResult {
+  data: unknown;
+  human: string;
+  error: ToolError | null;
+  warnings: Warning[];
+  constructor(
+    data: unknown,
+    human: string,
+    error: ToolError | null = null,
+    warnings: Warning[] = [],
+  ) {
+    this.data = data;
+    this.human = human;
+    this.error = error;
+    this.warnings = warnings;
+  }
+}
+
 interface Envelope {
   schema: 1;
   ok: boolean;

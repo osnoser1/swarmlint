@@ -17,7 +17,8 @@
     "swarmready-evidence": "./dist/aliases/evidence.js"
   },
   "files": [
-    "dist/"
+    "dist/",
+    "skills/"
   ],
   "os": [
     "linux",

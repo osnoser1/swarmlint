@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { runCommand, runCommandAsync } from "../../tools/git.ts";
+import { evidenceSmoke } from "./evidence-smoke.ts";
 
 const cwd = import.meta.dirname;
 const dir = mkdtempSync(join(tmpdir(), "native-"));
@@ -39,8 +40,8 @@ try {
   symlinkSync(bin, bin + "-evidence");
   for (const [args, status] of [
     [["schema"], 0],
-    [["evidence", "put", "--json"], 1],
-    [["evidence", "put"], 1],
+    [["evidence", "put", "--json"], 2],
+    [["evidence", "put"], 2],
     [["unknown"], 2],
   ] as const) {
     const actual = run(bin, [...args], status);
@@ -51,6 +52,7 @@ try {
     run(bin + "-evidence", ["--help", "--json"]).stdout,
     run(process.execPath, ["src/cli.ts", "evidence", "--help", "--json"]).stdout,
   );
+  evidenceSmoke(bin, dir);
   // Each runtime must report the other's live lock holder.
   const lock = join(dir, "lock.sqlite");
   const node = [process.execPath, "native-probe.ts"];

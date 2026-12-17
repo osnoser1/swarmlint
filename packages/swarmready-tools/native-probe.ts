@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { existsSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { pruneEntry } from "./src/evidence/accounting.ts";
 import {
   composePolicies,
   createCoreSensitivityPolicy,
@@ -118,6 +119,9 @@ if (mode === "contend") {
     }
   });
 } else {
+  const entry = pruneEntry();
+  if (entry.length !== 1 || entry[0] !== process.execPath)
+    throw new Error("Resolve background prune through the running native executable.");
   const root = mode;
   if (root === "") throw new Error("Pass an empty temporary directory.");
   const id = hostId(root);

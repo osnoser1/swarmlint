@@ -8,7 +8,7 @@ import { discard, flush, present, subdir } from "./layout.ts";
 import { invalidRecord, record } from "./records.ts";
 import { RUN_ID } from "./reservation.ts";
 import { links, list, pins, stamp } from "./retention.ts";
-import type { EvidenceManifestV2, PruneReport } from "./types.ts";
+import type { EvidenceManifestV2, PruneReport, ReconcileReport } from "./types.ts";
 
 type Stamp = ReturnType<typeof stamp>;
 type Pointer = { path: string; stamp: Stamp; data: Record<string, unknown> };
@@ -74,7 +74,7 @@ function same(path: string, s: Stamp, partial = false) {
 
 export function collector(
   base: string,
-  report: PruneReport,
+  report: PruneReport & ReconcileReport,
   checkpoint?: (step: string) => void | Promise<void>,
 ): {
   recover: () => number;

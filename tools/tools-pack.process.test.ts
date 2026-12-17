@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { evidenceSmoke } from "../packages/swarmready-tools/evidence-smoke.ts";
 import { repositoryRoot, runCommand } from "./git.ts";
 
 // pnpm installs bins as shell shims and npm as symlinks; the alias must work under both.
@@ -43,10 +44,17 @@ void test(
         const alias = bin + "-evidence";
         for (const flags of [["--help"], ["--help", "--json"]])
           assert.equal(run(alias, flags, project), run(bin, ["evidence", ...flags], project));
-        const { error } = JSON.parse(run(alias, ["put", "--json"], project, 1)) as {
-          error: { code: string };
-        };
-        assert.equal(error.code, "EVIDENCE_NOT_IMPLEMENTED");
+        const skill = join(
+          project,
+          "node_modules",
+          "@swarm-ax",
+          "swarmready-tools",
+          "skills",
+          "agent-evidence",
+        );
+        for (const path of ["SKILL.md", "references/maintenance.md", "references/recovery.md"])
+          assert.ok(existsSync(join(skill, path)), path);
+        evidenceSmoke(bin, project);
       });
     }
   },
