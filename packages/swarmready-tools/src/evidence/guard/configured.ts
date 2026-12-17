@@ -1,4 +1,5 @@
-import type { SensitivityConfig, SensitivityPolicy } from "../types.ts";
+import type { Inspection, SensitivityConfig, SensitivityPolicy } from "../types.ts";
+import { SANITIZE_OR_OMIT } from "./alternatives.ts";
 import { createSensitivityPolicy, type ContentRule } from "./policy.ts";
 
 export function pattern(source: string): RegExp {
@@ -65,12 +66,49 @@ export function adapt(guard: import("./policy.ts").SensitivityPolicy): Sensitivi
     },
   };
 }
-export function addPolicy(base: SensitivityPolicy, extra?: SensitivityPolicy): SensitivityPolicy {
+
+function hasOverrideFlag(text: string): boolean {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\p{Dash}/gu, "-")
+    .includes("--allow-sensitive");
+}
+
+function formatConsumerRefusal(result: Inspection): Inspection {
+  if (result?.ok !== false) return result;
+  const text = typeof result.alternative === "string" ? result.alternative.trim() : "";
+  const ruleId = result.ruleId;
+  let alternative = "";
+  if (text && !hasOverrideFlag(text)) {
+    const prefix = SANITIZE_OR_OMIT + " ";
+    // An already loaded config can pass through this wrapper again.
+    alternative = text === SANITIZE_OR_OMIT || text.startsWith(prefix) ? text : prefix + text;
+  }
+  return {
+    ok: false,
+    version: result.version,
+    file: result.file,
+    ruleId: typeof ruleId === "string" && !hasOverrideFlag(ruleId) ? ruleId : "consumer",
+    alternative,
+  };
+}
+
+export function addPolicy(
+  base: SensitivityPolicy,
+  extra?: SensitivityPolicy,
+  consumer = false,
+): SensitivityPolicy {
   if (!extra) return base;
+  const format = consumer ? formatConsumerRefusal : (decision: Inspection) => decision;
   return {
     inspectPath(path) {
       const result = base.inspectPath(path);
-      return result?.ok === false ? result : extra.inspectPath(path);
+      return result?.ok === false ? result : format(extra.inspectPath(path));
+    },
+    inspectSourcePath(path) {
+      const result = base.inspectSourcePath?.(path);
+      return result?.ok === false ? result : format(extra.inspectSourcePath?.(path));
     },
     inspector(path) {
       const first = base.inspector(path);
@@ -78,11 +116,11 @@ export function addPolicy(base: SensitivityPolicy, extra?: SensitivityPolicy): S
       return {
         update(chunk) {
           const result = first.update(chunk);
-          return result?.ok === false ? result : second.update(chunk);
+          return result?.ok === false ? result : format(second.update(chunk));
         },
         finish() {
           const result = first.finish();
-          return result?.ok === false ? result : second.finish();
+          return result?.ok === false ? result : format(second.finish());
         },
       };
     },

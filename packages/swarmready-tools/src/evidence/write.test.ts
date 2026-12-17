@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -85,17 +86,6 @@ function code(expected: string) {
   return (error: unknown) =>
     error instanceof ToolError && error.code === expected && error.nextAction.length > 0;
 }
-const refused = (rule: string, alternative: string): SensitivityPolicy => ({
-  inspectPath(path) {
-    return path.split("/").includes(".secrets")
-      ? { ok: false, version: 1, file: path, ruleId: rule, alternative }
-      : undefined;
-  },
-  inspector() {
-    return { update() {}, finish() {} };
-  },
-});
-
 void test("seal each inode before either link", async (t) => {
   const { config, blob } = fixture(t);
   let links = 0;
@@ -440,7 +430,7 @@ void test("guard sees each chunk before blob publication and requires explicit s
   writeFileSync(input, Buffer.alloc(65537));
   await assert.rejects(store.putFiles({ ...options, base: root }, [input]), restricted);
   assert.equal(chunks, 2);
-  assert.deepEqual(seen, ["input", input.slice(1)]);
+  assert.deepEqual(seen, ["input"]);
   for (const name of ["incoming", "runs", "blobs"])
     assert.deepEqual(readdirSync(join(base, name)), []);
   const approved = { ...options, base: root, approveSensitive: true, approvalReason: "manual" };
@@ -452,46 +442,85 @@ void test("guard sees each chunk before blob publication and requires explicit s
   assert.equal(mode(input), 0o666 & ~process.umask());
 });
 
-void test("the path guard sees put source directories that the stored path omits", async (t) => {
+void test("the core path guard sees put source directories that the stored path omits", async (t) => {
   const { config, base, root } = fixture(t);
-  const store = open({
-    ...config,
-    policy: refused("secrets-dir", "Copy a redacted file outside .secrets and put that."),
-  });
+  const store = createEvidenceStore(config).openRepo(KEY);
   const secrets = join(root, "src", ".secrets");
   mkdirSync(secrets, { recursive: true });
   const token = join(secrets, "api-token");
   writeFileSync(token, "value");
-  const alternative = "Copy a redacted file outside .secrets and put that.";
-  const override =
-    " For one reviewed file only, run: swarmready evidence put " +
-    token +
-    ' --repo github.com/example/project --producer test-run --allow-sensitive --reason "<why>"';
-  // Only a put that names one regular file is offered the reviewed override.
-  for (const [put, paths, nextAction] of [
-    [{ ...options, base: secrets }, ["api-token"], alternative + override],
-    [{ ...options, base: dirname(secrets) }, [".secrets"], alternative],
-  ] as const)
-    await assert.rejects(
-      store.putFiles(put, [...paths]),
-      (error: ToolError & { file?: string }) => {
-        assert.equal(error.code, "EVIDENCE_RESTRICTED");
-        assert.equal(error.name, "RestrictedEvidenceError");
-        assert.equal(error.nextAction, nextAction);
-        return true;
-      },
-    );
+  const refusal = {
+    code: "EVIDENCE_RESTRICTED",
+    name: "RestrictedEvidenceError",
+    ruleId: "path.secrets",
+    nextAction: "Drop the file from the submission or keep it ephemeral in the worktree.",
+  };
+  await assert.rejects(store.putFiles({ ...options, base: secrets }, ["api-token"]), {
+    ...refusal,
+    file: "api-token",
+    sourcePath: realpathSync(token),
+  });
+  await assert.rejects(
+    store.putFiles({ ...options, base: dirname(secrets) }, [".secrets"]),
+    refusal,
+  );
   await assert.rejects(
     store.withDurableRun(options, async ({ dir }) => {
       mkdirSync(join(dir, ".secrets"));
       writeFileSync(join(dir, ".secrets", "key"), "value");
     }),
-    (error: ToolError) =>
-      error.code === "EVIDENCE_RESTRICTED" &&
-      error.nextAction === "Copy a redacted file outside .secrets and put that.",
+    refusal,
   );
   for (const name of ["incoming", "runs", "blobs"])
     assert.deepEqual(readdirSync(join(base, name)), []);
+});
+
+void test("consumer path rules match the stored key relative to the put base", async (t) => {
+  const { root, config } = fixture(t);
+  const input = join(root, "private");
+  mkdirSync(join(input, "private"), { recursive: true });
+  writeFileSync(join(input, "ok.txt"), "clean");
+  writeFileSync(join(input, "private", "blocked.txt"), "clean");
+
+  const seen: string[] = [];
+  const consumer = createEvidenceStore({
+    ...config,
+    policy: {
+      ...policy,
+      inspectPath(path) {
+        seen.push(path);
+        if (!path.split("/").includes("private")) return undefined;
+        return { ok: false, version: 1, file: path, ruleId: "consumer.path", alternative: "" };
+      },
+    },
+  }).openRepo(KEY);
+  const put = { ...options, base: input };
+  const run = await consumer.putFiles(put, ["ok.txt"]);
+  assert.equal(run.manifest.files[0]?.path, "ok.txt");
+  await assert.rejects(consumer.putFiles(put, ["private/blocked.txt"]), {
+    name: "RestrictedEvidenceError",
+    code: "EVIDENCE_RESTRICTED",
+    file: "private/blocked.txt",
+    ruleId: "consumer.path",
+    nextAction: "Submit a sanitized copy or omit the file.",
+  });
+  assert.deepEqual(seen, ["ok.txt", "private/blocked.txt"]);
+
+  const sourcePolicy = createEvidenceStore({
+    ...config,
+    sensitivityPolicy: {
+      ...policy,
+      inspectSourcePath(source) {
+        assert.equal(source, realpathSync(join(input, "ok.txt")));
+        return { ok: false, version: 1, file: source, ruleId: "consumer.source", alternative: "" };
+      },
+    },
+  }).openRepo(KEY);
+  await assert.rejects(sourcePolicy.putFiles(put, ["ok.txt"]), {
+    code: "EVIDENCE_RESTRICTED",
+    file: "ok.txt",
+    ruleId: "consumer.source",
+  });
 });
 
 void test("a parent directory swapped for a symlink cannot redirect reads, chmod or unlink", async (t) => {
@@ -962,10 +991,7 @@ void test("a fold counts a run that publishes between its manifest and stage che
 
 void test("a symlinked put base is inspected at its real path", async (t) => {
   const { config, base, root } = fixture(t);
-  const store = open({
-    ...config,
-    policy: refused("secrets-dir", "Copy a redacted file outside .secrets and put that."),
-  });
+  const store = createEvidenceStore(config).openRepo(KEY);
   const secrets = join(root, "src", ".secrets");
   mkdirSync(secrets, { recursive: true });
   writeFileSync(join(secrets, "api-token"), "value");

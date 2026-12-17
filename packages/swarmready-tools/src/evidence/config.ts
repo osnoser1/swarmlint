@@ -9,7 +9,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { shellQuote, ToolError } from "../shared/index.ts";
 import { adapt, addPolicy, configured, pattern } from "./guard/configured.ts";
@@ -494,11 +494,11 @@ export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
   const root = process.env.AGENT_EVIDENCE_ROOT;
   if (root !== undefined) result.root = root;
   const shared = result.sensitivity as Partial<SensitivityConfig> | undefined;
-  const core = addPolicy(
-    addPolicy(adapt(createCoreSensitivityPolicy()), policy),
-    sensitivityPolicy,
-  );
-  result.policy = shared ? addPolicy(core, configured(shared)) : core;
+  const guard = createCoreSensitivityPolicy();
+  const core = adapt(guard);
+  core.inspectSourcePath = (source) => guard.inspectPath(relative("/", source));
+  const combined = addPolicy(addPolicy(core, policy, true), sensitivityPolicy, true);
+  result.policy = shared ? addPolicy(combined, configured(shared)) : combined;
   // scriptc copies an object on a typed assignment, so write only through
   // result above and read only through config below.
   const config = result as StoreConfig;
