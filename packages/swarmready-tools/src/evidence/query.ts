@@ -48,9 +48,9 @@ export function pinRecords(
     if (name.endsWith(".invalid")) preserved?.(path);
     if (!name.endsWith(".json")) continue;
     try {
-      const p = record(path);
+      const p = record(path, base);
       if (!p) continue;
-      if (!validPin(p) || name !== p.pinId + ".json") invalidRecord(path);
+      if (!validPin(p) || name !== p.pinId + ".json") invalidRecord(path, base);
       records.push({ pin: p, path });
     } catch (e) {
       if (!onUnreadable) throw e;

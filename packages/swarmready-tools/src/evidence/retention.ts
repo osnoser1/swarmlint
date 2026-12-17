@@ -5,7 +5,7 @@ import { fingerprint, isTimestamp, writeRecord } from "../shared/index.ts";
 import { runCommand } from "../shared/process.ts";
 import { present, refuse } from "./layout.ts";
 import { changeRequestId } from "./links.ts";
-import { directory, pinRecords } from "./query.ts";
+import { directory, pinRecords, readPointer } from "./query.ts";
 import { invalidRecord, record } from "./records.ts";
 import type {
   ChangeRequestResolver,
@@ -105,17 +105,15 @@ function cache(base: string, id: string) {
 export function links(
   base: string,
   id: string,
-): { cr: string; path: string; data: Record<string, unknown>; stamp: ReturnType<typeof stamp> }[] {
+): { cr: string; path: string; stamp: ReturnType<typeof stamp> }[] {
   const dir = join(base, "links/change-request");
   return list(dir).flatMap((cr) => {
     const folder = join(dir, cr);
     if (!lstatSync(folder).isDirectory() || changeRequestId({ changeRequest: cr }) !== cr)
       invalidRecord(folder);
     const path = join(folder, id + ".json");
-    const data = record(path);
-    if (!data) return [];
-    if (data.runId !== id || !isTimestamp(data.linkedAt)) invalidRecord(path);
-    return [{ cr, path, data, stamp: stamp(path) }];
+    if (!readPointer(path, id, true)) return [];
+    return [{ cr, path, stamp: stamp(path) }];
   });
 }
 

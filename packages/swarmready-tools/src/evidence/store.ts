@@ -379,6 +379,7 @@ async function write<T>(
   let phase: "staging" | "published" | "done" = "staging";
   let failure: { error: unknown } | undefined;
   let planned: (Outcome & { pin: PinRecord | null }) | undefined;
+  let stageCreated = false;
   let recorded: string | undefined;
   const counters = new Map<string, number>();
   let run: CommittedRun & { result: T };
@@ -388,6 +389,7 @@ async function write<T>(
     const host = hostId(root);
     await hooks.checkpoint?.("preflight");
     mkdirSync(stage, { mode: 0o700 });
+    stageCreated = true;
     const stageDir = identity(stage);
     const dir = subdir(stage, "files");
     writeRecord(join(stage, ".owner.json"), JSON.stringify(owner), "create");
@@ -546,6 +548,17 @@ async function write<T>(
       result,
     };
   } catch (error) {
+    if (
+      stageCreated &&
+      phase === "staging" &&
+      (error as NodeJS.ErrnoException | null)?.code === "ENOENT" &&
+      !present(stage)
+    )
+      refuse(
+        "EVIDENCE_IO",
+        "The evidence stage disappeared before publication: " + stage,
+        "Retry the write; maintenance reclaimed a stage it considered abandoned.",
+      );
     if (failure && error instanceof Error) Object.assign(error, { cause: failure.error });
     throw error;
   } finally {

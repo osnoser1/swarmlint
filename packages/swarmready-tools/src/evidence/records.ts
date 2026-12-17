@@ -5,25 +5,26 @@ import type { EvidenceManifestV2 } from "./types.ts";
 
 export const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 
-export function invalidRecord(path: string): never {
+export function invalidRecord(path: string, base?: string): never {
   throw new ToolError(
     "EVIDENCE_IO",
     "Invalid or unsupported evidence record " + path + ".",
-    basename(dirname(path)) === "pins"
+    base !== undefined && dirname(path) === join(base, "pins")
       ? "Inspect the pin, then move it aside: mv " +
           shellQuote(path) +
           " " +
-          shellQuote(join(dirname(dirname(path)), basename(path) + ".invalid"))
+          shellQuote(join(base, basename(path) + ".invalid"))
       : "swarmready evidence reconcile --apply",
   );
 }
 
 // Keep shared reader diagnostics inside the evidence error vocabulary.
-export function record(path: string): Record<string, unknown> | undefined {
+export function record(path: string, base?: string): Record<string, unknown> | undefined {
   try {
     return readRecord(path);
   } catch (error) {
-    if (basename(dirname(path)) === "pins") invalidRecord(path);
+    if (base !== undefined && !(error instanceof ToolError && error.code === "UNSUPPORTED_RECORD"))
+      invalidRecord(path, base);
     if (error instanceof ToolError)
       throw new ToolError("EVIDENCE_IO", error.message, error.nextAction);
     invalidRecord(path);

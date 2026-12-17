@@ -7,6 +7,7 @@ import {
   ownerAlive,
   parseOwner,
   parseReceipt,
+  readRecord,
   reserveReceipt,
   ToolError,
   writeRecord,
@@ -284,14 +285,34 @@ export async function maintain(
       try {
         checkDir(dir);
         let owner: ReturnType<typeof parseOwner>;
+        const ownerPath = join(dir, ".owner.json");
+        let protectedOwner = false;
         try {
-          owner = parseOwner(record(join(dir, ".owner.json")));
-        } catch {
-          // A writer may have stopped between mkdir and publishing its owner.
-          owner = undefined;
+          owner = parseOwner(readRecord(ownerPath));
+        } catch (error) {
+          // Writers publish atomically. Only malformed content can stand in for a missing owner.
+          if (!(
+            error instanceof ToolError &&
+            error.code === "UNREADABLE_RECORD" &&
+            error.cause === undefined
+          )) {
+            if (!present(dir)) continue;
+            protectedOwner = true;
+            issue(
+              ownerPath,
+              error instanceof ToolError && error.code === "UNSUPPORTED_RECORD"
+                ? error
+                : new ToolError(
+                    "EVIDENCE_IO",
+                    String(error),
+                    "Restore read access to " + ownerPath + " and retry maintenance.",
+                  ),
+            );
+          }
         }
+        const clock = owner ? now : Math.min(now, Date.now());
         const since = owner ? Date.parse(owner.startedAt) : lstatSync(dir).mtimeMs;
-        const stale = now - since >= rules.incomingStaleMinutes * 60000;
+        const stale = clock - since >= rules.incomingStaleMinutes * 60000;
         const intentPath = join(dir, ".intent.json");
         let intent;
         try {
@@ -304,7 +325,7 @@ export async function maintain(
           issue(intentPath, error);
           continue;
         }
-        if (owner ? ownerAlive(owner) : !stale) {
+        if (protectedOwner || (owner ? ownerAlive(owner) : !stale)) {
           stages.add(name);
           if (typeof id === "string") blocked.add(id);
           continue;

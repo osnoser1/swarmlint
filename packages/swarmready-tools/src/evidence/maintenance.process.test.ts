@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { renameSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, renameSync, statSync, utimesSync } from "node:fs";
 import {
   existsSync,
   mkdtempSync,
@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { currentOwner, fingerprint, shellQuote, writeRecord } from "../shared/index.ts";
-import { day } from "./links.ts";
+import { day, summary } from "./links.ts";
 import { record } from "./records.ts";
 import { locked } from "./reservation.ts";
 import { DAY, retention } from "./retention.ts";
@@ -24,10 +24,9 @@ import { makeStore } from "./store.ts";
 import type { ChangeRequestState, DurableRunOptions } from "./types.ts";
 
 delete process.env.AGENT_EVIDENCE_ROOT;
-function setup(t: TestContext) {
+function setup(t: TestContext, repo = "github.com/test/store") {
   const root = mkdtempSync(join(tmpdir(), "maint-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = "github.com/test/store";
   const base = join(root, "v2", repo);
   const config = {
     root,
@@ -135,7 +134,7 @@ for (const step of ["gc-moved", "gc-unlink"])
     );
   });
 
-void test("reconcile repairs publication and leaves live and unreadable owners alone", async (t) => {
+void test("reconcile repairs publication and leaves live and malformed owners alone", async (t) => {
   const { base, store, crash } = setup(t);
   crash("published");
   const r = await store.reconcile({ apply: true });
@@ -481,7 +480,7 @@ for (const kind of ["pin", "link"])
                 expiresAt: null,
                 runIds: [run.runId],
               }
-            : { runId: run.runId, linkedAt: new Date().toISOString() };
+            : { ...summary(run.manifest), linkedAt: new Date().toISOString() };
         writeFileSync(path, JSON.stringify({ version: 1, ...data }));
       },
     }).openRepo(repo);
@@ -522,7 +521,10 @@ void test("hung callback leaves uncached runs intact and uses cached activity", 
 for (const scenario of [
   "unlinked",
   "ownerless",
-  "unreadable owner",
+  "missing fileCount",
+  "invalid producer",
+  "numeric agentRunId",
+  "malformed owner",
   "vanished",
   "unrelated cache",
   "moved pin",
@@ -552,7 +554,11 @@ for (const scenario of [
         },
       },
     ).openRepo(repo);
-    const linked = ["unknown", "open", "merged", "closed", "pinned"].includes(scenario);
+    const brokenPointer = ["missing fileCount", "invalid producer", "numeric agentRunId"].includes(
+      scenario,
+    );
+    const linked =
+      brokenPointer || ["unknown", "open", "merged", "closed", "pinned"].includes(scenario);
     const { runId, manifest, directory } = await store.withDurableRun(
       { producer: "test", ...(linked ? { pr: 1 } : {}) },
       async ({ dir }) => {
@@ -566,7 +572,7 @@ for (const scenario of [
         join(base, "links/change-request/pr-1/.cr-state.json"),
         JSON.stringify({
           version: 1,
-          state: scenario === "pinned" ? "closed" : scenario,
+          state: brokenPointer ? "merged" : scenario === "pinned" ? "closed" : scenario,
           checkedAt: observed,
           ...(scenario === "open" ? { updatedAt: observed } : {}),
         }),
@@ -588,7 +594,10 @@ for (const scenario of [
       {
         unlinked: 14,
         ownerless: 14,
-        "unreadable owner": 14,
+        "missing fileCount": 0,
+        "invalid producer": 0,
+        "numeric agentRunId": 0,
+        "malformed owner": 14,
         vanished: 14,
         "unrelated cache": 14,
         "moved pin": 14,
@@ -622,6 +631,16 @@ for (const scenario of [
       }
       expected = !invalid && pin.expiresAt !== null ? Date.parse(pin.expiresAt) : null;
     }
+    if (brokenPointer) {
+      const path = join(base, "links/change-request/pr-1", runId + ".json");
+      const pointer = record(path);
+      assert.ok(pointer);
+      if (scenario === "missing fileCount") delete pointer.fileCount;
+      if (scenario === "invalid producer") pointer.producer = "Not Kebab";
+      if (scenario === "numeric agentRunId") pointer.agentRunId = 7;
+      writeRecord(path, JSON.stringify(pointer));
+      expected = null;
+    }
     if (scenario === "moved pin") {
       const bad = join(base, "pins/broken.json");
       mkdirSync(join(base, "pins"), { recursive: true, mode: 0o700 });
@@ -647,11 +666,11 @@ for (const scenario of [
       await store.withDurableRun({ producer: "test", pr: 7 }, async () => {});
       writeFileSync(crPath(base, "pr-7"), "{");
     }
-    const stale = scenario === "ownerless" || scenario === "unreadable owner";
+    const stale = scenario === "ownerless" || scenario === "malformed owner";
     if (stale) {
       mkdirSync(stage, { mode: 0o700 });
-      if (scenario === "unreadable owner") writeFileSync(join(stage, ".owner.json"), "{");
-      const young = new Date(created + 14 * DAY - 60000);
+      if (scenario === "malformed owner") writeFileSync(join(stage, ".owner.json"), "{");
+      const young = new Date(Date.now());
       utimesSync(stage, young, young);
     }
     const result = await store.verifyRef({
@@ -671,13 +690,14 @@ for (const scenario of [
       now: new Date(expected === null ? created + 365 * DAY : expected - 1),
     });
     assert.equal(before.removedRuns, 0);
+    if (brokenPointer) assert.ok(before.issues.some((i) => i.message.includes(runId + ".json")));
     assert.ok(existsSync(directory));
     if (stale || scenario === "vanished") {
       assert.deepEqual(before.issues, []);
       assert.equal(before.removedStages, 0);
       assert.equal(existsSync(stage), stale);
       if (stale) {
-        const old = new Date(created + 14 * DAY - 3600000);
+        const old = new Date(Date.now() - 3600000);
         utimesSync(stage, old, old);
       } else mkdirSync(stage, { mode: 0o700 });
     }
@@ -711,4 +731,81 @@ void test("an unreadable stage intent still protects published evidence", async 
   assert.equal(r.removedStages, 0);
   assert.equal(r.removedRuns, 0);
   assert.ok(existsSync(run.directory));
+});
+
+void test("a simulated clock 15 days ahead preserves a new ownerless stage", async (t) => {
+  const { base, store, put } = setup(t);
+  await put();
+  const stage = join(base, "incoming", "stage-" + randomUUID());
+  mkdirSync(stage, { mode: 0o700 });
+  const report = await store.prune({ apply: true, now: future(15) });
+  assert.equal(report.removedStages, 0);
+  assert.ok(existsSync(stage));
+});
+
+for (const kind of ["unsupported", "inaccessible"]) {
+  void test("an " + kind + " owner protects only its intended run", async (t) => {
+    if (kind === "inaccessible" && process.getuid?.() === 0)
+      return t.skip("Root can read mode 000");
+    const { base, store, put } = setup(t);
+    const run = await put();
+    const other = await put();
+    const stage = join(base, "incoming", "stage-" + randomUUID());
+    mkdirSync(stage, { mode: 0o700 });
+    const path = join(stage, ".owner.json");
+    writeRecord(
+      path,
+      JSON.stringify({ ...currentOwner(), version: kind === "unsupported" ? 2 : 1 }),
+    );
+    if (kind === "inaccessible") chmodSync(path, 0);
+    writeRecord(join(stage, ".intent.json"), JSON.stringify({ version: 1, runId: run.runId }));
+    const old = new Date(Date.now() - 3600000);
+    utimesSync(stage, old, old);
+    const report = await store.prune({ apply: true, now: future() });
+    assert.equal(report.removedStages, 0);
+    assert.ok(existsSync(stage));
+    assert.ok(existsSync(run.directory));
+    assert.ok(!existsSync(other.directory));
+    const issue = report.issues.find((i) => i.path === path);
+    assert.ok(issue?.nextAction !== undefined);
+    if (kind === "unsupported") assert.match(issue.nextAction, /Upgrade swarmready/u);
+  });
+}
+
+void test("a repo named pins keeps its cursor recovery inside the repo", async (t) => {
+  const { base, store, put } = setup(t, "github.com/test/pins");
+  await put();
+  const path = join(base, "prune-cursor.json");
+  writeFileSync(path, "{");
+  await assert.rejects(store.prune({ apply: true }), {
+    code: "EVIDENCE_IO",
+    nextAction:
+      "Inspect it, then move it aside: mv " +
+      shellQuote(path) +
+      " " +
+      shellQuote(path + ".invalid"),
+  });
+});
+
+void test("an unsupported pin recommends an upgrade", async (t) => {
+  const { base, store, put } = setup(t);
+  await put();
+  mkdirSync(join(base, "pins"), { recursive: true, mode: 0o700 });
+  writeRecord(join(base, "pins/new.json"), JSON.stringify({ version: 2 }));
+  const report = await store.prune({ apply: true, now: future() });
+  assert.equal(report.removedRuns, 0);
+  assert.ok(report.issues.some((i) => i.nextAction?.includes("Upgrade swarmready") === true));
+});
+
+void test("a writer reports a reclaimed stage with a retry action", async (t) => {
+  const { store } = setup(t);
+  await assert.rejects(
+    store.withDurableRun({ producer: "test" }, async ({ dir }) => {
+      rmSync(join(dir, ".."), { recursive: true });
+    }),
+    {
+      code: "EVIDENCE_IO",
+      nextAction: "Retry the write; maintenance reclaimed a stage it considered abandoned.",
+    },
+  );
 });

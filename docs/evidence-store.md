@@ -196,16 +196,18 @@ On refusal, raise `RestrictedEvidenceError` with the path, rule, and runnable `n
 
 ### Expiry defaults
 
-| Class or state                                    | Default                                                  | Anchor                                                                                                               |
-| ------------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `runtime-state`, `regenerable-cache`, `ephemeral` | Worktree lifetime for worktree-owned data                | Worktree removal, after releasing runtime leases. Host caches have a separate lifecycle.                             |
-| Durable, merged change request                    | 30 days                                                  | Later of `createdAt` and `mergedAt`.                                                                                 |
-| Durable, closed unmerged change request           | 14 days                                                  | Later of `createdAt` and `closedAt`.                                                                                 |
-| Durable, open change request                      | 21 days of inactivity                                    | Later of `createdAt` and change-request `updatedAt`. Use creation time if activity is unavailable.                   |
-| Durable, unlinked                                 | 14 days and at least 7 days after observed worktree loss | Later of `createdAt + 14d` and `worktreeGoneObservedAt + 7d` when that observation exists.                           |
-| Leftover stage                                    | 10 minutes                                               | `startedAt` for a dead owner, or stale `mtime` if liveness cannot be determined. A verified live stage is protected. |
-| Quarantine                                        | 24 hours                                                 | Refusal creation time.                                                                                               |
-| Pin                                               | 180 days by default                                      | Pin creation time. Emit `EVIDENCE_PIN_NO_EXPIRY` on `--no-expiry`.                                                   |
+| Class or state                                    | Default                                                  | Anchor                                                                                             |
+| ------------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `runtime-state`, `regenerable-cache`, `ephemeral` | Worktree lifetime for worktree-owned data                | Worktree removal, after releasing runtime leases. Host caches have a separate lifecycle.           |
+| Durable, merged change request                    | 30 days                                                  | Later of `createdAt` and `mergedAt`.                                                               |
+| Durable, closed unmerged change request           | 14 days                                                  | Later of `createdAt` and `closedAt`.                                                               |
+| Durable, open change request                      | 21 days of inactivity                                    | Later of `createdAt` and change-request `updatedAt`. Use creation time if activity is unavailable. |
+| Durable, unlinked                                 | 14 days and at least 7 days after observed worktree loss | Later of `createdAt + 14d` and `worktreeGoneObservedAt + 7d` when that observation exists.         |
+| Leftover stage                                    | 10 minutes                                               | Use `startedAt` for a dead owner. For a missing or malformed owner, see below.                     |
+| Quarantine                                        | 24 hours                                                 | Refusal creation time.                                                                             |
+| Pin                                               | 180 days by default                                      | Pin creation time. Emit `EVIDENCE_PIN_NO_EXPIRY` on `--no-expiry`.                                 |
+
+Preserve stages with a live owner. If `.owner.json` is missing or malformed, measure the stage directory’s `mtime` against the earlier of the system clock and the maintenance clock. If the owner version is unsupported or a read fails with an I/O error, report the problem and preserve the stage and its intended run.
 
 Use the latest expiry across all applicable change-request links and pins. An active pin also exempts the run from eviction. `expiresAt: null` gives an indefinite pin. Renew by creating a new pin before unpinning the previous one. Prune removes expired pin records.
 

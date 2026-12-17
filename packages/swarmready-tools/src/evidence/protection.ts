@@ -99,7 +99,7 @@ export async function pin(ctx: Context, o: PinOptions): Promise<PinRecord> {
     if (r) r.plan(p);
     const path = join(subdir(ctx.base, "pins"), p.pinId + ".json");
     installed = writeRecord(path, JSON.stringify(p), "create");
-    if (!installed) invalidRecord(path);
+    if (!installed) invalidRecord(path, ctx.base);
     try {
       for (const id of runIds) requireRun(ctx.base, id);
     } catch (error) {
@@ -124,14 +124,14 @@ export async function unpin(ctx: Context, pinId: string, key?: string): Promise<
   let removed = false;
   try {
     const path = join(subdir(ctx.base, "pins"), pinId + ".json");
-    const p = record(path);
+    const p = record(path, ctx.base);
     if (!p)
       refuse(
         "EVIDENCE_PIN_NOT_FOUND",
         "Pin " + pinId + " is absent.",
         "Use an active pin ID returned by verifyRef.",
       );
-    if (!validPin(p) || p.pinId !== pinId) invalidRecord(path);
+    if (!validPin(p) || p.pinId !== pinId) invalidRecord(path, ctx.base);
     if (r) r.plan(result);
     try {
       unlinkSync(path);
