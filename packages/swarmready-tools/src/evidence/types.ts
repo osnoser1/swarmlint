@@ -396,3 +396,20 @@ export interface RepoConfig {
   retention?: Partial<RetentionConfig>;
   changeRequestResolver?: Partial<ResolverConfig>;
 }
+
+export type EvidenceCliOptions = { commandName?: string } & (
+  | { store: EvidenceStore; config?: never }
+  | { store?: never; config?: StoreConfig }
+);
+
+export interface EvidenceCliResult {
+  envelope: {
+    schema: 1;
+    ok: boolean;
+    command: string;
+    data: unknown;
+    warnings: Array<{ code: string; message: string }>;
+    error: { code: string; message: string; nextAction: string } | null;
+  };
+  exitCode: 0 | 1 | 2;
+}

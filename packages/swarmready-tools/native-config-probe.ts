@@ -1,9 +1,14 @@
 import { chmodSync, mkdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { createEvidenceStore, loadEvidenceConfig } from "./src/evidence/index.ts";
+import { createEvidenceStore, loadEvidenceConfig, runEvidenceCli } from "./src/evidence/index.ts";
 import { settings } from "./src/evidence/settings.ts";
-import type { DurableRunOptions, RepoEvidenceStore } from "./src/evidence/types.ts";
+import type {
+  DurableRunOptions,
+  EvidenceCliOptions,
+  RepoEvidenceStore,
+  StoreConfig,
+} from "./src/evidence/types.ts";
 
 // Print configuration results so native-smoke.ts can compare a native build
 // with Node line by line.
@@ -110,7 +115,7 @@ delete process.env.AGENT_EVIDENCE_ROOT;
 const repo = createEvidenceStore().openRepo("example/project");
 for (const text of ["short.invalid", "long.invalid", "two.invalid", "fine"])
   await submit(text, repo, "connect " + text + " now");
-const strict = createEvidenceStore({
+const strictConfig: StoreConfig = {
   policy: {
     inspectPath() {
       return { ok: false, version: 1, file: "a", ruleId: "probe", alternative: "Remove a." };
@@ -119,7 +124,8 @@ const strict = createEvidenceStore({
       return { update() {}, finish() {} };
     },
   },
-});
+};
+const strict = createEvidenceStore(strictConfig);
 try {
   await strict
     .openRepo("probe/probe")
@@ -129,6 +135,13 @@ try {
   const e = error as { code?: string; ruleId?: string };
   console.log("refused policy " + String(e.code) + " " + String(e.ruleId));
 }
+
+const cliOptions: EvidenceCliOptions = { config: strictConfig, commandName: "probe evidence" };
+const cli = await runEvidenceCli(
+  ["put", "--repo", "probe/probe", "--producer", "probe", "--base", join(data, "src"), "a"],
+  cliOptions,
+);
+console.log("runner " + JSON.stringify(cli));
 
 const bad = join(fragments, "bad.json");
 for (const [name, body] of [

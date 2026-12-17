@@ -53,6 +53,10 @@ try {
   const fromNode = run(process.execPath, ["native-config-probe.ts", data]);
   assert.match(fromNode.stdout, /^refused short\.invalid EVIDENCE_RESTRICTED config\.hostname$/mu);
   assert.match(fromNode.stdout, /^refused policy EVIDENCE_RESTRICTED probe$/mu);
+  assert.match(
+    fromNode.stdout,
+    /^runner .*"command":"probe evidence put".*"code":"EVIDENCE_RESTRICTED".*probe evidence put.*"exitCode":1/mu,
+  );
   const compiled = runCommand(configProbe, [data], cwd);
   assert.deepEqual(
     [compiled.status, compiled.stdout, compiled.stderr],

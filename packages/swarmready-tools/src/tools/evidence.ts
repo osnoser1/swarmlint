@@ -2,8 +2,23 @@ import { resolve } from "node:path";
 
 import { parse, schema, usage } from "../evidence/cli-args.ts";
 import { openMetrics, schedule, snippet } from "../evidence/cli-print.ts";
-import type { MaintenanceIssue, PruneOptions, PutOptions, SizeOptions } from "../evidence/index.ts";
-import { ToolError, ToolResult } from "../shared/output.ts";
+import type {
+  EvidenceCliOptions,
+  EvidenceCliResult,
+  MaintenanceIssue,
+  PruneOptions,
+  PutOptions,
+  SizeOptions,
+} from "../evidence/types.ts";
+import {
+  envelope,
+  exitStatus,
+  requirePlatform,
+  resultEnvelope,
+  ToolError,
+  toolError,
+  ToolResult,
+} from "../shared/output.ts";
 
 export { schema };
 
@@ -19,16 +34,76 @@ export const codes: ReadonlyMap<string, string> = new Map([
   ["UNSUPPORTED_RECORD", "EVIDENCE_IO"],
 ]);
 
-export async function run(args: string[]): Promise<unknown> {
+const defaultCommand = "swarmready evidence";
+const defaultHelp = "swarmready help evidence";
+
+export async function runEvidenceCli(
+  argv: readonly string[],
+  options: EvidenceCliOptions = {},
+): Promise<EvidenceCliResult> {
+  const args = argv.filter((arg) => arg !== "--json");
+  const commandName = options.commandName ?? defaultCommand;
+  const help = args.includes("--help");
+  const subcommand = args[0] ?? "";
+  const command = help
+    ? options.commandName === undefined
+      ? defaultHelp
+      : commandName + " --help"
+    : schema.commands.includes(subcommand)
+      ? commandName + " " + subcommand
+      : commandName;
+  try {
+    requirePlatform();
+    const data = help ? schema : await execute(args, options);
+    const result = resultEnvelope(
+      command,
+      help || subcommand === "schema"
+        ? {
+            ...schema,
+            name: options.commandName ?? schema.name,
+            commands: [...schema.commands],
+            flags: [...schema.flags],
+          }
+        : data,
+    );
+    return {
+      envelope: result,
+      exitCode: result.error === null ? 0 : exitStatus(result.error.code),
+    };
+  } catch (error) {
+    const failure = toolError(error, codes);
+    const action =
+      options.commandName === undefined
+        ? failure.nextAction
+        : display(failure.nextAction, commandName);
+    return {
+      envelope: envelope(command, null, new ToolError(failure.code, failure.message, action)),
+      exitCode: exitStatus(failure.code),
+    };
+  }
+}
+
+function display(text: string, commandName: string): string {
+  return text.replace(/swarmready (help evidence|evidence)/gu, (_, invocation: string) =>
+    invocation === "help evidence" ? commandName + " --help" : commandName,
+  );
+}
+
+export function run(args: string[]): Promise<unknown> {
+  return execute(args, {});
+}
+
+async function execute(args: string[], options: EvidenceCliOptions): Promise<unknown> {
   const { command, has, need, number, json, paths, runs } = parse(args);
   if (command === "schema") return schema;
-  if (command === "init") return snippet;
+  if (command === "init")
+    return options.commandName === undefined ? snippet : display(snippet, options.commandName);
   if (has("print-schedule")) {
     const text = schedule(need("print-schedule"));
     return new ToolResult(text, text);
   }
-  const { createEvidenceStore } = await import("../evidence/index.ts");
-  const store = createEvidenceStore();
+  const { createEvidenceStore } = await import("../evidence/create.ts");
+  const store = options.store ?? createEvidenceStore(options.config);
   const all = has("all");
   const selector = has("repo")
     ? need("repo")

@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { runCommand } from "../../../../tools/git.ts";
+import { isolateEvidenceConfig } from "../test/evidence-env.ts";
+import { schema } from "./cli-args.ts";
+import { createEvidenceStore, runEvidenceCli } from "./index.ts";
+import type { SensitivityPolicy } from "./types.ts";
+
+isolateEvidenceConfig();
+
+void test("runner matches the built-in envelope and exit code for every evidence command", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "evidence-cli-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.mock.method(process, "exit", () => assert.fail("Runner called process.exit."));
+  const output = t.mock.method(console, "log", () => assert.fail("Runner wrote to stdout."));
+  const diagnostic = t.mock.method(console, "error", () => assert.fail("Runner wrote to stderr."));
+  const scope = ["--repo", "sample/project"];
+  const commands = {
+    put: [...scope, "--base", root, "missing.txt", "--producer", "test"],
+    link: [...scope, "--cr", "pr-1", "--run", "invalid"],
+    list: scope,
+    verify: [...scope, "invalid"],
+    extract: [...scope, "invalid", join(root, "copy")],
+    pin: [...scope, "invalid", "--ref", "pr-1", "--reason", "review"],
+    unpin: [...scope, "invalid"],
+    size: scope,
+    metrics: ["--all"],
+    prune: ["--all"],
+    reconcile: ["--all"],
+    init: ["--print-agents-md"],
+    schema: [],
+  };
+  assert.deepEqual(Object.keys(commands), schema.commands);
+  const cases = Object.entries(commands).map(([command, args]) => [command, ...args]);
+  cases.push(["--help"], [], ["invalid"], ["put"]);
+  const exitCode = process.exitCode;
+  process.env.AGENT_EVIDENCE_ROOT = join(root, "store");
+  t.after(() => delete process.env.AGENT_EVIDENCE_ROOT);
+  for (const args of cases) {
+    const actual = await runEvidenceCli([...args, "--json"]);
+    const expected = runCommand(
+      process.execPath,
+      [join(import.meta.dirname, "../cli.ts"), "evidence", ...args, "--json"],
+      root,
+    );
+    assert.equal(expected.stderr, "", args.join(" "));
+    assert.equal(actual.exitCode, expected.status, args.join(" "));
+    assert.equal(JSON.stringify(actual.envelope) + "\n", expected.stdout, args.join(" "));
+  }
+  assert.equal(process.exitCode, exitCode);
+  assert.equal(output.mock.callCount() + diagnostic.mock.callCount(), 0);
+});
+
+void test("custom policies extend the core policy for configured and existing stores", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "evidence-cli-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  writeFileSync(join(base, "report.txt"), "Consumer-only sample");
+  writeFileSync(join(base, ".env"), "fixture");
+  const repo = "sample/project";
+  const config = {
+    root: join(base, "store"),
+    policy: {
+      inspectPath() {
+        return { ok: true };
+      },
+      inspector(file) {
+        let text = "";
+        return {
+          update(chunk) {
+            text += Buffer.from(chunk).toString();
+          },
+          finish() {
+            if (!/consumer-only/iu.test(text)) return;
+            return {
+              ok: false,
+              version: 1,
+              file,
+              ruleId: "consumer",
+              alternative: "Redact the sample.",
+            };
+          },
+        };
+      },
+    } satisfies SensitivityPolicy,
+  };
+  const store = createEvidenceStore(config);
+  const put = ["put", "--repo", repo, "--base", base, "--producer", "test"];
+  let code: string | undefined;
+  await assert.rejects(
+    store.openRepo(repo).putFiles({ base, producer: "test" }, ["report.txt"]),
+    (error: unknown) => {
+      assert.ok(error instanceof Error && "code" in error && typeof error.code === "string");
+      code = error.code;
+      return code === "EVIDENCE_RESTRICTED";
+    },
+  );
+
+  for (const options of [{ config }, { store }]) {
+    const result = await runEvidenceCli([...put, "report.txt"], options);
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.envelope.error?.code, code);
+    assert.match(result.envelope.error?.message ?? "", /\(consumer\)/u);
+  }
+  const core = await runEvidenceCli([...put, ".env"], { config });
+  assert.equal(core.exitCode, 1);
+  assert.equal(core.envelope.error?.code, "EVIDENCE_RESTRICTED");
+  assert.match(core.envelope.error.message, /\(path\.env\)/u);
+
+  const builtIn = runCommand(
+    "env",
+    [
+      "AGENT_EVIDENCE_ROOT=" + join(base, "builtin"),
+      process.execPath,
+      join(import.meta.dirname, "../cli.ts"),
+      "evidence",
+      ...put,
+      "report.txt",
+      "--json",
+    ],
+    base,
+  );
+  assert.equal(builtIn.status, 0, builtIn.stdout + builtIn.stderr);
+});
+
+void test("a custom command name appears in discovery and recovery instructions", async (t) => {
+  const options = { commandName: "sample evidence" };
+  for (const [args, command] of [
+    [["schema"], "sample evidence schema"],
+    [["--help"], "sample evidence --help"],
+  ] as const) {
+    const result = await runEvidenceCli(args, options);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.envelope.command, command);
+    assert.deepEqual(result.envelope.data, { ...schema, name: options.commandName });
+  }
+  const init = await runEvidenceCli(["init", "--print-agents-md"], options);
+  assert.match(String(init.envelope.data), /sample evidence --help --json/u);
+  const usage = await runEvidenceCli(["put"], options);
+  assert.equal(usage.exitCode, 2);
+  assert.equal(
+    usage.envelope.error?.nextAction,
+    "Run sample evidence --help --json for commands and flags.",
+  );
+  const root = mkdtempSync(join(tmpdir(), "evidence-cli-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const invalid = await runEvidenceCli(["verify", "invalid", "--repo", "sample/project"], {
+    ...options,
+    config: { root },
+  });
+  assert.match(invalid.envelope.error?.nextAction ?? "", /sample evidence list/u);
+});
