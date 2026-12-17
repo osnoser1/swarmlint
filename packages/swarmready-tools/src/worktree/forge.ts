@@ -1,4 +1,5 @@
-import { inspectGit, inspectGithub } from "./git.ts";
+import { shellQuote } from "../shared/output.ts";
+import { inspectGithub } from "./git.ts";
 
 export interface Pull {
   number: number;
@@ -16,12 +17,13 @@ export interface Observation {
   expiresAt: number;
   upstream: "present" | "deleted" | "unknown";
   retained_head_sha?: string;
+  next?: string;
 }
 export interface Forge {
   repository: string;
   maxAgeMs: number;
   now(): number;
-  lookup(branch: string): Observation;
+  lookup(branch: string): Observation | Promise<Observation>;
 }
 
 export function matches(pull: Pull, repository: string, branch: string): boolean {
@@ -49,16 +51,16 @@ export function advertisedRefs(bytes: Buffer): Map<string, string> {
 
 interface GithubPull {
   number: number;
-  headRepositoryOwner: { login: string };
-  headRepository: { name: string };
+  headRepositoryOwner: { login: string } | null;
+  headRepository: { name: string } | null;
   headRefName: string;
   headRefOid: string;
   state: string;
   labels: { name: string }[];
 }
 function decodePull(row: GithubPull): Pull {
-  const { login } = row.headRepositoryOwner;
-  const { name } = row.headRepository;
+  const login = row.headRepositoryOwner?.login;
+  const name = row.headRepository?.name;
   if (typeof login !== "string" || !login || typeof name !== "string" || !name)
     throw new Error("Missing head repository");
   return {
@@ -85,13 +87,12 @@ export function github(
   maxAgeMs: number,
   now = Date.now,
   gh = (args: string[]) => inspectGithub(args, timeout),
-  git = inspectGit,
 ): Forge {
   return {
     repository,
     maxAgeMs,
     now,
-    lookup(branch) {
+    async lookup(branch) {
       const observedAt = now();
       const result: Observation = {
         observedAt,
@@ -101,7 +102,7 @@ export function github(
         upstream: "unknown",
       };
       const rows: unknown = JSON.parse(
-        gh([
+        await gh([
           "pr",
           "list",
           "--repo",
@@ -117,7 +118,11 @@ export function github(
         ]),
       );
       if (!Array.isArray(rows) || rows.length >= 100) return result;
-      result.pulls = rows.map(decodePull);
+      result.pulls = rows
+        .filter(
+          (row: GithubPull) => row.headRepository !== null && row.headRepositoryOwner !== null,
+        )
+        .map(decodePull);
       result.complete = true;
       const candidates = result.pulls.filter((p) => matches(p, repository, branch));
       const pull = candidates[0];
@@ -128,20 +133,47 @@ export function github(
         !Number.isSafeInteger(pull.number)
       )
         return result;
-      const upstream = "refs/heads/" + branch,
-        retained = "refs/pull/" + pull.number + "/head";
-      // Outside the checkout, local URL rewrites cannot redirect the verified GitHub identity.
-      const refs = advertisedRefs(
-        git(
-          "/",
-          ["ls-remote", "--refs", "https://github.com/" + repository + ".git", upstream, retained],
-          timeout,
-        ),
-      );
-      result.upstream = refs.has(upstream) ? "present" : "deleted";
-      const sha = refs.get(retained);
-      if (result.upstream === "deleted" && sha !== undefined) result.retained_head_sha = sha;
+      // GitHub can return null for a retained pull ref through GraphQL.
+      // The Git refs REST API exposes it under the same authenticated host.
+      async function query(path: string) {
+        const args = ["api", "--hostname", "github.com", "repos/" + repository + "/git/" + path];
+        result.next = "gh " + args.map(shellQuote).join(" ");
+        return JSON.parse(await gh(args)) as unknown;
+      }
+      try {
+        const path = branch
+          .split("/")
+          .map((part) => encodeURIComponent(part))
+          .join("/");
+        const refs = await query("matching-refs/heads/" + path);
+        if (!Array.isArray(refs) || !refs.every(validRef)) return result;
+        const exact = refs.filter((ref) => ref.ref === "refs/heads/" + branch);
+        if (exact.length === 1) result.upstream = "present";
+        else if (exact.length === 0) {
+          result.upstream = "deleted";
+          const ref = "pull/" + pull.number + "/head";
+          const retained = await query("ref/" + ref);
+          if (validRef(retained) && retained.ref === "refs/" + ref)
+            result.retained_head_sha = retained.object.sha;
+        }
+      } catch {
+        return result;
+      }
       return result;
     },
   };
+}
+interface Ref {
+  ref: string;
+  object: { type: string; sha: string };
+}
+function validRef(value: unknown): value is Ref {
+  const ref = value as Partial<Ref>;
+  return (
+    value !== null &&
+    typeof ref.ref === "string" &&
+    ref.object?.type === "commit" &&
+    typeof ref.object.sha === "string" &&
+    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(ref.object.sha)
+  );
 }

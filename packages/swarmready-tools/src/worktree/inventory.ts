@@ -1,7 +1,7 @@
 import { realpathSync, readdirSync } from "node:fs";
 
 import { shellQuote, ToolError } from "../shared/output.ts";
-import type { Options, Context, Failure } from "./gate.ts";
+import type { Options, Context, Failure, Pass } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { inspectGit } from "./git.ts";
@@ -36,17 +36,23 @@ export function checkIndex(): void {
     );
 }
 
-function inspect(contexts: Context[]) {
+// Only verified candidates reach the next gate. Share a pass across bounded
+// groups so every remote sees all required patterns in a single lookup.
+async function inspect(contexts: Context[]) {
   const failures = new Map<Context, Failure>();
   let remaining = contexts;
   for (const gate of gates) {
-    const batch = gate.batch?.(remaining);
-    remaining = remaining.filter((context) => {
-      const failure = batch?.get(context) ?? gate.check(context);
-      if (!failure) return true;
-      failures.set(context, failure);
-      return false;
-    });
+    const pass: Pass = { candidates: remaining };
+    for (let i = 0; i < remaining.length; i += 5) {
+      const group = remaining.slice(i, i + 5);
+      await Promise.all(
+        group.map(async (context) => {
+          const failure = await gate.check(context, pass);
+          if (failure) failures.set(context, failure);
+        }),
+      );
+    }
+    remaining = remaining.filter((c) => !failures.has(c));
   }
   return failures;
 }
@@ -74,7 +80,7 @@ function resolveTargets(entries: Registration[]) {
   return { targets, shared };
 }
 
-export function inventory(options: Options, runner?: typeof inspectGit): Verdict[] {
+export async function inventory(options: Options, runner?: typeof inspectGit): Promise<Verdict[]> {
   const git = runner ?? inspectGit;
   const { repo } = options;
   const gitRepo = "git -C " + shellQuote(repo);
@@ -103,7 +109,7 @@ export function inventory(options: Options, runner?: typeof inspectGit): Verdict
     const sharedTarget = target !== undefined && shared.has(target);
     return { entry, options: effective, common, git, target, sharedTarget, gitRepo, retry };
   });
-  const failures = inspect(contexts);
+  const failures = await inspect(contexts);
   return contexts.map((context) => {
     const { id, path, head, branch } = context.entry;
     const failure = failures.get(context);

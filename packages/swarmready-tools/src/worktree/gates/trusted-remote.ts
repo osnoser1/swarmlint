@@ -1,6 +1,7 @@
 import { shellQuote } from "../../shared/output.ts";
 import { advertisedRefs } from "../forge.ts";
 import type { Context, Failure, Gate } from "../gate.ts";
+import { inspectRemote, transportConfig } from "../git.ts";
 
 function lines(bytes: Buffer) {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes).split("\n").filter(Boolean);
@@ -44,7 +45,7 @@ function contains({ git, options }: Context, sha: string, tip: string) {
   }
 }
 
-function batch(contexts: Context[]) {
+async function verify(contexts: Context[]) {
   const failures = new Map<Context, Failure>();
   const first = contexts[0];
   if (!first) return failures;
@@ -80,13 +81,31 @@ function batch(contexts: Context[]) {
       });
     }
   }
-  const retries = new Map<string, string>();
+  const retries = new Map<string, Set<string>>();
   for (const [remote, url] of trustedRemotes ?? []) {
     if (!needed.size || !/^[\w][\w.-]*$/u.test(remote)) continue;
     try {
-      if (!git(repo, ["remote", "get-url", "--all", remote]).equals(Buffer.from(url + "\n")))
+      const names = transportConfig(repo, ["config", "--null", "--name-only", "--list"])
+        .toString()
+        .split("\0");
+      if (
+        ["vcs", "uploadpack", "receivepack"].some((key) =>
+          names.includes("remote." + remote + "." + key),
+        )
+      )
         continue;
-      const specs = lines(git(repo, ["config", "--get-all", "remote." + remote + ".fetch"]));
+      const expected = Buffer.from(url + "\n");
+      if (
+        !transportConfig(repo, ["config", "--get-all", "remote." + remote + ".url"]).equals(
+          expected,
+        ) ||
+        !transportConfig(repo, ["remote", "get-url", "--all", remote]).equals(expected) ||
+        !transportConfig(repo, ["remote", "get-url", "--push", "--all", remote]).equals(expected)
+      )
+        continue;
+      const specs = lines(
+        transportConfig(repo, ["config", "--get-all", "remote." + remote + ".fetch"]),
+      );
       const candidates: { sha: string; ref: string; tip: string }[] = [];
       for (const [sha, rows] of tracking) {
         for (const row of rows) {
@@ -98,10 +117,27 @@ function batch(contexts: Context[]) {
       }
       const patterns = [...new Set(candidates.map((c) => c.ref))].sort();
       if (!patterns.length) continue;
-      const args = ["ls-remote", "--refs", remote, ...patterns];
+      // Protocol v2 can send the heads prefix (--heads is the portable
+      // spelling of --branches). Git matches the exact patterns locally.
+      const heads = patterns.every((p) => p.startsWith("refs/heads/"));
+      const args = [
+        "ls-remote",
+        "--refs",
+        ...(heads ? ["--heads"] : []),
+        "--upload-pack=git-upload-pack",
+        "--",
+        url,
+        ...patterns,
+      ];
       const next = gitRepo + " " + args.map(shellQuote).join(" ");
-      for (const { sha } of candidates) retries.set(sha, next);
-      const advertised = advertisedRefs(git(repo, args, lookupTimeoutMs));
+      for (const { sha } of candidates) {
+        const commands = retries.get(sha) ?? new Set<string>();
+        commands.add(next);
+        retries.set(sha, commands);
+      }
+      const advertised = advertisedRefs(
+        await (first.options.remoteLookup ?? inspectRemote)(repo, args, lookupTimeoutMs),
+      );
       for (const { sha, ref, tip } of candidates) {
         const current = advertised.get(ref);
         if (current !== undefined && (current === tip || contains(first, sha, current))) {
@@ -116,7 +152,9 @@ function batch(contexts: Context[]) {
     for (const sha of shas) {
       failures.set(context, {
         reason: "unpublished-commit",
-        next: retries.get(sha) ?? gitRepo + " branch -r --contains " + sha,
+        next:
+          [...(retries.get(sha) ?? new Set<string>())].join("; ") ||
+          gitRepo + " branch -r --contains " + sha,
       });
       break;
     }
@@ -126,6 +164,8 @@ function batch(contexts: Context[]) {
 export const gate: Gate = {
   order: 210,
   reasons: ["unpublished-commit"],
-  batch,
-  check: () => undefined,
+  async check(context, pass) {
+    pass.remoteResults ??= verify(pass.candidates);
+    return (await pass.remoteResults).get(context);
+  },
 };

@@ -1,0 +1,10 @@
+{
+  "change": [
+    "override",
+    "swarmready/no-direct-process-group-signals",
+    "off",
+    ["packages/swarmready-tools/src/worktree/git.ts"],
+    []
+  ],
+  "reason": "The published worktree Git adapter owns the detached Git and GitHub process groups. It terminates only its own groups on timeout or excess output."
+}
