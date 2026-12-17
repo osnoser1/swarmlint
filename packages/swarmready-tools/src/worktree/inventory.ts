@@ -90,6 +90,10 @@ export function inventory(options: Options, git = inspectGit): Verdict[] {
   if (!validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
   const { targets, shared } = resolveTargets(entries);
+  const registeredPaths = [
+    ...entries.filter((e) => e.pathValid).map((e) => e.path),
+    ...targets.filter((t) => t !== undefined),
+  ];
   return entries.map((entry, index) => {
     const target = targets[index];
     const sharedTarget = target !== undefined && shared.has(target);
@@ -100,7 +104,17 @@ export function inventory(options: Options, git = inspectGit): Verdict[] {
       head,
       branch,
       verdict: "keep",
-      ...inspect({ entry, options: effective, common, git, target, sharedTarget, gitRepo, retry }),
+      ...inspect({
+        entry,
+        options: effective,
+        common,
+        git,
+        target,
+        sharedTarget,
+        registeredPaths,
+        gitRepo,
+        retry,
+      }),
     };
   });
 }
