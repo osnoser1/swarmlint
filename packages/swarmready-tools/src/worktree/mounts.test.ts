@@ -591,6 +591,11 @@ for (const [name, shape, expected] of [
     { own: stacked(1), foreign: alias, cwd: "/alias/sub" },
     "used",
   ],
+  [
+    "bind of a sibling directory in an overlay view stays clear",
+    { own: stacked(1) + ext4("98", "10", "0:101", "/other", "/side"), cwd: "/side/sub" },
+    "clear",
+  ],
   ["seven stacked hops without a user stay clear", { own: stacked(7) }, "clear"],
   [
     "eight stacked hops at the cap with a visible user",

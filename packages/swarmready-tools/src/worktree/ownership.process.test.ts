@@ -283,6 +283,20 @@ void test(unknown + "final observation predates release", async () =>
     "unknown-orchestration-owner",
   ),
 );
+// The supervised scan runs in a child. The inspector that started it is not a reference.
+void test(
+  busy + "inspector cwd in the checkout",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const cwd = process.cwd();
+    process.chdir(sub);
+    t.after(() => {
+      process.chdir(cwd);
+    });
+    const { reason } = candidate(await inspect({}, { processes: undefined }));
+    assert.notEqual(reason, "checkout-process");
+  },
+);
 void test(busy + "another process with cwd in subdirectory", async (t) => {
   const child = spawn(
     process.execPath,
