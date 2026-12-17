@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { fingerprint, ToolError, withMaintenanceLock } from "../shared/index.ts";
+import { isolateEvidenceConfig } from "../test/evidence-env.ts";
 import { fold, snapshot, addUsage } from "./accounting.ts";
 import {
   createEvidenceStore,
@@ -35,8 +36,7 @@ import type { Hooks } from "./ingest.ts";
 import { explicitKey, remoteKey } from "./layout.ts";
 import { makeStore } from "./store.ts";
 
-delete process.env.AGENT_EVIDENCE_ROOT;
-process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE = "1";
+isolateEvidenceConfig();
 const KEY = "example/project";
 const options = { producer: "test-run", actor: { agentRunId: "worker" } };
 const policy: SensitivityPolicy = {

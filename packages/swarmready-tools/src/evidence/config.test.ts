@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -20,65 +28,82 @@ function fixture(t: TestContext) {
   process.env.AGENT_EVIDENCE_CONFIG = base;
   process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE = "1";
   delete process.env.AGENT_EVIDENCE_ROOT;
+  delete process.env.XDG_CONFIG_HOME;
+  write(base, {});
   return { home, base, dir, root };
+}
+function folder(path: string) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
 }
 function write(path: string, fields: object) {
   writeFileSync(path, JSON.stringify({ schemaVersion: 1, ...fields }), { mode: 0o600 });
 }
-function invalid(file: string, path: string) {
+function refuse(file: string, key: string | undefined, problem: RegExp, action: RegExp) {
   assert.throws(
     () => createEvidenceStore(),
     (error: unknown) => {
       assert.ok(error instanceof ToolError);
       assert.equal(error.code, "EVIDENCE_CONFIG");
-      assert.ok(error.message.includes(file), error.message);
-      assert.ok(error.message.includes(path), error.message);
+      const at = key === undefined ? ": " : " at " + JSON.stringify(key) + ": ";
+      assert.ok(error.message.startsWith(JSON.stringify(file) + at), error.message);
+      assert.match(error.message, problem);
+      assert.match(error.nextAction, action);
       assert.ok(error.nextAction.includes(file), error.nextAction);
+      assert.doesNotMatch(error.nextAction, /\bvi\b/u);
       return true;
     },
   );
 }
-void test("missing files, empty environment variables and custom config directories", (t) => {
+void test("an explicit missing config fails closed, and default paths may be absent", (t) => {
   const { home, base, dir } = fixture(t);
-  assert.equal(loadEvidenceConfig().root, undefined);
-  mkdirSync(dir);
-  write(join(dir, "one.json"), { root: "fragment" });
-  assert.equal(loadEvidenceConfig().root, "fragment");
+  rmSync(base);
+  refuse(base, undefined, /AGENT_EVIDENCE_CONFIG names a missing file/u, /schemaVersion/u);
+  process.env.AGENT_EVIDENCE_CONFIG = join(home, "absent", "config.json");
+  refuse(join(home, "absent", "config.json"), undefined, /missing file/u, /mkdir -p/u);
+  process.env.AGENT_EVIDENCE_CONFIG = base;
   write(base, { verifyOnReuse: true });
+  folder(dir);
+  write(join(dir, "one.json"), { ephemeralRoot: "fragment" });
+  assert.equal(loadEvidenceConfig().ephemeralRoot, "fragment");
   assert.equal(loadEvidenceConfig().verifyOnReuse, true);
   process.env.AGENT_EVIDENCE_CONFIG = "";
+  process.env.XDG_CONFIG_HOME = join(home, "nothing");
+  assert.equal(loadEvidenceConfig().verifyOnReuse, undefined);
   for (const xdg of ["", join(home, "xdg")]) {
     process.env.XDG_CONFIG_HOME = xdg;
-    const folder = join(xdg === "" ? join(home, ".config") : xdg, "agent-evidence");
-    mkdirSync(folder, { recursive: true });
-    write(join(folder, "config.json"), { root: folder });
-    assert.equal(loadEvidenceConfig().root, folder);
+    const path = join(xdg === "" ? join(home, ".config") : xdg, "agent-evidence");
+    folder(path);
+    assert.equal(loadEvidenceConfig().root, undefined);
+    write(join(path, "config.json"), { root: path });
+    assert.equal(loadEvidenceConfig().root, path);
   }
 });
 void test("merge by key, replace argv and actor lists, then apply options and root environment", (t) => {
-  const { base, dir } = fixture(t);
-  mkdirSync(dir);
+  const { home, base, dir } = fixture(t);
+  folder(dir);
   write(base, {
-    root: "base",
+    root: join(home, "base"),
     retention: { mergedDays: 2 },
     actorEnv: { sessionId: ["BASE"], agentRunId: ["RUN"] },
     changeRequestResolver: { mode: "command" },
     quotas: { repoHighBytes: 100 },
   });
   write(join(dir, "2.json"), {
-    root: "two",
+    root: join(home, "two"),
     actorEnv: { sessionId: ["SECOND"] },
     changeRequestResolver: { command: ["two", "arg"] },
     repos: { [key]: { changeRequestResolver: { timeoutMs: 100 } } },
   });
   write(join(dir, "10.json"), {
-    root: "ten",
+    root: join(home, "ten"),
     retention: { closedDays: 3 },
     changeRequestResolver: { command: ["ten"], timeoutMs: 50 },
   });
   writeFileSync(join(dir, "ignored.txt"), "{");
+  writeFileSync(join(dir, ".hidden.json"), "{");
+  symlinkSync("user@host.1:1", join(dir, ".#2.json"));
   const config = loadEvidenceConfig();
-  assert.equal(config.root, "two");
+  assert.equal(config.root, join(home, "two"));
   assert.deepEqual(config.actorEnv, { sessionId: ["SECOND"], agentRunId: ["RUN"] });
   assert.deepEqual(config.changeRequestResolver, {
     mode: "command",
@@ -110,7 +135,7 @@ void test("merge by key, replace argv and actor lists, then apply options and ro
 });
 void test("both fragment hostnames stay blocked at shared and repo scope", async (t) => {
   const { base, dir, root } = fixture(t);
-  mkdirSync(dir);
+  folder(dir);
   const rules = (name: string) => ({
     sensitivity: { blockedHostnames: [name + ".invalid"] },
     repos: {
@@ -143,6 +168,43 @@ void test("both fragment hostnames stay blocked at shared and repo scope", async
   await submit("repo-a.invalid", store.openRepo("other/project"));
   await submit("sub.a.invalid");
 });
+void test("shorthand repo keys expand with the final defaultHost and their rules refuse writes", async (t) => {
+  const { base, dir, root } = fixture(t);
+  folder(dir);
+  const blocked = (name: string) => ({ sensitivity: { blockedHostnames: [name] } });
+  write(base, {
+    root,
+    quotas: { diskHeadroomBytes: 0 },
+    repos: { "example/project": blocked("short.invalid"), [key]: blocked("long.invalid") },
+  });
+  write(join(dir, "host.json"), {
+    defaultHost: "Git.Example.Invalid",
+    repos: { "Example/Other": blocked("other.invalid") },
+  });
+  const config = loadEvidenceConfig({ repos: { "example/other": blocked("option.invalid") } });
+  assert.deepEqual(Object.keys(config.repos ?? {}).sort(), [
+    "git.example.invalid/example/other",
+    "git.example.invalid/example/project",
+    key,
+  ]);
+  assert.deepEqual(
+    config.repos?.["git.example.invalid/example/other"]?.sensitivity?.blockedHostnames,
+    ["other.invalid", "option.invalid"],
+  );
+  rmSync(join(dir, "host.json"));
+  assert.deepEqual(loadEvidenceConfig().repos?.[key]?.sensitivity?.blockedHostnames, [
+    "short.invalid",
+    "long.invalid",
+  ]);
+  const repo = createEvidenceStore().openRepo("example/project");
+  for (const name of ["short.invalid", "long.invalid"])
+    await assert.rejects(
+      repo.withDurableRun({ producer: "test", actor: { agentRunId: "worker" } }, async (run) => {
+        writeFileSync(join(run.dir, "file"), "connect " + name + " now");
+      }),
+      { code: "EVIDENCE_RESTRICTED", ruleId: "config.hostname" },
+    );
+});
 void test("configuration adds path and streamed byte rules without disabling core checks", (t) => {
   const { base } = fixture(t);
   write(base, {
@@ -171,44 +233,111 @@ void test("configuration adds path and streamed byte rules without disabling cor
     assert.equal(probe.finish()?.ok === false, text === "CaseDB" || text === "héllo1");
   }
 });
-void test("reject invalid content, partial merged settings and unsafe files with source paths", (t) => {
+void test("reject invalid content and partial merged settings with the source file and key", (t) => {
   const { base, dir } = fixture(t);
-  mkdirSync(dir);
-  writeFileSync(base, "{", { mode: 0o600 });
-  invalid(base, "$");
+  folder(dir);
+  writeFileSync(base, '{\n  "schemaVersion": 1,\n}');
+  refuse(
+    base,
+    undefined,
+    /invalid JSON at line 3, column 1 \(Expected double-quoted/u,
+    /at line 3, column 1 in /u,
+  );
+  writeFileSync(base, '{"schemaVersion": 1, "root": }');
+  refuse(
+    base,
+    undefined,
+    /invalid JSON \(Unexpected token '\}'\)\.$/u,
+    /^Fix the JSON syntax in /u,
+  );
+  writeFileSync(base, '{"schemaVersion": 1');
+  refuse(
+    base,
+    undefined,
+    /line 1, column 20 \(Expected ',' or '\}' after property value\)/u,
+    /column 20/u,
+  );
+  writeFileSync(base, "\n");
+  refuse(base, undefined, /line 2, column 1 \(Unexpected end of input\)/u, /line 2, column 1/u);
+  writeFileSync(base, "[]");
+  refuse(base, undefined, /not a JSON object/u, /\{"schemaVersion":1\}/u);
   writeFileSync(base, "{}");
-  invalid(base, "schemaVersion");
+  refuse(base, "schemaVersion", /expected 1\./u, /^Set schemaVersion to 1 in /u);
   write(base, { schemaVersion: 2 });
-  invalid(base, "schemaVersion");
+  refuse(base, "schemaVersion", /expected 1\./u, /schemaVersion/u);
   write(base, { retention: { closedDays: 2 } });
   const file = join(dir, "bad.json");
-  for (const [fields, path] of [
-    [{ schemaVersion: 0 }, "schemaVersion"],
-    [{ policy: {} }, "policy"],
-    [{ verifyOnReuse: "yes" }, "verifyOnReuse"],
-    [{ quotas: { strategy: "explicit" } }, "quotas.strategy"],
-    [{ ephemeralRoot: "../escape" }, "ephemeralRoot"],
-    [{ retention: { mergedDays: 0 } }, "retention.mergedDays"],
-    [{ changeRequestResolver: { mode: "command", command: [] } }, "changeRequestResolver.command"],
-    [{ sensitivity: { blockedContentPatterns: ["["] } }, "sensitivity.blockedContentPatterns"],
+  for (const [fields, path, action] of [
+    [{ schemaVersion: 0 }, "schemaVersion", /to 1 in/u],
+    [{ policy: {} }, "policy", /one of: .*sensitivity/u],
+    [{ quotas: { repoHighByte: 1 } }, "quotas.repoHighByte", /one of: .*repoHighBytes/u],
+    [{ verifyOnReuse: "yes" }, "verifyOnReuse", /to true or false in/u],
+    [{ root: "relative" }, "root", /absolute path/u],
+    [{ quotas: { strategy: "explicit" } }, "quotas.strategy", /host-derived/u],
+    [{ ephemeralRoot: "../escape" }, "ephemeralRoot", /relative path/u],
+    [{ retention: { mergedDays: 0 } }, "retention.mergedDays", /positive integer/u],
     [
-      { repos: { [key]: { sensitivity: { blockedHostnames: [false] } } } },
-      "repos." + key + ".sensitivity.blockedHostnames",
+      { changeRequestResolver: { mode: "command", command: [] } },
+      "changeRequestResolver.command",
+      /executable/u,
     ],
     [
-      { repos: { [key]: { quotas: { repoLowBytes: 50, repoHighBytes: 20 } } } },
-      "repos." + key + ".quotas.repoLowBytes",
+      { sensitivity: { blockedContentPatterns: ["["] } },
+      "sensitivity.blockedContentPatterns",
+      /regular expression/u,
+    ],
+    [{ repos: { "a b": {} } }, "repos.a b", /owner\/repo/u],
+    [
+      { repos: { "example/project": { sensitivity: { blockedHostnames: [false] } } } },
+      "repos.example/project.sensitivity.blockedHostnames",
+      /hostnames/u,
+    ],
+    [
+      { repos: { "example/project": { quotas: { repoLowBytes: 50, repoHighBytes: 20 } } } },
+      "repos.example/project.quotas.repoLowBytes",
+      /repoLowBytes <= repoSoftBytes <= repoHighBytes/u,
     ],
   ] as const) {
     write(file, fields);
-    invalid(file, path);
+    refuse(file, path, /expected|unknown|invalid|need|order/u, action);
   }
+  rmSync(file);
+  assert.equal(loadEvidenceConfig({ root: "relative" }).root, "relative");
+});
+void test("refuse unsafe files and directories, links and oversized files with a cause", (t) => {
+  const { home, base, dir } = fixture(t);
+  folder(dir);
+  const file = join(dir, "bad.json");
   write(file, {});
   for (const mode of [0o620, 0o602]) {
     chmodSync(file, mode);
-    invalid(file, "$");
+    refuse(file, undefined, /writable by group or others/u, /^chmod go-w -- /u);
   }
   rmSync(file);
   symlinkSync(base, file);
-  invalid(file, "$");
+  refuse(file, undefined, /is a symbolic link/u, /^Replace the link .*realpath/u);
+  rmSync(file);
+  writeFileSync(file, "", { mode: 0o600 });
+  truncateSync(file, 1048577);
+  refuse(file, undefined, /larger than 1 MiB/u, /split it into config.d/u);
+  rmSync(file);
+  writeFileSync(file, "{}", { mode: 0o200 });
+  if (process.getuid?.() !== 0) refuse(file, undefined, /not readable/u, /^chmod u\+r -- /u);
+  rmSync(file);
+  mkdirSync(file);
+  refuse(file, undefined, /not a regular file/u, /regular JSON file/u);
+  rmSync(file, { recursive: true });
+  for (const path of [dir, home]) {
+    chmodSync(path, 0o775);
+    refuse(path, undefined, /writable by group or others/u, /^chmod go-w -- /u);
+    chmodSync(path, 0o700);
+  }
+  const target = join(home, "target");
+  folder(target);
+  rmSync(dir, { recursive: true });
+  symlinkSync(target, dir);
+  refuse(dir, undefined, /is a symbolic link/u, /cp -R /u);
+  rmSync(dir);
+  writeFileSync(dir, "", { mode: 0o600 });
+  refuse(dir, undefined, /not a directory/u, /mkdir -m 700/u);
 });

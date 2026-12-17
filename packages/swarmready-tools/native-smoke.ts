@@ -35,6 +35,20 @@ try {
   const native = ["--node-islands", "off"];
   run("scriptc", ["build", "native-probe.ts", ...native, "-o", probe]);
   run(probe, [join(dir, "store")]);
+  // The coverage gate misses some runtime copies, so compare the configuration
+  // loader's observable results with Node.
+  const configProbe = join(dir, "config-probe");
+  run("scriptc", ["build", "native-config-probe.ts", ...native, "-o", configProbe]);
+  const data = join(dir, "config-data");
+  const fromNode = run(process.execPath, ["native-config-probe.ts", data]);
+  assert.match(fromNode.stdout, /^refused short\.invalid EVIDENCE_RESTRICTED config\.hostname$/mu);
+  assert.match(fromNode.stdout, /^refused policy EVIDENCE_RESTRICTED probe$/mu);
+  const compiled = runCommand(configProbe, [data], cwd);
+  assert.deepEqual(
+    [compiled.status, compiled.stdout, compiled.stderr],
+    [0, fromNode.stdout, fromNode.stderr],
+    "native-config-probe.ts differs from Node. Reproduce: pnpm --filter @swarm-ax/swarmready-tools exec node native-smoke.ts",
+  );
   run("scriptc", ["build", "src/cli.ts", ...native, "-o", bin]);
   symlinkSync(bin, bin + "-evidence");
   for (const [args, status] of [
