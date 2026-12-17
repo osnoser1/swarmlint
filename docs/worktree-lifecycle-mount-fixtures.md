@@ -2175,15 +2175,15 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
         "52 43 0:25 / /proc rw - proc proc rw"
       ],
-      "checkout": "/srv/u/repos/wt",
-      "private_dir": "/srv/u",
+      "checkout": "/home\/user/repos/wt",
+      "private_dir": "/home\/user",
       "private_verified": true,
       "private_owner_matches": true,
       "private_acl": "none",
       "private_mode": "0700",
       "foreign_table": [
         "600 599 0:77 / / rw,relatime - zfs default/containers/c1 rw,xattr,posixacl",
-        "911 600 259:2 /srv /srv rw,relatime,idmapped - ext4 /dev/nvme0n1p2 rw"
+        "911 600 259:2 /home /home rw,relatime,idmapped - ext4 /dev/nvme0n1p2 rw"
       ],
       "expected": "Keep",
       "fs": null
