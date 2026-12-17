@@ -54,7 +54,7 @@ export interface SensitivityRefusal {
   version: 1;
   file: string;
   ruleId: string;
-  /** Plain-text recovery guidance to append to the default, or an empty string. */
+  /** Recovery guidance to append to the default. Approval flags are filtered. */
   alternative: string;
 }
 export type Inspection = void | { ok: true } | SensitivityRefusal;

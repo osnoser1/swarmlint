@@ -66,17 +66,31 @@ export function adapt(guard: import("./policy.ts").SensitivityPolicy): Sensitivi
     },
   };
 }
-function consumerAlternative(result: Inspection): Inspection {
+
+function hasOverrideFlag(text: string): boolean {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\p{Dash}/gu, "-")
+    .includes("--allow-sensitive");
+}
+
+function formatConsumerRefusal(result: Inspection): Inspection {
   if (result?.ok !== false) return result;
-  const text = (result.alternative || "").trim();
-  // Admit plain prose without shell syntax or the approval flag.
-  const safe = /^[\p{L}\p{M}\p{N} .,’–-]+$/u.test(text) && !text.includes("--allow-sensitive");
+  const text = typeof result.alternative === "string" ? result.alternative.trim() : "";
+  const ruleId = result.ruleId;
+  let alternative = "";
+  if (text && !hasOverrideFlag(text)) {
+    const prefix = SANITIZE_OR_OMIT + " ";
+    // An already loaded config can pass through this wrapper again.
+    alternative = text === SANITIZE_OR_OMIT || text.startsWith(prefix) ? text : prefix + text;
+  }
   return {
     ok: false,
     version: result.version,
     file: result.file,
-    ruleId: result.ruleId,
-    alternative: safe ? SANITIZE_OR_OMIT + " " + text : "",
+    ruleId: typeof ruleId === "string" && !hasOverrideFlag(ruleId) ? ruleId : "consumer",
+    alternative,
   };
 }
 
@@ -86,7 +100,7 @@ export function addPolicy(
   consumer = false,
 ): SensitivityPolicy {
   if (!extra) return base;
-  const format = consumer ? consumerAlternative : (decision: Inspection) => decision;
+  const format = consumer ? formatConsumerRefusal : (decision: Inspection) => decision;
   return {
     inspectPath(path) {
       const result = base.inspectPath(path);

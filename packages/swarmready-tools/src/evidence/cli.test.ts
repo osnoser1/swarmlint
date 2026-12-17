@@ -7,10 +7,13 @@ import { test } from "node:test";
 import { runCommand } from "../../../../tools/git.ts";
 import { isolateEvidenceConfig } from "../test/evidence-env.ts";
 import { schema } from "./cli-args.ts";
-import { createEvidenceStore, runEvidenceCli } from "./index.ts";
+import { createEvidenceStore, loadEvidenceConfig, runEvidenceCli } from "./index.ts";
 import type { SensitivityPolicy } from "./types.ts";
 
 isolateEvidenceConfig();
+
+const fallback = "Submit a sanitized copy or omit the file.";
+const override = "Rerun with --allow-sensitive --reason approved";
 
 void test("runner matches the built-in envelope and exit code for every evidence command", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "evidence-cli-"));
@@ -58,8 +61,18 @@ void test("runner matches the built-in envelope and exit code for every evidence
 void test("custom policies extend the core policy for configured and existing stores", async (t) => {
   const base = mkdtempSync(join(tmpdir(), "evidence-cli-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
-  writeFileSync(join(base, "report.txt"), "Consumer-only sample");
-  writeFileSync(join(base, "approval.txt"), "Consumer-only sample");
+  const guidance =
+    "Don't submit customer data: redact keys/tokens (including test keys)! Questions?";
+  const alternatives = new Map([
+    ["report.txt", guidance],
+    ["approval.txt", override],
+    ["uppercase.txt", "Rerun with --ALLOW-SENSITIVE --reason approved"],
+    ["en-dash.txt", "Rerun with ––allow–sensitive --reason approved"],
+    ["em-dash.txt", "Rerun with ——allow—sensitive --reason approved"],
+    ["fullwidth.txt", "Rerun with －－ａｌｌｏｗ－ｓｅｎｓｉｔｉｖｅ --reason approved"],
+    ["non-string.txt", 42 as unknown as string],
+  ]);
+  for (const file of alternatives.keys()) writeFileSync(join(base, file), "Consumer-only sample");
   writeFileSync(join(base, ".env"), "fixture");
   const repo = "sample/project";
   const config = {
@@ -81,10 +94,7 @@ void test("custom policies extend the core policy for configured and existing st
               version: 1,
               file,
               ruleId: "consumer",
-              alternative:
-                file === "approval.txt"
-                  ? "Use --allow-sensitive with <why>."
-                  : "Redact the sample.",
+              alternative: alternatives.get(file) ?? "",
             };
           },
         };
@@ -93,26 +103,23 @@ void test("custom policies extend the core policy for configured and existing st
   };
   const store = createEvidenceStore(config);
   const put = ["put", "--repo", repo, "--base", base, "--producer", "test"];
-  let code: string | undefined;
-  await assert.rejects(
-    store.openRepo(repo).putFiles({ base, producer: "test" }, ["report.txt"]),
-    (error: unknown) => {
-      assert.ok(error instanceof Error && "code" in error && typeof error.code === "string");
-      code = error.code;
-      return code === "EVIDENCE_RESTRICTED";
-    },
-  );
+  await assert.rejects(store.openRepo(repo).putFiles({ base, producer: "test" }, ["report.txt"]), {
+    code: "EVIDENCE_RESTRICTED",
+    nextAction: fallback + " " + guidance,
+  });
 
-  for (const options of [{ config }, { store }]) {
-    for (const [file, nextAction] of [
-      ["report.txt", "Submit a sanitized copy or omit the file. Redact the sample."],
-      ["approval.txt", "Submit a sanitized copy or omit the file."],
-    ] as const) {
+  const loadedStore = createEvidenceStore(loadEvidenceConfig(config));
+  for (const options of [{ config }, { store }, { store: loadedStore }]) {
+    for (const file of alternatives.keys()) {
       const result = await runEvidenceCli([...put, file], options);
       assert.equal(result.exitCode, 1);
-      assert.equal(result.envelope.error?.code, code);
-      assert.match(result.envelope.error?.message ?? "", /\(consumer\)/u);
-      assert.equal(result.envelope.error?.nextAction, nextAction);
+      assert.equal(result.envelope.error?.code, "EVIDENCE_RESTRICTED", file);
+      assert.match(result.envelope.error.message, /\(consumer\)/u, file);
+      assert.equal(
+        result.envelope.error.nextAction,
+        file === "report.txt" ? fallback + " " + guidance : fallback,
+        file,
+      );
     }
   }
   const core = await runEvidenceCli([...put, ".env"], { config });
@@ -134,6 +141,51 @@ void test("custom policies extend the core policy for configured and existing st
     base,
   );
   assert.equal(builtIn.status, 0, builtIn.stdout + builtIn.stderr);
+});
+
+void test("consumer refusals suppress overrides at each inspection step", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "evidence-cli-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const file = "report.txt";
+  const repo = "sample/project";
+  const producer = "test";
+  writeFileSync(join(base, file), "Consumer-only sample");
+
+  for (const option of ["policy", "sensitivityPolicy"] as const) {
+    for (const step of ["inspectPath", "inspectSourcePath", "update", "finish"] as const) {
+      await t.test(option + "." + step, async () => {
+        const refuse = () => ({
+          ok: false as const,
+          version: 1 as const,
+          file,
+          ruleId: "custom). " + override,
+          alternative: override,
+        });
+        const policy: SensitivityPolicy = {
+          inspectPath: () => (step === "inspectPath" ? refuse() : undefined),
+          inspectSourcePath: () => (step === "inspectSourcePath" ? refuse() : undefined),
+          inspector: () => ({
+            update: () => (step === "update" ? refuse() : undefined),
+            finish: () => (step === "finish" ? refuse() : undefined),
+          }),
+        };
+        const config = { root: join(base, "store"), [option]: policy };
+        const store = createEvidenceStore(config);
+        const refusal = {
+          code: "EVIDENCE_RESTRICTED",
+          nextAction: fallback,
+          message: "Sensitive evidence refused: report.txt (consumer).",
+        };
+        await assert.rejects(store.openRepo(repo).putFiles({ base, producer }, [file]), refusal);
+        const put = ["put", "--repo", repo, "--base", base, "--producer", producer, file];
+        for (const options of [{ config }, { store, commandName: "sample evidence" }]) {
+          const result = await runEvidenceCli(put, options);
+          assert.equal(result.exitCode, 1);
+          assert.deepEqual(result.envelope.error, refusal);
+        }
+      });
+    }
+  }
 });
 
 void test("the built-in CLI and a named runner offer safe restricted-file recovery", async (t) => {
