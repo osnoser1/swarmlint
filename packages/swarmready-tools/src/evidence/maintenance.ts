@@ -646,8 +646,11 @@ export async function maintain(
         end - Math.ceil((budget * 2) / 3),
         r.issues,
       );
-    if (applied) await locked(base, work, eviction ? 0 : Math.max(0, end - Date.now()));
-    else await work();
+    if (applied) {
+      const wait =
+        eviction && eviction.reason !== "disk_headroom" ? 0 : Math.max(0, end - Date.now());
+      await locked(base, work, wait);
+    } else await work();
     if (active !== undefined) active.complete(r);
     return r;
   } catch (error) {
@@ -667,6 +670,7 @@ export async function evictBatch(
   priority: number,
   reason: Eviction["reason"],
   done: () => boolean,
+  waitMs: number,
 ): Promise<void> {
   await locked(
     base,
@@ -683,6 +687,6 @@ export async function evictBatch(
           await gc.remove(m, observed, reason);
       }
     },
-    0,
+    waitMs,
   );
 }

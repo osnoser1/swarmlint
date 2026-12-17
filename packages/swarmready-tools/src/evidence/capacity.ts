@@ -59,7 +59,7 @@ function limits(repo: string, config: StoreConfig, total: number, free: number, 
   return { hostHigh, hostLow, hostSoft, repoHigh, repoLow, repoSoft, pinned };
 }
 
-function warn(warnings: EvidenceWarning[], repo: string, error?: unknown) {
+function warn(warnings: EvidenceWarning[], repo: string, error: unknown) {
   const config = error instanceof ToolError && error.code === "EVIDENCE_CONFIG";
   const nextAction = config
     ? error.nextAction
@@ -77,8 +77,19 @@ function warn(warnings: EvidenceWarning[], repo: string, error?: unknown) {
 function request(base: string, repo: string, warnings: EvidenceWarning[]) {
   try {
     requestPrune(base, Date.now(), repo);
-  } catch {
-    warn(warnings, repo);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const path = join(base, "prune-requests");
+    if (!warnings.some((w) => w.path === path && w.message === message))
+      warnings.push({
+        code: error instanceof ToolError ? error.code : "EVIDENCE_IO",
+        message,
+        path,
+        nextAction:
+          error instanceof ToolError
+            ? error.nextAction
+            : "swarmready evidence prune --repo " + shellQuote(repo) + " --apply",
+      });
   }
 }
 
@@ -191,11 +202,14 @@ export async function admit(
     if (!current && !emergency) return preflight(base, local, estimate, hooks);
     if (current && (current.s.logicalBytes > current.q.repoSoft || host > current.q.hostSoft))
       request(base, repo, warnings);
-    if (current && (current.s.pinnedBytes ?? 0) > current.q.pinned)
+    if (current && (current.s.pinnedBytes ?? 0) > current.q.pinned) {
+      const nextAction = "swarmready evidence list --repo " + shellQuote(repo) + " --pinned";
       warnings.push({
         code: "EVIDENCE_PINNED_BYTES",
-        message: "Review pin expiry with swarmready evidence list --repo " + repo + " --pinned.",
+        message: "Review pin expiry with " + nextAction + ".",
+        nextAction,
       });
+    }
     const plans = new Map<string, Eviction["buckets"]>();
     async function evict(reason: Eviction["reason"], low: number) {
       const single = reason === "repo_high";
@@ -222,7 +236,6 @@ export async function admit(
             let buckets = plans.get(key);
             if (!buckets) {
               buckets = new Map();
-              plans.set(key, buckets);
               const report = await maintain(
                 root,
                 key,
@@ -232,15 +245,41 @@ export async function admit(
                 true,
                 { reason, buckets },
               );
-              if (report.issues.length) warn(warnings, key);
+              plans.set(key, buckets);
+              const issue = report.issues.find((item) => !item.path.endsWith(".invalid"));
+              if (issue) {
+                // A failed prune request may already have reported this marker.
+                const index = warnings.findIndex(
+                  (w) => w.path === join(dir, "prune-requests") && w.message === issue.message,
+                );
+                const warning: EvidenceWarning = {
+                  code: issue.code,
+                  message: issue.message,
+                  path: issue.path,
+                };
+                if (issue.nextAction !== undefined) warning.nextAction = issue.nextAction;
+                if (index < 0) warnings.push(warning);
+                else warnings[index] = warning;
+              }
             }
             const ids = buckets.get(priority);
-            if (ids) await evictBatch(dir, key, effective, hooks, ids, priority, reason, done);
+            if (ids)
+              await evictBatch(
+                dir,
+                key,
+                effective,
+                hooks,
+                ids,
+                priority,
+                reason,
+                done,
+                emergency ? remaining() : 0,
+              );
           } catch (error) {
-            plans.set(key, new Map());
+            const timeout = error instanceof ToolError && error.code === "EVIDENCE_LOCK_TIMEOUT";
+            if (!timeout || !emergency) plans.set(key, new Map());
             request(dir, key, warnings);
-            if (!(error instanceof ToolError && error.code === "EVIDENCE_LOCK_TIMEOUT"))
-              warn(warnings, key, error);
+            if (!timeout) warn(warnings, key, error);
           }
         }
     }
@@ -250,7 +289,7 @@ export async function admit(
       await withMaintenanceLock(
         join(root, "host-eviction.lock.sqlite"),
         () => evict(emergency ? "disk_headroom" : "host_high", current?.q.hostLow ?? 0),
-        { waitMs: 0 },
+        { waitMs: emergency ? remaining() : 0 },
       );
   } catch (error) {
     if (error instanceof ToolError && error.code === "EVIDENCE_CONFIG") throw error;
@@ -275,19 +314,20 @@ export function burst(
       if (s.logicalBytes > q.repoSoft || host > q.hostSoft)
         request(join(root, "v2", repo), repo, warnings);
       if (s.logicalBytes > q.repoHigh || host > q.hostHigh) {
+        const nextAction = "swarmready evidence list --repo " + shellQuote(repo);
         warnings.push({
           code: "EVIDENCE_OVER_CAP",
+          nextAction,
           message:
-            "Logical evidence usage exceeds the high watermark. Review pin expiry and open change requests before raising the applicable quota or waiting for retention to expire.",
+            "Logical evidence usage exceeds the high watermark. Review pins and open change requests with " +
+            nextAction +
+            ".",
         });
         return true;
       }
     }
-  } catch {
-    warnings.push({
-      code: "EVIDENCE_IO",
-      message: "Logical usage unavailable. Run swarmready evidence reconcile --apply.",
-    });
+  } catch (error) {
+    warn(warnings, repo, error);
   }
   return false;
 }

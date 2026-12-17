@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, renameSync, statSync, utimesSync } from "node:fs";
 import {
   existsSync,
@@ -822,11 +823,18 @@ void test("a pinned burst stays visible to metrics, then physical pressure refus
     },
   );
   assert.equal(run.overCap, true);
-  assert.ok(run.warnings.some((w) => w.code === "EVIDENCE_OVER_CAP"));
+  const list = "swarmready evidence list --repo " + repo;
+  assert.equal(run.warnings.find((w) => w.code === "EVIDENCE_OVER_CAP")?.nextAction, list);
   const { samples } = await host.metrics({ all: true });
   assert.equal(samples.find((s) => s.name === "agent_evidence_over_cap")?.value, 1);
   assert.equal(samples.find((s) => s.name === "agent_evidence_logical_bytes")?.value, 4);
   assert.equal(samples.find((s) => s.name === "agent_evidence_pending_markers")?.value, 1);
+  await store.reconcile({ apply: true });
+  const next = await store.withDurableRun({ producer: "test" }, async () => 0);
+  assert.equal(
+    next.warnings.find((w) => w.code === "EVIDENCE_PINNED_BYTES")?.nextAction,
+    list + " --pinned",
+  );
   const full = makeStore(config, {
     statfs: () => ({ type: 0, bsize: 1, blocks: 1e9, bavail: 0 }),
   }).openRepo(repo);
@@ -972,6 +980,42 @@ async function closedRun(t: TestContext) {
   return { ...fixture, run };
 }
 
+for (const contention of ["eight writers", "a busy repo"] as const)
+  void test("emergency admission waits for " + contention, async (t) => {
+    const { config, base, repo, run } = await closedRun(t);
+    const store = makeStore(config, {
+      statfs: () => ({
+        type: 0,
+        bsize: 1,
+        blocks: 1e12,
+        bavail: existsSync(run.directory) ? 0 : 1e12,
+      }),
+    }).openRepo(repo);
+    const write = () => store.withDurableRun({ producer: "test" }, async () => 0);
+    if (contention === "eight writers") {
+      await Promise.all(Array.from({ length: 8 }, write));
+    } else {
+      const source = `import { locked } from "./reservation.ts";
+        await locked(process.argv[1], async () => {
+          console.log("held");
+          await new Promise(resolve => setTimeout(resolve, 3000));
+        });`;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", source, base], {
+        cwd: import.meta.dirname,
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const exited = once(child, "exit");
+      t.after(() => {
+        child.kill();
+      });
+      const ready = await Promise.race([once(child.stdout, "data"), exited]);
+      assert.equal(String(ready[0]).trim(), "held");
+      await write();
+      assert.equal((await exited)[0], 0);
+    }
+    assert.equal(existsSync(run.directory), false);
+  });
+
 for (const fault of ["snapshot", "backlog", "quota"] as const)
   void test("emergency eviction skips a repo with a bad " + fault, async (t) => {
     const { config, repo, run } = await closedRun(t);
@@ -1029,10 +1073,37 @@ void test("a corrupt prune request is preserved and reported without blocking lo
   });
   const result = await host.openRepo(repo).withDurableRun({ producer: "test" }, async () => 0);
   assert.equal(existsSync(run.directory), false);
-  assert.ok(result.warnings.some((w) => w.code === "EVIDENCE_IO"));
+  assert.deepEqual(
+    result.warnings.filter((w) => w.code === "EVIDENCE_IO").map((w) => w.path),
+    [marker],
+  );
   assert.equal(readFileSync(marker + ".invalid", "utf8"), "{}");
   assert.ok(
     (await store.reconcile({ apply: true })).issues.some((i) => i.path === marker + ".invalid"),
+  );
+  await store.withDurableRun({ producer: "test" }, async ({ dir }) =>
+    writeFileSync(join(dir, "a"), "more"),
+  );
+  const next = await host.openRepo(repo).withDurableRun({ producer: "test" }, async () => 0);
+  assert.equal(next.overCap, true);
+  assert.ok(!next.warnings.some((w) => w.code === "EVIDENCE_IO"));
+});
+
+void test("inline maintenance forwards the cache repair once per repo", async (t) => {
+  const { base, config, repo, run } = await closedRun(t);
+  const path = crPath(base, "pr-1");
+  writeFileSync(path, "{");
+  const store = makeStore({
+    ...config,
+    quotas: { diskHeadroomBytes: 0, repoHighBytes: 1, hostHighBytes: 1 },
+  }).openRepo(repo);
+  const result = await store.withDurableRun({ producer: "test" }, async () => 0);
+  const issues = result.warnings.filter((w) => w.code === "EVIDENCE_IO");
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0]?.path, run.runId);
+  assert.equal(
+    issues[0].nextAction,
+    "Inspect it, then move it aside: mv " + shellQuote(path) + " " + shellQuote(path + ".invalid"),
   );
 });
 
