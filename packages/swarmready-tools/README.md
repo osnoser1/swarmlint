@@ -114,6 +114,10 @@ so repositories that rely on a global `safe.directory` exception can fail
 discovery. Run as the repository owner. Each Git invocation has a two-second
 timeout. Other filesystem calls and the full inventory have no overall deadline.
 
+Inventory parses each record of `git worktree list --porcelain -z` in Git's
+field order. A record with a missing, repeated or out-of-order field, or a lost
+or extra NUL, fails discovery before any registration is classified.
+
 Before any gate runs, inventory reads each registration's checkout, `.git`
 pointer and admin directory in one child process per batch of up to 64
 registrations, and keeps every registration that shares an admin directory

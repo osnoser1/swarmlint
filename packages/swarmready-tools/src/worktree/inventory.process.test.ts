@@ -386,6 +386,100 @@ void test("WL-unreadable-git-identity reads a complete listing and reserves ever
   assert.equal(registrations(listing("worktree /r.git\0bare"))[0]?.path, "/r.git");
 });
 
+void test("WL-unreadable-git-identity validates every record of the listing", async () => {
+  const { registrations } = await import("./registrations.ts");
+  const head = "HEAD " + "a".repeat(40);
+  const listing = (...records: string[]) =>
+    Buffer.from(records.map((record) => record + "\0\0").join(""), "latin1");
+  const primary = "worktree /r\0" + head + "\0branch refs/heads/main";
+  // Shapes Git writes parse in full.
+  const parsed = registrations(
+    listing(
+      primary,
+      "worktree /a\0" + head + "\0detached\0locked\0prunable gitdir file points nowhere",
+      "worktree /b\0" + head + "\0branch refs/heads/b\0locked reason\nwith a newline",
+      "worktree /c\0HEAD " + "0".repeat(40),
+    ),
+  );
+  assert.deepEqual(
+    parsed.map((entry) => [entry.path, entry.locked, entry.prunable]),
+    [
+      ["/r", false, false],
+      ["/a", true, true],
+      ["/b", true, false],
+      ["/c", false, false],
+    ],
+  );
+  const linked = "worktree /a\0" + head;
+  for (const [label, bad] of [
+    ["a second worktree line", listing(primary, linked + "\0detached\0worktree /b\0" + head)],
+    ["a second HEAD", listing(primary, linked + "\0" + head)],
+    ["detached and branch", listing(primary, linked + "\0detached\0branch refs/heads/a")],
+    ["branch before HEAD", listing(primary, "worktree /a\0branch refs/heads/a\0" + head)],
+    ["prunable before locked", listing(primary, linked + "\0prunable gone\0locked")],
+    ["a bare linked checkout", listing(primary, "worktree /a\0bare")],
+    ["a bare checkout with a ref line", listing("worktree /r\0bare\0detached")],
+    ["a locked primary checkout", listing(primary + "\0locked")],
+    ["a prunable primary checkout", listing(primary + "\0prunable gone")],
+    ["an empty branch", listing(primary, linked + "\0branch ")],
+    ["prunable without a reason", listing(primary, linked + "\0prunable")],
+    ["an unknown line", listing(primary, linked + "\0detached\0shallow")],
+    ["an empty listing", Buffer.from("\0\0")],
+    ["an empty record", Buffer.from(primary + "\0\0\0\0", "latin1")],
+  ] as const)
+    assert.throws(() => registrations(bad), /Git worktree/u, label);
+});
+
+void test("WL-unreadable-git-identity fails discovery when the listing loses one NUL", async (t) => {
+  const { repo, root, git } = fixture(t);
+  const { inventory } = await import("./inventory.ts");
+  const { inspectGit } = await import("./git.ts");
+  const { registrations } = await import("./registrations.ts");
+  const { lookupIdentities } = await import("./identity-batch.ts");
+  const other = join(root, "other");
+  git("worktree", "add", "--detach", other);
+  git("worktree", "lock", "--reason", "kept\nfor review", other);
+  const bytes = inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]);
+  const paths = registrations(bytes).map((entry) => entry.raw);
+  assert.equal(paths.length, 3);
+  // No single lost NUL drops or merges a registration.
+  for (let index = bytes.indexOf(0); index !== -1; index = bytes.indexOf(0, index + 1)) {
+    const damaged = Buffer.concat([bytes.subarray(0, index), bytes.subarray(index + 1)]);
+    let kept: string[];
+    try {
+      kept = registrations(damaged).map((entry) => entry.raw);
+    } catch {
+      continue;
+    }
+    assert.deepEqual(kept, paths, "NUL at " + String(index));
+  }
+  let lookups = 0;
+  const options = {
+    repo,
+    cwd: repo,
+    defaultBranch: "main",
+    refs: [],
+    patterns: [],
+    identityLookup: (data: string[]) => {
+      lookups++;
+      return lookupIdentities(data);
+    },
+  };
+  await inventory(options);
+  assert.equal(lookups, 1);
+  // The lost NUL before other's record would hide other inside the topic record.
+  const lost = (cwd: string, args: string[]) => {
+    const result = inspectGit(cwd, args);
+    if (args[0] !== "worktree") return result;
+    const listing = result.toString("latin1");
+    const record = "\0\0worktree " + other + "\0";
+    assert.ok(listing.includes(record));
+    return Buffer.from(listing.replace(record, record.slice(1)), "latin1");
+  };
+  await assert.rejects(inventory(options, lost), { code: "WORKTREE_DISCOVERY" });
+  assert.equal(lookups, 1);
+});
+
 void test("worktree next commands identify the inspection or policy retry", (t) => {
   const { repo, topic, list, rows } = fixture(t);
   assert.match(list()[1]?.next ?? "", /--default-branch/u);
