@@ -585,7 +585,12 @@ async function threadView(cwd: string, fd: string, exited = false, unreadable = 
       if (path.endsWith("/fd/9")) return fd;
       return path === worker + "/cwd" ? cwd : "/";
     },
-    stat: () => ({ dev: 1n, ino: 1n }),
+    // A worker in another directory has another identity, and procfs applies
+    // the same access check to stat and readlink.
+    stat: (path: string) => {
+      check(path);
+      return { dev: 1n, ino: cwd !== "/" && (path === worker + "/cwd" || path === cwd) ? 2n : 1n };
+    },
   };
   const processes = () => linuxPaths(fs);
   return candidate(await inspect({}, { processes })).reason;
@@ -849,9 +854,10 @@ async function design(f: DesignFixture) {
         f.mismatch !== undefined &&
         path.endsWith(f.mismatch) &&
         (f.transient !== true || misses++ === 0);
+      const elsewhere = f.worker !== undefined && (path === worker + "/cwd" || path === f.worker);
       return {
         dev: bad && f.otherDevice === true ? 33n : 1n,
-        ino: bad ? 999n : 1n,
+        ino: bad ? 999n : elsewhere ? 2n : 1n,
         uid: 1000,
         mode: f.privateDir === true ? 0o700 : 0o755,
       };

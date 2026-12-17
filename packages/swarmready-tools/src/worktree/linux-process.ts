@@ -1,8 +1,8 @@
-import { readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { observe } from "./git.ts";
-import { parseMounts, mountMatcher, type Match } from "./mounts.ts";
+import { lexical, parseMounts, mountMatcher, type Match, type Table } from "./mounts.ts";
 import type { View } from "./observation.ts";
 
 interface Identity {
@@ -15,6 +15,10 @@ interface Proc {
   link: (path: string) => string;
   stat: (path: string) => Identity;
   privatePath?: (target: string) => boolean;
+  // The kernel's ID for the mount that holds path, from fdinfo.
+  mount?: (path: string) => string;
+  // A symlink's text, or undefined for any other existing file.
+  symlink?: (path: string) => string | undefined;
 }
 function privatePath(target: string) {
   const owner = statSync(target).uid;
@@ -28,16 +32,39 @@ function privatePath(target: string) {
 }
 // Keep procfs names byte-for-byte for matching. Native stat requires a string.
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function native(path: string) {
+  return /[\u0080-\u00ff]/u.test(path) ? utf8.decode(Buffer.from(path, "latin1")) : path;
+}
+// O_PATH opens without read permission and without calling into FUSE.
+const pathOnly = 0o10000000;
+export function mountOf(path: string): string {
+  const fd = openSync(native(path), pathOnly);
+  try {
+    const id = /^mnt_id:\s*(\d+)$/mu.exec(readFileSync("/proc/self/fdinfo/" + fd, "latin1"))?.[1];
+    if (id === undefined) throw new Error("Missing mount ID");
+    return id;
+  } finally {
+    closeSync(fd);
+  }
+}
 const proc: Proc = {
   read: (path) => readFileSync(path, "latin1"),
   list: (path) => readdirSync(path),
   link: (path) => readlinkSync(path, { encoding: "buffer" }).toString("latin1"),
   stat: (path) => {
-    const name = /[\u0080-\u00ff]/u.test(path) ? utf8.decode(Buffer.from(path, "latin1")) : path;
-    const s = statSync(name, { bigint: true });
+    const s = statSync(native(path), { bigint: true });
     return { dev: s.dev, ino: s.ino };
   },
   privatePath,
+  mount: mountOf,
+  symlink: (path) => {
+    try {
+      return readlinkSync(native(path), { encoding: "buffer" }).toString("latin1");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EINVAL") return undefined;
+      throw error;
+    }
+  },
 };
 function fullView(fs: Proc, pids: string[], info: string): boolean {
   try {
@@ -81,8 +108,58 @@ function nonPath(name: string) {
     )
   );
 }
+function code(error: unknown) {
+  return (error as NodeJS.ErrnoException).code ?? "";
+}
 function gone(error: unknown) {
-  return ["ENOENT", "ESRCH", "EINVAL"].includes((error as NodeJS.ErrnoException).code ?? "");
+  return ["ENOENT", "ESRCH", "EINVAL"].includes(code(error));
+}
+function same(a: Identity, b: Identity) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+// Follow links one component at a time below a namespace root. Opening a path
+// through /proc/PID/root resolves an absolute link against the inspector's root.
+function canonical(
+  fs: Proc,
+  cache: Map<string, string | undefined | null>,
+  prefix: string | undefined,
+  path: string,
+): string | null {
+  const read = fs.symlink;
+  if (read === undefined || prefix === undefined) return lexical(path);
+  const parts = path.split("/");
+  let done = "",
+    links = 0;
+  while (parts.length) {
+    const part = parts.shift() ?? "";
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      done = done.slice(0, done.lastIndexOf("/"));
+      continue;
+    }
+    const next = done + "/" + part,
+      key = prefix + next;
+    let target = cache.get(key);
+    if (!cache.has(key))
+      try {
+        target = read(key);
+        cache.set(key, target);
+      } catch (error) {
+        // Without search permission, compare the text as written.
+        if (code(error) === "EACCES" || code(error) === "EPERM") return lexical(path);
+        cache.set(key, null);
+        return null;
+      }
+    if (target === null) return null;
+    if (target === undefined) {
+      done = next;
+      continue;
+    }
+    if (++links > 40) return null;
+    if (target.startsWith("/")) done = "";
+    parts.unshift(...target.split("/"));
+  }
+  return done || "/";
 }
 interface Reader {
   dir: string;
@@ -91,6 +168,7 @@ interface Reader {
 interface Task extends Reader {
   files: boolean;
   cwd: string;
+  links?: { cwd: Identity; root: Identity };
 }
 interface Permission {
   other: boolean;
@@ -119,9 +197,12 @@ function scan(fs: Proc) {
   const info = fs.read("/proc/self/mountinfo");
   const own = parseMounts(info);
   let complete = fullView(fs, pids, info) && own.some((m) => m.point === "/");
-  const inspector = fs.stat("/proc/self/root"),
-    rootId = fs.stat("/");
-  if (inspector.dev !== rootId.dev || inspector.ino !== rootId.ino) complete = false;
+  // A chrooted inspector sees only part of its namespace.
+  try {
+    if (!same(fs.stat("/proc/1/root"), fs.stat("/"))) complete = false;
+  } catch {
+    // Without privileges PID 1 is an unreadable process and keeps the checkout.
+  }
   // A chrooted reader sees only part of its namespace. Prefer a live task at /.
   const readers = new Map<string, Reader>();
   const self = fs.link("/proc/self/ns/mnt");
@@ -130,7 +211,9 @@ function scan(fs: Proc) {
   const denied = new Map<string, Permission>();
   const paths = new Set<string>();
   const unverified = new Set<bigint>();
-  const tables = [own];
+  const tables: Table[] = [own];
+  // Where to follow links for each table. A chrooted reader's table uses text only.
+  const prefixes: (string | undefined)[] = [""];
   const snapshots = new Map<string, string>([["/proc/self/mountinfo", info]]);
   function failure(dir: string, error: unknown) {
     if (gone(error)) return;
@@ -159,19 +242,39 @@ function scan(fs: Proc) {
       continue;
     }
     let live = false;
+    let leader: { ns: string; cwd: Identity; root: Identity } | undefined;
     for (const tid of [pid, ...tids.filter((t) => t !== pid)]) {
       if (tid === pid && !tids.includes(pid)) continue;
       const dir = base + "/task/" + tid;
       try {
+        const ns = fs.link(dir + "/ns/mnt");
+        // Threads usually share the leader's fs_struct. Skip one only when both
+        // links name the leader's objects; the same text can name a detached directory.
+        if (
+          leader !== undefined &&
+          ns === leader.ns &&
+          same(fs.stat(dir + "/cwd"), leader.cwd) &&
+          same(fs.stat(dir + "/root"), leader.root)
+        )
+          continue;
         const cwd = fs.link(dir + "/cwd"),
-          ns = fs.link(dir + "/ns/mnt"),
           root = fs.link(dir + "/root");
         const previous = readers.get(ns);
         if (!previous || (previous.root !== "/" && root === "/")) readers.set(ns, { dir, root });
-        tasks.push({ dir, cwd, root, files: tid === pid || !live });
-        if (tid === pid) live = true;
+        const task: Task = { dir, cwd, root, files: tid === pid || !live };
+        tasks.push(task);
+        if (tid !== pid) continue;
+        live = true;
+        try {
+          task.links = { cwd: fs.stat(dir + "/cwd"), root: fs.stat(dir + "/root") };
+          leader = { ns, ...task.links };
+        } catch {
+          // Inspection retries the links and records the failure.
+        }
       } catch (error) {
         failure(dir, error);
+        // Threads share the leader's credentials. The process is already recorded as unreadable.
+        if (tid === pid && (code(error) === "EACCES" || code(error) === "EPERM")) break;
       }
     }
   }
@@ -181,6 +284,7 @@ function scan(fs: Proc) {
     try {
       const raw = fs.read(path);
       tables.push(parseMounts(raw, reader.root));
+      prefixes.push(reader.root === "/" ? reader.dir + "/root" : undefined);
       snapshots.set(path, raw);
     } catch {
       complete = false;
@@ -195,7 +299,7 @@ function scan(fs: Proc) {
   // Detached mounts can have plausible names in neither root. Compare magic links
   // and retry once before marking that device uncertain.
   const resolved = new Map<string, Identity>();
-  function inspect(dir: string, link: string, first?: string) {
+  function inspect(dir: string, link: string, first?: string, known?: Identity) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const path = attempt === 0 && first !== undefined ? first : fs.link(link);
@@ -204,7 +308,7 @@ function scan(fs: Proc) {
         if (path.endsWith(deleted)) return;
         let ref: Identity;
         try {
-          ref = fs.stat(link);
+          ref = attempt === 0 && known !== undefined ? known : fs.stat(link);
         } catch (error) {
           if (gone(error)) {
             if (attempt === 1) complete = false;
@@ -229,9 +333,9 @@ function scan(fs: Proc) {
       }
     }
   }
-  for (const { dir, root, cwd, files } of tasks) {
-    inspect(dir, dir + "/root", root);
-    inspect(dir, dir + "/cwd", cwd);
+  for (const { dir, root, cwd, files, links } of tasks) {
+    inspect(dir, dir + "/root", root, links?.root);
+    inspect(dir, dir + "/cwd", cwd, links?.cwd);
     if (!files) continue;
     inspect(dir, dir + "/exe");
     try {
@@ -266,10 +370,19 @@ function scan(fs: Proc) {
       if (p === "/") break;
     }
   }
-  const matchMounts = mountMatcher(own, tables, ancestors);
+  const cache = new Map<string, string | undefined | null>();
+  const matchMounts = mountMatcher(tables, ancestors, (path, table) =>
+    canonical(fs, cache, prefixes[table], path),
+  );
   function match(target: string, allow = defaults): Match {
     const path = Buffer.from(target).toString("latin1");
-    const verdict = matchMounts(path);
+    let id: string | undefined;
+    try {
+      id = fs.mount?.(path);
+    } catch {
+      return { active: false, exposed: true, uncertain: target };
+    }
+    const verdict = matchMounts(path, id);
     if (verdict.active || verdict.uncertain !== undefined) return verdict;
     if (unverified.size && unverified.has(fs.stat(path).dev)) verdict.uncertain = target;
     let privacy: boolean | undefined;
