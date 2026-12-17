@@ -26,6 +26,8 @@ export interface EvidenceManifestV2 {
     } & ({ kind: "file" } | { kind: "link"; target: string })
   >;
   extensions: Record<string, unknown>;
+  /** Present on imported runs: the source digest and the actual publish time. */
+  import?: { sourceDigest: string; importedAt: string };
 }
 export interface ActorMetadata {
   agentRunId?: string | undefined;
@@ -149,6 +151,65 @@ export interface RepoEvidenceStore {
     produce: Producer<T>,
   ): Promise<CommittedRun & { result: T }>;
   putFiles(options: PutOptions, paths: string[]): Promise<CommittedRun>;
+  /** Plan, or with `apply: true` publish, one run per entry from existing evidence. */
+  import(options: ImportOptions): Promise<ImportReport>;
+}
+
+export interface ImportEntry {
+  /** Lowercase hex SHA-256 of the source record: the entry's idempotency key. */
+  sourceDigest: string;
+  /** The source's own recorded creation time, ISO 8601 with `Z` or an offset. */
+  createdAt: string;
+  producer: string;
+  /** Directory inside the import root that `files` and relative link targets resolve from. */
+  base?: string;
+  /** Files or directories relative to `base`, stored at their base-relative paths. */
+  files?: string[];
+  /** Stored at `path` with the bytes of `target`, a regular file inside the import root. */
+  links?: Array<{ path: string; target: string }>;
+  changeRequest?: string;
+  extensions?: Record<string, unknown>;
+}
+
+export interface ImportOptions {
+  /** Every input and link target must resolve inside this directory. */
+  root: string;
+  /**
+   * One ImportEntry per source record. Typed as unknown because entries often
+   * come from parsed JSON: each one is checked, and a malformed one is rejected alone.
+   */
+  entries: readonly unknown[];
+  /** Write the runs. Without it, report the plan only. */
+  apply?: boolean;
+  actor?: ActorMetadata;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}
+
+export interface ImportPlanEntry {
+  index: number;
+  sourceDigest: string;
+  action: "import" | "skip-duplicate" | "reject";
+  /** For an import, the bounded creation time the run keeps. */
+  createdAt?: string;
+  /** For an import, the scheduled expiry at plan time, or null when indefinite. */
+  expiresAt?: string | null;
+  /** True when the run is past retention and the next prune can remove it. */
+  prunable?: boolean;
+  /** The run this import published, or the run that already holds the source. */
+  runId?: string;
+  code?: string;
+  reason?: string;
+  nextAction?: string;
+}
+
+export interface ImportReport {
+  repo: string;
+  applied: boolean;
+  /** Runs published by this call. */
+  changes: number;
+  entries: ImportPlanEntry[];
+  warnings: EvidenceWarning[];
 }
 
 export interface EvidenceStore {

@@ -24,6 +24,7 @@ import {
 } from "../shared/index.ts";
 import { removeDelta, PRODUCER, recordCounters, settle, threshold } from "./accounting.ts";
 import { admit, burst, metrics } from "./capacity.ts";
+import { importEntries, type ImportSpec } from "./import.ts";
 import {
   checkChain,
   importFiles,
@@ -290,6 +291,22 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
         reconcile: (options) =>
           maintain(root, state.binding.repo, state.config, hooks, { ...options }, false),
         withDurableRun: (options, produce) => write(state, { ...options }, produce),
+        import(options) {
+          // Imported provenance lives in extensions, never in the current checkout.
+          const source = { ...state, binding: { ...state.binding, worktree: null } };
+          return importEntries(
+            {
+              repo: state.binding.repo,
+              config: state.config,
+              base: () => repoDir(root, state.binding.repo),
+            },
+            { ...options },
+            {
+              validate: (put) => validate(source, put, undefined),
+              publish: (put, paths, spec) => write(source, put, async () => undefined, paths, spec),
+            },
+          );
+        },
         putFiles: async (options, paths) => {
           const run = await write(state, options, async () => undefined, paths);
           return {
@@ -310,6 +327,7 @@ async function write<T>(
   options: PutOptions,
   produce: Producer<T>,
   paths?: string[],
+  imported?: ImportSpec,
 ): Promise<CommittedRun & { result: T }> {
   const { root, config, hooks, binding } = state;
   const { repo } = binding;
@@ -323,7 +341,7 @@ async function write<T>(
     producer,
     pin: requestedPin,
     approvalReason,
-  } = validate(state, options, paths);
+  } = validate(state, options, imported === undefined ? paths : undefined);
   const requested =
     paths === undefined ? undefined : resolve(options.base ?? metadata.source.worktree ?? ".");
   // Inspect and copy through the real path, so a symlinked base cannot hide it.
@@ -345,31 +363,35 @@ async function write<T>(
     producer,
     ...(metadata.actor.agentRunId === undefined ? {} : { agentRunId: metadata.actor.agentRunId }),
   };
-  const command = paths === undefined ? "withDurableRun" : "put";
+  const command =
+    imported !== undefined ? "import" : paths === undefined ? "withDurableRun" : "put";
+  // An import is the same request whenever its source digest matches.
   const request = fingerprint(
     JSON.stringify(
-      canonical([
-        command,
-        repo,
-        metadata,
-        producer,
-        requestedPin
-          ? {
-              ref: requestedPin.ref,
-              reason: requestedPin.reason,
-              days: requestedPin.days,
-            }
-          : null,
-        limit,
-        options.commitOnError === true,
-        options.extensions ?? {},
-        approved,
-        approved ? approvalReason : null,
-        putBase ?? null,
-        requested === undefined
-          ? null
-          : paths?.map((path) => relative(requested, resolve(requested, path))),
-      ]),
+      imported !== undefined
+        ? [command, repo, imported.sourceDigest]
+        : canonical([
+            command,
+            repo,
+            metadata,
+            producer,
+            requestedPin
+              ? {
+                  ref: requestedPin.ref,
+                  reason: requestedPin.reason,
+                  days: requestedPin.days,
+                }
+              : null,
+            limit,
+            options.commitOnError === true,
+            options.extensions ?? {},
+            approved,
+            approved ? approvalReason : null,
+            putBase ?? null,
+            requested === undefined
+              ? null
+              : paths?.map((path) => relative(requested, resolve(requested, path))),
+          ]),
     ),
   );
   const reservation =
@@ -378,6 +400,7 @@ async function write<T>(
       : await reserve(base, key, command, request, (effects) => recover(base, effects));
   const replayed = reservation?.replay;
   if (replayed) {
+    if (imported !== undefined) imported.replayed = true;
     const { unfinished, manifest } = replayed;
     // The original attempt failed after publication. Finish its pointers and
     // pin before reporting success; the stage disappears once that is done.
@@ -422,7 +445,7 @@ async function write<T>(
     const extensions: Record<string, unknown> = { ...options.extensions };
     const sources =
       paths && requested !== undefined && putBase !== undefined
-        ? await importFiles(dir, paths, limit, requested, putBase, hooks)
+        ? await importFiles(dir, paths, limit, requested, putBase, hooks, imported?.links)
         : new Map<string, string>();
     let result!: T;
     try {
@@ -469,8 +492,17 @@ async function write<T>(
     )
       for (const file of content.files)
         if (file.sourcePath !== null) file.sourcePath = relative(tree, file.sourcePath);
-    const now = Date.now();
+    // An import keeps the bounded source time; the run ID and day bucket follow it.
+    const published = Date.now();
+    const now = imported?.createdAt ?? published;
     const id = runId(host, now);
+    const targets = new Map(imported?.links?.links.map((link) => [link.path, link.target]));
+    const files = content.files.map((file) => {
+      const target = targets.get(file.path);
+      if (target === undefined) return file;
+      const { path, bytes, sha256, sourcePath } = file;
+      return { path, bytes, sha256, sourcePath, kind: "link" as const, target };
+    });
     const manifest: EvidenceManifestV2 = {
       version: 2,
       runId: id,
@@ -483,7 +515,16 @@ async function write<T>(
       retention: { policy: "default", maxBytesOverride: options.maxBytes ?? null },
       sensitivityOverride: { approved, reason: approved ? (approvalReason ?? null) : null },
       ...content,
+      files,
       extensions,
+      ...(imported === undefined
+        ? {}
+        : {
+            import: {
+              sourceDigest: imported.sourceDigest,
+              importedAt: new Date(published).toISOString(),
+            },
+          }),
     };
     const pin = requestedPin ? plan(requestedPin, host, now, [id], metadata.actor) : null;
     const json = JSON.stringify(manifest);

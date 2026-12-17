@@ -24,6 +24,7 @@ void test("runner matches the built-in envelope and exit code for every evidence
   const scope = ["--repo", "sample/project"];
   const commands = {
     put: [...scope, "--base", root, "missing.txt", "--producer", "test"],
+    import: [...scope, "--root", root, "--entries", join(root, "missing.json")],
     link: [...scope, "--cr", "pr-1", "--run", "invalid"],
     list: scope,
     verify: [...scope, "invalid"],

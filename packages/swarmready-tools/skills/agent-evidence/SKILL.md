@@ -39,4 +39,4 @@ Run these commands from the source checkout with a temporary directory outside i
    swarmready evidence extract "$run" "$recovery_dir/recovered" --json
    ```
 
-For retention, paging, capacity, schedules, repair or setup, read [maintenance](references/maintenance.md).
+For retention, paging, capacity, schedules, repair, importing older evidence or setup, read [maintenance](references/maintenance.md).

@@ -71,7 +71,7 @@ export function manifest(base: string, repo: string, id: string): EvidenceManife
       Object.is(f, null) ||
       !safe(f.path) ||
       paths.has(f.path) ||
-      f.kind !== "file" ||
+      (f.kind !== "file" && (String(f.kind) !== "link" || typeof f.target !== "string")) ||
       !quantity(f.bytes) ||
       typeof f.sha256 !== "string" ||
       !SHA.test(f.sha256) ||

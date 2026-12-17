@@ -323,7 +323,16 @@ export function retention(ctx: Context, m: EvidenceManifestV2): Retention {
     }
   }
   try {
-    const { changeRequest, expiry } = schedule(base, m, config, Date.now(), states, false, active);
+    const { changeRequest, expiry } = schedule(
+      base,
+      m.createdAt,
+      m.source.worktree,
+      config,
+      Date.now(),
+      states,
+      false,
+      active,
+    );
     return {
       pins: active,
       changeRequest,

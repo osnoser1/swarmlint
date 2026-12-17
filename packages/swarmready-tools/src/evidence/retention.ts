@@ -120,7 +120,8 @@ export function links(
 // Keep the read-only prediction and the deletion decision on the same clock.
 export function schedule(
   base: string,
-  m: EvidenceManifestV2,
+  createdAt: string,
+  worktree: string | null,
   config: StoreConfig,
   now: number,
   states: Cache[],
@@ -128,7 +129,7 @@ export function schedule(
   active: Retention["pins"],
 ): { expiry: number; priority: number; changeRequest: Retention["changeRequest"] } {
   const rules = policy(config);
-  const created = Date.parse(m.createdAt);
+  const created = Date.parse(createdAt);
   let changeRequest: Retention["changeRequest"] = null;
   let expiry = created + rules.unlinkedDays * DAY;
   let priority = now - created > 2 * DAY ? 2 : Infinity;
@@ -154,8 +155,8 @@ export function schedule(
       if (!merged && !closed)
         priority = Math.max(priority, s.state === "open" && now - start > 7 * DAY ? 3 : Infinity);
     }
-  } else if (m.source.worktree !== null) {
-    const tree = m.source.worktree;
+  } else if (worktree !== null) {
+    const tree = worktree;
     const dir = directory(base, "links", "worktree", fingerprint(tree));
     const path = join(base, "links/worktree", fingerprint(tree), ".worktree.json");
     const data = dir === undefined ? undefined : record(path);
@@ -197,7 +198,7 @@ export function retention(
       return { expiry: Infinity, priority: Infinity };
     resolved.push(state);
   }
-  return schedule(base, m, config, now, resolved, apply, active);
+  return schedule(base, m.createdAt, m.source.worktree, config, now, resolved, apply, active);
 }
 
 type Update = { path: string; before: string; value: Cache };

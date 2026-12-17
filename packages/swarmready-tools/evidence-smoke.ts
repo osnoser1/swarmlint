@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { runCommand } from "../../tools/git.ts";
 import { assertInside } from "../../tools/path-identity.ts";
-import type { CommittedRun } from "./src/evidence/index.ts";
+import type { CommittedRun, ImportReport } from "./src/evidence/index.ts";
 
 // Each call runs one evidence command with storeEnv and asserts the JSON envelope.
 function checker(bin: string, project: string, evidenceEnv: string[]) {
@@ -336,5 +336,57 @@ export function evidenceSmoke(bin: string, project: string): void {
   assert.equal(
     readFileSync(join(nested.directory, "files", storedPath), "utf8"),
     "subdirectory result",
+  );
+
+  // Import plans first, writes only with --apply, and repeats as a no-op.
+  const legacy = join(project, "legacy");
+  mkdirSync(join(legacy, "run"), { recursive: true });
+  writeFileSync(join(legacy, "run", file), "legacy result");
+  const entries = join(project, "entries.json");
+  const createdAt = "2020-01-01T00:00:00.000Z";
+  writeFileSync(
+    entries,
+    JSON.stringify([
+      {
+        sourceDigest: "a".repeat(64),
+        createdAt,
+        producer: "legacy",
+        base: "run",
+        files: [file],
+        links: [{ path: "linked.txt", target: file }],
+      },
+      {
+        sourceDigest: "b".repeat(64),
+        createdAt,
+        producer: "legacy",
+        links: [{ path: "x", target: "/" }],
+      },
+      // Malformed entries are rejected one by one, never cast to a shape.
+      null,
+      { sourceDigest: 5, links: "x" },
+    ]),
+  );
+  const imports = [...scope, "--root", legacy, "--entries", entries];
+  const plan = check<ImportReport>("import", imports).data;
+  assert.deepEqual(
+    plan?.entries.map(({ action, prunable }) => [action, prunable]),
+    [
+      ["import", true],
+      ["reject", undefined],
+      ["reject", undefined],
+      ["reject", undefined],
+    ],
+  );
+  const applied = check<ImportReport>("import", [...imports, "--apply"]).data;
+  assert.ok(applied);
+  assert.equal(applied.changes, 1);
+  const runId = applied.entries[0]?.runId ?? "";
+  assert.ok(runId.startsWith("20200101T000000Z-"));
+  assert.equal(check("verify", [...scope, runId]).data?.valid, true);
+  assert.deepEqual(
+    check<ImportReport>("import", [...imports, "--apply"]).data?.entries.map(
+      ({ action }) => action,
+    ),
+    ["skip-duplicate", "reject", "reject", "reject"],
   );
 }

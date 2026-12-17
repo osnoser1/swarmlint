@@ -5,6 +5,7 @@ import { fingerprint, writeRecord, ToolError } from "../shared/index.ts";
 import { removeDelta, journaled } from "./accounting.ts";
 import { discard, present, subdir } from "./layout.ts";
 import { day, summary, pointer, validPin } from "./links.ts";
+import { SHA } from "./payload.ts";
 import { installLink } from "./protection.ts";
 import { manifestFor } from "./records.ts";
 import { RUN_ID, STAGE, type Effects, type Outcome } from "./reservation.ts";
@@ -31,6 +32,9 @@ function indexes(m: EvidenceManifestV2, recovering: boolean) {
   if (source.branch !== null) keys.push(["branch", fingerprint(source.branch)]);
   if (source.worktree !== null) keys.push(["worktree", fingerprint(source.worktree)]);
   if (source.headSha !== null) keys.push(["commit", source.headSha]);
+  // Import skips a source whose digest already names a live run.
+  const digest = m.import?.sourceDigest;
+  if (typeof digest === "string" && SHA.test(digest)) keys.push(["import", digest]);
   return keys;
 }
 

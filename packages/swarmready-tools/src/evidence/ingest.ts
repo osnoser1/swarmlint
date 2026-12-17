@@ -23,8 +23,9 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { ToolError } from "../shared/index.ts";
 import { SANITIZE_OR_OMIT } from "./guard/alternatives.ts";
 import { cancelled, flush, present, refuse, subdir, type Probes } from "./layout.ts";
+import { safe } from "./payload.ts";
 import { locked } from "./reservation.ts";
-import type { Inspection, EvidenceManifestV2, StoreConfig } from "./types.ts";
+import type { Inspection, EvidenceManifestV2, SensitivityPolicy, StoreConfig } from "./types.ts";
 
 export interface Hooks extends Probes {
   onPointer?: (path: string) => void;
@@ -198,22 +199,49 @@ function directory(path: string, info = lstatSync(path, { bigint: true })): Dir 
   return { path, dev: info.dev, ino: info.ino };
 }
 
+/** Directories from `top` down to the parent of the relative `key`. */
+function parents(top: Dir, key: string, info: (path: string) => BigIntStats): Dir[] {
+  const chain = [top];
+  let parent = top.path;
+  for (const segment of key.split("/").slice(0, -1)) {
+    parent = join(parent, segment);
+    chain.push(directory(parent, info(parent)));
+  }
+  checkChain(chain);
+  return chain;
+}
+
+/** Content check for one input: the guard and the byte cap, without staging. */
+export type Screen = (
+  key: string,
+  source: string,
+) => { update(chunk: Uint8Array): void; finish(): void };
+
+/** Import entries stored at `path` with the bytes of `target`, resolved inside `root`. */
+export interface Links {
+  root: string;
+  links: ReadonlyArray<{ path: string; target: string }>;
+}
+
 /**
  * Copy put inputs into fresh staging inodes at their base-relative paths. The
  * walk starts at the real path of `base`, and every source directory keeps its
- * recorded (dev, ino) until its files are copied.
+ * recorded (dev, ino) until its files are copied. With `screen` and no `dir`,
+ * read the same inputs through it instead of copying them.
  */
 export async function importFiles(
-  dir: string,
+  dir: string | undefined,
   paths: string[],
   limit: number,
   base: string,
   real: string,
   hooks: Hooks,
+  links?: Links,
+  screen?: Screen,
 ): Promise<Map<string, string>> {
   let remaining = limit;
   const sources = new Map<string, string>();
-  const staging = resolve(dir);
+  const staging = dir === undefined ? undefined : resolve(dir);
   const nextAction = "Pass existing regular files inside " + base + ".";
   function inputInfo(path: string) {
     const info = inputStat(path);
@@ -226,7 +254,7 @@ export async function importFiles(
     checkChain(chain);
     const info = inputInfo(path);
     if (info.isDirectory()) {
-      if (inside(staging, path)) unsafe(path);
+      if (staging !== undefined && inside(staging, path)) unsafe(path);
       const next = [...chain, { path, dev: info.dev, ino: info.ino }];
       for (const name of readInput(path, () => readdirSync(path)).sort())
         await visit(join(path, name), key ? key + "/" + name : name, next);
@@ -239,17 +267,52 @@ export async function importFiles(
         "Duplicate input " + key + ".",
         "Pass disjoint paths relative to the base.",
       );
-    const target = join(dir, key);
-    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-    const fd = openSync(target, "wx", 0o600);
-    try {
-      remaining -= read(path, info, remaining, (chunk) => writeFileSync(fd, chunk), chain).bytes;
-    } finally {
-      closeSync(fd);
+    if (dir === undefined) {
+      const check = screen?.(key, path);
+      remaining -= read(path, info, remaining, (chunk) => check?.update(chunk), chain).bytes;
+      check?.finish();
+    } else {
+      const target = join(dir, key);
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      const fd = openSync(target, "wx", 0o600);
+      try {
+        remaining -= read(path, info, remaining, (chunk) => writeFileSync(fd, chunk), chain).bytes;
+      } finally {
+        closeSync(fd);
+      }
     }
     sources.set(key, path);
   }
   const top = directory(real);
+  if (links !== undefined) {
+    const root = realBase(links.root);
+    const rootDir = directory(root);
+    const action = "Point the link at an existing regular file inside " + links.root + ".";
+    for (const { path: key, target } of links.links) {
+      if (!safe(key) || typeof target !== "string" || !target || target.includes("\0"))
+        refuse("EVIDENCE_INVALID_INPUT", "Invalid link " + JSON.stringify(key) + ".", action);
+      // A relative target resolves from the link's directory, as a symlink's does.
+      const resolved = resolve(base, dirname(key), target);
+      let source: string;
+      try {
+        source = realpathSync(resolved);
+      } catch (error) {
+        checkUnreadableInput(resolved, (error as NodeJS.ErrnoException).code);
+        return refuse("EVIDENCE_INVALID_INPUT", "Missing link target " + target + ".", action);
+      }
+      const rel = relative(root, source);
+      if (rel === ".." || rel.startsWith("../") || isAbsolute(rel))
+        refuse("EVIDENCE_INVALID_INPUT", "Link target " + target + " is outside the root.", action);
+      const chain = parents(rootDir, rel, inputInfo);
+      if (!rel || !inputInfo(source).isFile())
+        refuse(
+          "EVIDENCE_INVALID_INPUT",
+          "Link target " + target + " is not a regular file.",
+          action,
+        );
+      await visit(source, key, chain);
+    }
+  }
   for (const path of paths) {
     const full = resolve(base, path);
     // Accept paths spelled through the requested base or its real path.
@@ -264,14 +327,7 @@ export async function importFiles(
           base +
           ", or set --base to a directory that contains them.",
       );
-    const chain = [top];
-    let parent = real;
-    for (const segment of key.split("/").slice(0, -1)) {
-      parent = join(parent, segment);
-      chain.push(directory(parent, inputInfo(parent)));
-    }
-    checkChain(chain);
-    await visit(key === "" ? real : join(real, key), key, chain);
+    await visit(key === "" ? real : join(real, key), key, parents(top, key, inputInfo));
   }
   return sources;
 }
@@ -312,16 +368,32 @@ function bump(ctx: Ingest, name: string) {
   ctx.counters.set(name, (ctx.counters.get(name) ?? 0) + 1);
 }
 
-function inspect(ctx: Ingest, key: string, decision: Inspection) {
-  if (decision === undefined || decision.ok !== false) return;
-  const source = ctx.sources.get(key);
-  const error = new ToolError(
-    "EVIDENCE_RESTRICTED",
-    "Sensitive evidence refused: " + key + " (" + decision.ruleId + ").",
-    decision.alternative || SANITIZE_OR_OMIT,
-  );
-  error.name = "RestrictedEvidenceError";
-  throw Object.assign(error, { file: key, ruleId: decision.ruleId, sourcePath: source ?? null });
+/**
+ * The guard for one stored key: path and source-path checks now, then the
+ * streamed content. Each refusal throws RestrictedEvidenceError.
+ */
+export function guard(
+  policy: SensitivityPolicy | undefined,
+  key: string,
+  source: string | undefined,
+): { update(chunk: Uint8Array): void; finish(): void } {
+  function inspect(decision: Inspection) {
+    if (decision === undefined || decision.ok !== false) return;
+    const error = new ToolError(
+      "EVIDENCE_RESTRICTED",
+      "Sensitive evidence refused: " + key + " (" + decision.ruleId + ").",
+      decision.alternative || SANITIZE_OR_OMIT,
+    );
+    error.name = "RestrictedEvidenceError";
+    throw Object.assign(error, { file: key, ruleId: decision.ruleId, sourcePath: source ?? null });
+  }
+  inspect(policy?.inspectPath(key));
+  if (source !== undefined) inspect(policy?.inspectSourcePath?.(source));
+  const inspector = policy?.inspector(key);
+  return {
+    update: (chunk) => inspect(inspector?.update(chunk)),
+    finish: () => inspect(inspector?.finish()),
+  };
 }
 
 async function install(
@@ -440,10 +512,8 @@ export async function ingest(
         continue;
       }
       if (!info.isFile() || info.nlink !== 1n) unsafe(key);
-      inspect(ctx, key, policy?.inspectPath(key));
       const source = ctx.sources.get(key);
-      if (source !== undefined) inspect(ctx, key, policy?.inspectSourcePath?.(source));
-      const inspector = policy?.inspector(key);
+      const check = guard(policy, key, source);
       const hash = createHash("sha256");
       const { bytes, stamp } = read(
         path,
@@ -451,12 +521,12 @@ export async function ingest(
         ctx.limit - logicalBytes,
         (chunk) => {
           hash.update(chunk);
-          inspect(ctx, key, inspector?.update(chunk));
+          check.update(chunk);
         },
         chain,
         true,
       );
-      inspect(ctx, key, inspector?.finish());
+      check.finish();
       const sha256 = hash.digest("hex");
       logicalBytes += bytes;
       const prefix = sha256.slice(0, 2);

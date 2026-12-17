@@ -5,6 +5,7 @@ const commands = new Map([
     "put",
     "repo producer worktree base cr pr agent-run-id session-id harness role extensions max-bytes idempotency-key pin-ref pin-reason pin-days no-expiry allow-sensitive reason",
   ],
+  ["import", "repo root entries apply max-bytes"],
   ["link", "repo cr state branch worktree run idempotency-key"],
   ["list", "repo cr branch worktree commit producer agent-run-id since pinned limit cursor"],
   ["verify", "repo"],
@@ -131,6 +132,10 @@ export function parse([command = "", ...args]: string[]): Arguments {
     need("reason");
   }
   if (command === "link") need("cr");
+  if (command === "import") {
+    need("root");
+    need("entries");
+  }
   if (command === "init") need("print-agents-md");
   if (has("print-schedule") && values.size !== 1)
     usage("Use --print-schedule alone or with --json.");

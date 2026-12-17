@@ -116,7 +116,10 @@ export function reader(
   config: StoreConfig,
   binding: Binding,
   hooks: Hooks,
-): Omit<RepoEvidenceStore, "prune" | "reconcile" | "repo" | "withDurableRun" | "putFiles"> {
+): Omit<
+  RepoEvidenceStore,
+  "prune" | "reconcile" | "repo" | "withDurableRun" | "putFiles" | "import"
+> {
   const run = <T>(work: (ctx: Context) => T | Promise<T>) =>
     boundary(() => work(context(root, config, binding)));
   function branch(value: string) {
