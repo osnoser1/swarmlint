@@ -14,6 +14,7 @@ export const schema = {
     "--json",
     "--repo-dir DIR",
     "--min-idle-hours N",
+    "--walk-budget-ms N",
     "--mode advise|auto",
     "--default-branch NAME",
     "--protected-ref REF",
@@ -44,8 +45,10 @@ export function run([command, ...args]: string[], json = true): unknown {
     else if (flag === "--protected-pattern") options.patterns.push(value);
     else if (flag === "--mode") {
       if (value !== "advise" && value !== "auto") usage();
-    } else if (flag === "--min-idle-hours") {
+    } else if (flag === "--min-idle-hours" || flag === "--walk-budget-ms") {
       if (!/^\d+(?:\.\d+)?$/u.test(value) || !Number.isFinite(Number(value))) usage();
+      if (flag === "--min-idle-hours") options.minIdleHours = Number(value);
+      else options.walkBudgetMs = Number(value);
     } else usage();
   }
   const rows = inventory(options);

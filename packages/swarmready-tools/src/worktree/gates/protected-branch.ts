@@ -59,6 +59,12 @@ export function policyRetry(options: Options): string {
     ...patterns.map(
       (pattern, i) => "--protected-pattern " + argument(pattern, "PROTECTED_PATTERN_" + (i + 1)),
     ),
+    ...(options.minIdleHours === undefined
+      ? []
+      : ["--min-idle-hours", String(options.minIdleHours)]),
+    ...(options.walkBudgetMs === undefined
+      ? []
+      : ["--walk-budget-ms", String(options.walkBudgetMs)]),
     "--json",
   ].join(" ");
 }
