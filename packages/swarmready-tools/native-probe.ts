@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readlinkSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -107,7 +107,7 @@ function probeGuard(): void {
 const [mode = "", lock = "", ready = "", release = ""] = process.argv.slice(2);
 // Native inventory keeps at the Node-only identity gate. Exercise the
 // supervised scan independently, with the CLI's re-entry protocol.
-if (mode === scanFlag) writeProcessScan(process.argv.slice(3));
+if (mode === scanFlag) await writeProcessScan(process.argv.slice(3));
 else if (mode === "observer-fds") {
   // Keep both result files open through the second spawn. Only fd 1 may
   // refer to a result, even when both launches use the same executable.
@@ -127,8 +127,11 @@ else if (mode === "observer-fds") {
 } else if (mode === "check-fds") {
   const inherited = "/proc/self/fd/3";
   if (!existsSync(inherited)) throw new Error("Pass a pipe on fd 3.");
-  writeProcessScan(process.argv.slice(3));
-  if (existsSync(inherited)) throw new Error("Close inherited fd 3 before scanning.");
+  // The runtime may reuse the closed descriptor for a socket.
+  const pipe = readlinkSync(inherited);
+  await writeProcessScan(process.argv.slice(3));
+  if (existsSync(inherited) && readlinkSync(inherited) === pipe)
+    throw new Error("Close inherited fd 3 before scanning.");
 } else if (mode === "scan") {
   const view = await processObservation()([{ target: lock }]);
   console.log(view.failure ?? JSON.stringify(view.match?.(lock)));

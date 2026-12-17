@@ -21,9 +21,11 @@ function fixture({
     read: (path: string) =>
       path.endsWith("status")
         ? status
-        : "10 1 8:1 / / rw - ext4 disk rw\n52 43 0:25 / /proc rw,nosuid - proc proc " +
-          options +
-          "\n",
+        : path.endsWith("/stat")
+          ? "1 (w) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"
+          : "10 1 8:1 / / rw - ext4 disk rw\n52 43 0:25 / /proc rw,nosuid - proc proc " +
+            options +
+            "\n",
     list: (path: string) => {
       check(path);
       if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
@@ -112,4 +114,18 @@ void test(busy + "re-entry closes inherited descriptors before parsing the scan"
     SyntaxError,
   );
   assert.deepEqual(closed, [3]);
+});
+
+void test(busy + "writeProcessScan rejects mismatched --mounts admin count (F4)", () => {
+  assert.throws(
+    () =>
+      observation.writeProcessScan([
+        "null",
+        "--mounts",
+        JSON.stringify([["/admin-only-one"], []]),
+        "/target-one",
+        "/target-two",
+      ]),
+    SyntaxError,
+  );
 });
