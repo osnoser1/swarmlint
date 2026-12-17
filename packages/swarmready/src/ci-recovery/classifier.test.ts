@@ -36,6 +36,214 @@ for (const [signature, classification, log] of cases) {
   });
 }
 
+const networkFailures = [
+  ["pnpm-fetch-503", "pnpm-connection"],
+  ["pnpm-resolver-network", "pnpm-connection"],
+  ["pnpm-tarball-503", "pnpm-connection"],
+  ["pnpm-meta-reset", "pnpm-connection"],
+  ["git-remote-502", "git-remote-transient"],
+  ["git-rpc-502", "git-remote-transient"],
+] as const;
+
+for (const [name, signature] of networkFailures) {
+  await test(`classifies ${name} and lets a later assertion veto it`, () => {
+    const log = fixture(name);
+    const failure = classifyFailure({ complete: true, logs: [failedStep(log)] });
+    assert.equal(failure.classification, "infrastructure");
+    assert.deepEqual(failure.signatures, [signature]);
+    const assertion = classifyFailure({
+      complete: true,
+      logs: [failedStep(`${log}AssertionError: wrong result`)],
+    });
+    assert.equal(assertion.classification, "functional-defect");
+    assert.deepEqual(assertion.signatures, []);
+  });
+
+  await test(`classifies colored ${name} and lets a later Vitest failure veto it`, () => {
+    const log = fixture(name).replaceAll(/^.+$/gmu, "\x1b[31m$&\x1b[0m");
+    const failure = classifyFailure({ complete: true, logs: [failedStep(log)] });
+    assert.equal(failure.classification, "infrastructure");
+    assert.deepEqual(failure.signatures, [signature]);
+    const testFailure = classifyFailure({
+      complete: true,
+      logs: [failedStep(log + fixture("vitest-failure"))],
+    });
+    assert.equal(testFailure.classification, "functional-defect");
+    assert.deepEqual(testFailure.signatures, []);
+  });
+}
+
+for (const name of [
+  "vitest-pnpm-assertion",
+  "vitest-pnpm-assertion-color",
+  "node-tap-pnpm-assertion",
+]) {
+  await test(`keeps ${name} functional when the assertion quotes a pnpm error`, () => {
+    const result = classifyFailure({ complete: true, logs: [failedStep(fixture(name))] });
+    assert.equal(result.classification, "functional-defect");
+    assert.deepEqual(result.signatures, []);
+  });
+}
+
+const networkDiagnosticVariants = [
+  [
+    "pnpm-connection",
+    "\u2009ERR_PNPM_FETCH_503\u2009 GET http://127.0.0.1:18930/example-package: Service Unavailable - 503",
+  ],
+  [
+    "pnpm-connection",
+    "[ERR_PNPM_FETCH_503] GET http://127.0.0.1:18930/example-package: Service Unavailable - 503",
+  ],
+  ["pnpm-connection", "Error: ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR"],
+  [
+    "pnpm-connection",
+    "  ├─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR: Failed to fetch metadata from https://registry.example.invalid/example-package: Connection refused",
+  ],
+  ["git-remote-transient", "error: RPC failed; curl 56 Recv failure: Connection reset by peer"],
+  [
+    "git-remote-transient",
+    "fatal: unable to access 'http://127.0.0.1:18701/repo.git/': Recv failure: Connection reset by peer",
+  ],
+] as const;
+
+function assertQuotedOutputStaysFunctional(output: string, description: string) {
+  for (const prelude of ["", "AssertionError: different output\n"]) {
+    const result = classifyFailure({ complete: true, logs: [failedStep(prelude + output)] });
+    assert.equal(result.classification, "functional-defect", description);
+    assert.deepEqual(result.signatures, [], description);
+  }
+}
+
+const quotedDiagnosticFormats: Record<string, (line: string) => string> = {
+  "unified diff context": (line) => ` ${line}`,
+  "unified diff addition": (line) => `+${line}`,
+  "unified diff removal": (line) => `-${line}`,
+  "colored unified diff context": (line) => ` ${line}\x1b[m`,
+  "colored unified diff addition": (line) => `\x1b[32m+\x1b[m\x1b[32m${line}\x1b[m`,
+  "colored unified diff removal": (line) => `\x1b[31m-${line}\x1b[m`,
+  "two-space indentation": (line) => `  ${line}`,
+  "four-space indentation": (line) => `    ${line}`,
+  "tab indentation": (line) => `\t${line}`,
+  "block quote": (line) => `> ${line}`,
+  "JSON string": (line) => JSON.stringify(line),
+  "stack trace": (line) => `    at ${line}`,
+  "TAP comment": (line) => `# ${line}`,
+  "Vitest/Jest expected": (line) => `\x1b[32m- ${line}\x1b[39m`,
+  "Vitest/Jest received": (line) => `\x1b[31m+ ${line}\x1b[39m`,
+};
+
+const networkDiagnosticLines = new Set([
+  ...networkFailures.flatMap(([name]) => fixture(name).split("\n").filter(Boolean)),
+  ...networkDiagnosticVariants.map(([, line]) => line),
+]);
+
+for (const [context, quote] of Object.entries(quotedDiagnosticFormats)) {
+  await test(`keeps network diagnostics quoted by ${context} functional`, () => {
+    for (const line of networkDiagnosticLines) {
+      assertQuotedOutputStaysFunctional(quote(line), JSON.stringify(line));
+    }
+  });
+}
+
+for (const capture of [
+  "diff-u-pnpm12",
+  "git-diff-pnpm11",
+  "git-diff-color-pnpm12",
+  "git-diff-exit-code-drift",
+]) {
+  await test(`keeps the recorded ${capture} output functional`, () => {
+    assertQuotedOutputStaysFunctional(fixture(capture), capture);
+  });
+}
+
+await test("recognizes network diagnostic variants", () => {
+  for (const [signature, line] of networkDiagnosticVariants) {
+    const result = classifyFailure({ complete: true, logs: [failedStep(line)] });
+    assert.deepEqual(result.signatures, [signature], line);
+  }
+  for (const reason of ["read ECONNRESET", "connect ETIMEDOUT", "getaddrinfo EAI_AGAIN"]) {
+    const log = fixture("pnpm-meta-reset").replace("socket hang up", reason);
+    const result = classifyFailure({ complete: true, logs: [failedStep(log)] });
+    assert.deepEqual(result.signatures, ["pnpm-connection"], reason);
+  }
+});
+
+await test("requires a pnpm reporter prefix and its matching message format", () => {
+  for (const line of [
+    "ERR_PNPM_FETCH_504",
+    "\u2009Error: ERR_PNPM_FETCH_503",
+    "\u2009ERR_PNPM_FETCH_503",
+    "Error: ERR_PNPM_FETCH_503 while seeding the test registry",
+    "Error:  ERR_PNPM_FETCH_503",
+    "Error: [ERR_PNPM_FETCH_503] GET https://registry.example.invalid/example-package: Service Unavailable - 503",
+    "[ERR_PNPM_FETCH_503] GET https://registry.example.invalid/example-package",
+    "  ╰─▶ ERR_PNPM_FETCH_503",
+    "  ╰─▶\tTarball server returned HTTP 503 for https://registry.example.invalid/example-package/-/example-package-1.0.0.tgz",
+    "Tarball server returned HTTP 503 for https://registry.example.invalid/example-package/-/example-package-1.0.0.tgz",
+  ]) {
+    assertQuotedOutputStaysFunctional(line, line);
+  }
+});
+
+await test("ignores offline misses, retry warnings, client errors and unscoped errnos", () => {
+  for (const output of [
+    "Error: ERR_PNPM_META_FETCH_FAIL\nError: ERR_PNPM_OUTDATED_LOCKFILE",
+    "ERR_PNPM_NO_OFFLINE_TARBALL: Failed to fetch tarball for example-package@1.502.0 from https://registry.example.invalid/example-package/-/example-package-1.502.0.tgz in offline mode: snapshot not present in local store",
+    "Error: ERR_PNPM_TARBALL_HTTP_STATUS\n  ╰─▶ Tarball server returned HTTP 404 for https://registry.example.invalid/example-package/-/example-package-1.502.0.tgz",
+    "Error: ERR_PNPM_FETCH_401",
+    "Error: ERR_PNPM_FETCH_404",
+    "[WARN] GET https://registry.example.invalid/example-package error (ERR_PNPM_FETCH_503). Will retry in 10 seconds. 2 retries left.",
+    "fatal: unable to access 'https://example.invalid/repo/': The requested URL returned error: 403",
+    "fatal: unable to access 'https://example.invalid/repo/': Unsupported version 1.502.0",
+    "error: RPC failed; HTTP 404 curl 22 The requested URL returned error: 404",
+    "error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 502",
+    "HTTP 502 curl 22 The requested URL returned error: 502",
+    "curl: (22) The requested URL returned error: 404",
+    "curl: (60) SSL certificate problem: self-signed certificate",
+    "curl: (35) OpenSSL SSL_connect: wrong version number",
+    "test diagnostic: read ECONNRESET",
+  ]) {
+    const result = classifyFailure({ complete: true, logs: [failedStep(output)] });
+    assert.equal(result.classification, "functional-defect", output);
+    assert.deepEqual(result.signatures, [], output);
+  }
+});
+
+const curlSmokeFailures = [
+  ["HTTP 500", "curl: (22) The requested URL returned error: 500"],
+  ["HTTP 502", "curl: (22) The requested URL returned error: 502"],
+  ["connection reset", fixture("curl-recv-reset").trimEnd()],
+  ["TLS reset", fixture("curl-tls-reset").trimEnd()],
+  ["timeout", "curl: (28) Operation timed out after 1001 milliseconds with 0 bytes received"],
+] as const;
+
+for (const [reason, output] of curlSmokeFailures) {
+  await test(`keeps a curl smoke test's ${reason} failure functional by default`, () => {
+    const name = "Run ./scripts/smoke.sh";
+    const log =
+      `2026-01-01T00:00:00Z ##[group]${name}\n##[endgroup]\n` +
+      `${output}\nProcess completed with exit code 1.\nCleaning up orphan processes\n`;
+    const result = classifyFailure({
+      complete: true,
+      logs: [log],
+      jobSteps: [
+        [
+          {
+            name,
+            number: 1,
+            status: "completed",
+            conclusion: "failure",
+            started_at: "2026-01-01T00:00:00Z",
+            completed_at: "2026-01-01T00:00:01Z",
+          },
+        ],
+      ],
+    });
+    assert.equal(result.classification, "functional-defect");
+    assert.deepEqual(result.signatures, []);
+  });
+}
+
 await test("infrastructure and environment retain precedence when every job is transient", () => {
   const logs = [fixture("intermittent-test"), fixture("environment")];
   assert.deepEqual(classifyFailure({ complete: true, logs }).testIds, []);
@@ -117,6 +325,13 @@ await test("consumer signatures extend the defaults and require valid records", 
   );
   assert.equal(result.classification, "environment");
   assert.deepEqual(result.signatures, ["worker-boot"]);
+  assert.equal(
+    classifyFailure(
+      { complete: true, logs: [failedStep("\x1b[31mworker image boot interrupted\x1b[0m")] },
+      signatures,
+    ).classification,
+    "functional-defect",
+  );
   assert.equal(
     classifyFailure({ complete: true, logs: [fixture("environment")] }, signatures).classification,
     "environment",
@@ -267,18 +482,23 @@ await test("terminal controls do not hide reporter failures", () => {
 });
 
 for (const [name, line] of [
-  ["CSI", "\u009b" + ";?".repeat(100_000)],
-  ["7-bit OSC", "\x1b]".repeat(100_000)],
-  ["8-bit OSC", "\u009d;".repeat(100_000)],
-  ["ESC with intermediate bytes", "\x1b ".repeat(100_000)],
+  ["unterminated CSI", "\u009b" + ";?".repeat(100_000)],
+  ["unterminated 7-bit OSC", "\x1b]".repeat(100_000)],
+  ["unterminated 8-bit OSC", "\u009d;".repeat(100_000)],
+  ["unterminated ESC with intermediate bytes", "\x1b ".repeat(100_000)],
+  [
+    "Git RPC line with an embedded carriage return",
+    "error: RPC failed; curl 28 " + "Timed out ".repeat(12_000) + "\rmore output",
+  ],
 ]) {
-  await test(`long unterminated ${name} stays within the classification CPU budget`, () => {
+  await test(`long ${name} stays within the classification CPU budget`, () => {
     const log = failedStep(`npm error code ECONNRESET\n${line}`);
     // Measure CPU time so scheduling delays on shared runners do not count against the budget.
     const start = process.cpuUsage();
     const result = classifyFailure({ complete: true, logs: [log] });
     const { user, system } = process.cpuUsage(start);
     assert.equal(result.classification, "infrastructure");
+    assert.deepEqual(result.signatures, ["npm-connection"]);
     assert.ok(user + system < 200_000, "Classify the log in under 200 ms of CPU time.");
   });
 }
