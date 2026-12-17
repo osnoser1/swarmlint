@@ -8,8 +8,8 @@ for machine-readable help. The alias `swarmready-evidence --help` opens the same
 
 ## Durable evidence
 
-Import `createEvidenceStore` from `@swarm-ax/swarmready-tools/evidence` and pass a
-sensitivity `policy`. Bind a repo with `store.openRepo(key)` or
+Import `createEvidenceStore` from `@swarm-ax/swarmready-tools/evidence` and call it
+to load the evidence configuration. An optional `sensitivityPolicy` adds checks to the core guard. Bind a repo with `store.openRepo(key)` or
 `store.openRepo({ worktree })`, which derives the key from the origin remote.
 An explicit key is canonical (`<host>/<path...>`), `local-<sha12>`, or a
 two-segment shorthand: `owner/repo` expands with `defaultHost`, and a dotted

@@ -9,7 +9,9 @@ if (process.argv.includes("--clean")) {
   const types = await readFile("src/evidence/types.ts", "utf8");
   await writeFile(
     "dist/evidence/index.d.ts",
-    types + "\nexport declare function createEvidenceStore(config: StoreConfig): EvidenceStore;\n",
+    types +
+      "\nexport declare function createEvidenceStore(config?: StoreConfig): EvidenceStore;\n" +
+      "export declare function loadEvidenceConfig(options?: StoreConfig): StoreConfig;\n",
   );
   await mkdir(".pack", { recursive: true });
   await writeFile(
