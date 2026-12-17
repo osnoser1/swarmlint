@@ -67,18 +67,37 @@ export function checkChain(chain: readonly Dir[]): void {
   }
 }
 
+function checkUnreadableInput(path: string, code: string | undefined): void {
+  if (code !== "EACCES" && code !== "ENAMETOOLONG") return;
+  refuse(
+    "EVIDENCE_INVALID_INPUT",
+    "Unreadable input " + path + ".",
+    code === "EACCES"
+      ? "Pass readable files under directories you can read and traverse."
+      : "Pass inputs with shorter names and paths.",
+  );
+}
+
+function readInput<T>(path: string, read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    checkUnreadableInput(path, (error as NodeJS.ErrnoException).code);
+    throw error;
+  }
+}
+
+export function inputStat(path: string): BigIntStats | undefined {
+  return readInput(path, () => lstatSync(path, { bigint: true, throwIfNoEntry: false }));
+}
+
 function open(path: string, flags: number) {
   try {
     return openSync(path, flags);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "";
     if (code === "ELOOP" || code === "ENOTDIR") unsafe(path);
-    if (code === "EACCES")
-      refuse(
-        "EVIDENCE_INVALID_INPUT",
-        "Unreadable input " + path + ".",
-        "Leave staged files and directories owner-readable before the producer resolves.",
-      );
+    checkUnreadableInput(path, code);
     throw error;
   }
 }
@@ -196,7 +215,7 @@ export async function importFiles(
   const staging = resolve(dir);
   const nextAction = "Pass existing regular files inside " + base + ".";
   function inputInfo(path: string) {
-    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    const info = inputStat(path);
     if (!info)
       refuse("EVIDENCE_INVALID_INPUT", "Missing input " + relative(real, path) + ".", nextAction);
     return info;
@@ -208,7 +227,7 @@ export async function importFiles(
     if (info.isDirectory()) {
       if (inside(staging, path)) unsafe(path);
       const next = [...chain, { path, dev: info.dev, ino: info.ino }];
-      for (const name of readdirSync(path).sort())
+      for (const name of readInput(path, () => readdirSync(path)).sort())
         await visit(join(path, name), key ? key + "/" + name : name, next);
       return;
     }
@@ -237,7 +256,13 @@ export async function importFiles(
       (candidate) => candidate !== ".." && !candidate.startsWith("../") && !isAbsolute(candidate),
     );
     if (key === undefined)
-      refuse("EVIDENCE_INVALID_INPUT", "Input outside base: " + path + ".", nextAction);
+      refuse(
+        "EVIDENCE_INVALID_INPUT",
+        "Input outside base: " + path + ".",
+        "Pass existing regular files inside " +
+          base +
+          ", or set --base to a directory that contains them.",
+      );
     const chain = [top];
     let parent = real;
     for (const segment of key.split("/").slice(0, -1)) {
@@ -255,7 +280,8 @@ export function realBase(base: string): string {
   let real: string;
   try {
     real = realpathSync(base);
-  } catch {
+  } catch (error) {
+    checkUnreadableInput(base, (error as NodeJS.ErrnoException).code);
     return refuse(
       "EVIDENCE_INVALID_INPUT",
       "Missing put base " + base + ".",

@@ -12,8 +12,7 @@ import {
   statSync,
   statfsSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   writeRecord,
@@ -24,6 +23,7 @@ import {
   worktreePaths,
 } from "../shared/index.ts";
 import { record } from "./records.ts";
+import { resolveStoreRoot } from "./root.ts";
 import type { ActorMetadata, DurableRunOptions, EvidenceManifestV2, StoreConfig } from "./types.ts";
 
 export function refuse(code: string, reason: string, action: string): never {
@@ -142,12 +142,7 @@ function filesystem(path: string, probes: Probes) {
 }
 
 export function storeRoot(config: StoreConfig, probes: Probes = {}): string {
-  const state =
-    (process.env.XDG_STATE_HOME === "" ? undefined : process.env.XDG_STATE_HOME) ??
-    join(homedir(), process.platform === "darwin" ? "Library/Application Support" : ".local/state");
-  const root = resolve(
-    process.env.AGENT_EVIDENCE_ROOT ?? config.root ?? join(state, "agent-evidence"),
-  );
+  const root = resolveStoreRoot(config.root);
   let ancestor = root;
   while (!present(ancestor)) ancestor = dirname(ancestor);
   for (let path = realpathSync(ancestor); ; path = dirname(path)) {

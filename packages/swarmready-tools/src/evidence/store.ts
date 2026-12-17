@@ -24,7 +24,15 @@ import {
 } from "../shared/index.ts";
 import { removeDelta, PRODUCER, recordCounters, settle, threshold } from "./accounting.ts";
 import { admit, burst, metrics } from "./capacity.ts";
-import { checkChain, importFiles, ingest, realBase, type Dir, type Hooks } from "./ingest.ts";
+import {
+  checkChain,
+  importFiles,
+  ingest,
+  inputStat,
+  realBase,
+  type Dir,
+  type Hooks,
+} from "./ingest.ts";
 import {
   bindRepo,
   cancelled,
@@ -187,7 +195,7 @@ function producerFailed(runId: string, failure: { message: string }) {
 }
 
 function named(base: string, path: string | undefined) {
-  return lstatSync(resolve(base, path ?? ""), { throwIfNoEntry: false })?.isFile() === true;
+  return inputStat(resolve(base, path ?? ""))?.isFile() === true;
 }
 
 function identity(path: string): Dir {
@@ -327,7 +335,7 @@ async function write<T>(
   )
     usage(
       "Invalid sensitivity approval.",
-      "Supply one explicit file and a nonempty approvalReason.",
+      "Supply one explicit file and a nonempty --reason (API: approvalReason).",
     );
   const base = repoDir(root, repo);
   const stageName = "stage-" + randomUUID();

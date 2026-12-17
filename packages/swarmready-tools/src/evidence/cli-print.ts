@@ -1,9 +1,8 @@
-import { resolve } from "node:path";
-
 import { shellQuote } from "../shared/output.ts";
 import { usage } from "./cli-args.ts";
 import type { MetricsReport } from "./index.ts";
 import { pruneEntry } from "./prune-entry.ts";
+import { resolveStoreRoot } from "./root.ts";
 
 export const snippet =
   "Use the agent-evidence skill to store, cite or recover durable test results and logs. Read `node_modules/@swarm-ax/swarmready-tools/skills/agent-evidence/SKILL.md` in this repository. Add `@swarm-ax/swarmready-tools` as a dependency if the skill is missing. Run `swarmready help evidence --json` for commands and flags.";
@@ -29,19 +28,19 @@ function xmlString(value: string): string {
 
 export function schedule(kind: string): string {
   const argv = [...pruneEntry(), "evidence", "prune", "--all", "--apply"];
-  const configuredRoot = process.env.AGENT_EVIDENCE_ROOT;
-  const root = configuredRoot === undefined ? undefined : resolve(configuredRoot);
-  if (kind === "cron") {
-    const environment = root === undefined ? "" : "AGENT_EVIDENCE_ROOT=" + cronQuote(root) + " ";
-    return "17 * * * * " + environment + argv.map(cronQuote).join(" ");
-  }
+  const root = resolveStoreRoot();
+  if (kind === "cron")
+    return (
+      "17 * * * * AGENT_EVIDENCE_ROOT=" + cronQuote(root) + " " + argv.map(cronQuote).join(" ")
+    );
   if (kind === "systemd")
     return `# swarmready-prune.service
 [Unit]
 Description=Prune local evidence
 [Service]
 Type=oneshot
-${root === undefined ? "" : "Environment=" + systemdQuote("AGENT_EVIDENCE_ROOT=" + root) + "\n"}ExecStart=:${argv.map(systemdQuote).join(" ")}
+Environment=${systemdQuote("AGENT_EVIDENCE_ROOT=" + root)}
+ExecStart=:${argv.map(systemdQuote).join(" ")}
 
 # swarmready-prune.timer
 [Unit]
@@ -58,13 +57,8 @@ WantedBy=timers.target`;
 <key>ProgramArguments</key><array>
 ${argv.map(xmlString).join("\n")}
 </array>
-${
-  root === undefined
-    ? ""
-    : "<key>EnvironmentVariables</key><dict><key>AGENT_EVIDENCE_ROOT</key>" +
-      xmlString(root) +
-      "</dict>\n"
-}<key>StartInterval</key><integer>3600</integer>
+<key>EnvironmentVariables</key><dict><key>AGENT_EVIDENCE_ROOT</key>${xmlString(root)}</dict>
+<key>StartInterval</key><integer>3600</integer>
 </dict></plist>`;
   return usage("Choose systemd, launchd or cron for --print-schedule.");
 }

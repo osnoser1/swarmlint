@@ -1,22 +1,24 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { runCommand } from "../../tools/git.ts";
 
 export function evidenceSmoke(bin: string, project: string): void {
   const root = join(project, "evidence with % & '");
+  const evidenceEnv = ["AGENT_EVIDENCE_ROOT=" + root];
   const scope = ["--repo", "sample/project"];
   function check<T = Record<string, unknown>>(
     command: string,
     args: string[],
     status = 0,
     alias = false,
+    storeEnv = evidenceEnv,
   ) {
     const result = runCommand(
       "env",
       [
-        "AGENT_EVIDENCE_ROOT=" + root,
+        ...storeEnv,
         "AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1",
         ...(alias ? [bin + "-evidence"] : [bin, "evidence"]),
         command,
@@ -67,7 +69,6 @@ export function evidenceSmoke(bin: string, project: string): void {
   for (const [path, base] of [
     ["missing.txt", project],
     ["missing-parent/result.txt", project],
-    [join(project, file), subdir],
   ] as const) {
     const missing = check("put", [...scope, path, "--base", base, "--producer", "test"], 1);
     assert.equal(missing.error?.code, "EVIDENCE_INVALID_INPUT");
@@ -75,6 +76,38 @@ export function evidenceSmoke(bin: string, project: string): void {
       missing.error.nextAction,
       "Pass existing regular files inside " + resolve(base) + ".",
     );
+  }
+  const outside = check(
+    "put",
+    [...scope, join(project, file), "--base", subdir, "--producer", "test"],
+    1,
+  );
+  assert.equal(outside.error?.code, "EVIDENCE_INVALID_INPUT");
+  assert.match(outside.error.nextAction, /or set --base to a directory that contains them/u);
+  const approval = check(
+    "put",
+    [...scope, ".env", file, "--producer", "test", "--allow-sensitive", "--reason", "test"],
+    2,
+  );
+  assert.match(approval.error?.nextAction ?? "", /--reason/u);
+
+  function unreadable(path: string) {
+    const result = check("put", [...scope, path, "--producer", "test"], 1);
+    assert.equal(result.error?.code, "EVIDENCE_INVALID_INPUT");
+    assert.match(result.error.message, /^Unreadable input /u);
+  }
+  unreadable("x".repeat(256));
+  if (process.getuid?.() !== 0) {
+    const locked = join(project, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, file), "fixture");
+    chmodSync(locked, 0o000);
+    try {
+      unreadable("locked");
+      unreadable("locked/" + file);
+    } finally {
+      chmodSync(locked, 0o700);
+    }
   }
   assert.match(
     check("put", [...scope, file, "--max-bytes", "1", "--producer", "test"], 1).error?.nextAction ??
@@ -147,16 +180,29 @@ export function evidenceSmoke(bin: string, project: string): void {
     assert.ok(host.data);
     assert.equal((host.data.repos as { applied: boolean }[])[0]?.applied, true);
   }
-  const cron = check<string>("prune", ["--print-schedule", "cron"]).data;
-  assert.ok(typeof cron === "string" && cron.startsWith("17 * * * * AGENT_EVIDENCE_ROOT="));
-  assert.ok(!cron.includes("%"));
-  const scheduled = runCommand(
-    "env",
-    ["-i", "PATH=/usr/bin:/bin", "sh", "-c", cron.slice("17 * * * * ".length)],
-    dirname(project),
-  );
-  assert.equal(scheduled.status, 0, scheduled.stdout + scheduled.stderr);
-  assert.match(scheduled.stdout, /sample\/project, applied/u);
+  function checkCron(storeEnv: string[]) {
+    const cron = check<string>("prune", ["--print-schedule", "cron"], 0, false, storeEnv).data;
+    assert.ok(typeof cron === "string" && cron.startsWith("17 * * * * AGENT_EVIDENCE_ROOT="));
+    assert.ok(!cron.includes("%"));
+    const scheduled = runCommand(
+      "env",
+      [
+        "-i",
+        "PATH=/usr/bin:/bin",
+        "HOME=" + join(project, "scheduler-home"),
+        "sh",
+        "-c",
+        cron.slice("17 * * * * ".length),
+      ],
+      dirname(project),
+    );
+    assert.equal(scheduled.status, 0, scheduled.stdout + scheduled.stderr);
+    assert.match(scheduled.stdout, /sample\/project, applied/u);
+  }
+  checkCron(evidenceEnv);
+  const xdgEnv = ["-u", "AGENT_EVIDENCE_ROOT", "XDG_STATE_HOME=" + join(project, "xdg-state")];
+  check("put", [...scope, file, "--producer", "test"], 0, false, xdgEnv);
+  checkCron(xdgEnv);
   assert.match(
     check<string>("prune", ["--print-schedule", "systemd"]).data ?? "",
     /Environment="AGENT_EVIDENCE_ROOT=.*evidence with %% & '/u,
