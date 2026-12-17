@@ -38,6 +38,36 @@ export interface FailureResult {
   readonly summary: string;
 }
 
+// Match each reporter's full line, including the whitespace and punctuation it owns.
+const pnpmFetchCode = String.raw`ERR_PNPM_FETCH_5\d{2}`;
+const pnpmResolverCode = "ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR";
+const pnpmRegistryRequest = String.raw`GET https?://\S+: [^\r\n]* - 5\d{2}`;
+const pnpmConnection = new RegExp(
+  [
+    // pnpm 9 and 10 use thin spaces on both sides of the code.
+    String.raw`^\u2009${pnpmFetchCode}\u2009 ${pnpmRegistryRequest}$`,
+    String.raw`^\u2009ERR_PNPM_META_FETCH_FAIL\u2009 GET https?://\S+: request to https?://\S+ failed, reason: ` +
+      String.raw`(?:(?:read |connect |getaddrinfo )?(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)(?: [^\r\n]+)?|socket hang up)$`,
+    // pnpm 11 brackets the code and pnpm 12 prints it as a standalone headline.
+    String.raw`^\[${pnpmFetchCode}\] ${pnpmRegistryRequest}$`,
+    String.raw`^Error: (?:${pnpmFetchCode}|${pnpmResolverCode})$`,
+    String.raw`^  [├╰]─▶ (?:${pnpmResolverCode}: Failed to fetch metadata from https?://[^\r\n]+|` +
+      String.raw`(?:Failed to resolve dependency tree: Failed to resolve dependency: )?Tarball server returned HTTP 5\d{2} for https?://\S+)$`,
+  ].join("|"),
+  "u",
+);
+
+// Git embeds libcurl's detail after its own column-zero diagnostic prefix.
+const gitTransportFailure = String.raw`[^\r\n]*\b(?:[Cc]onnection reset by peer|ECONNRESET|ETIMEDOUT|[Tt]imed out)\b[^\r\n]*`;
+const gitRemoteTransient = new RegExp(
+  [
+    String.raw`^fatal: unable to access 'https?://[^']+': (?:The requested URL returned error: 50[0234][ \t]*|${gitTransportFailure})$`,
+    String.raw`^error: RPC failed; HTTP (?<status>50[0234]) curl 22 The requested URL returned error: \k<status>[ \t]*$`,
+    String.raw`^error: RPC failed; curl (?:28|35|56) ${gitTransportFailure}$`,
+  ].join("|"),
+  "u",
+);
+
 const signatures: readonly LogSignature[] = [
   {
     id: "registry-connection",
@@ -60,23 +90,13 @@ const signatures: readonly LogSignature[] = [
     id: "pnpm-connection",
     classification: "infrastructure",
     stripTerminalControls: true,
-    // Headline padding and continuation prefixes preserve indentation in assertion diffs.
-    pattern: new RegExp(
-      String.raw`^(?:[\u2009 ]?(?:Error:\s+)?|  [├╰]─▶\s+)(?:` +
-        String.raw`ERR_PNPM_(?:FETCH_5\d{2}|RESOLVING_NPM_RESOLVER_NETWORK_ERROR)(?=[:\s]|$)|` +
-        String.raw`\[ERR_PNPM_FETCH_5\d{2}\] GET https?://\S+|` +
-        String.raw`ERR_PNPM_META_FETCH_FAIL\s+GET https?://\S+: request to https?://\S+ failed, reason: ` +
-        String.raw`(?:(?:read |connect |getaddrinfo )?(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)(?:\s|$)|socket hang up\s*$)|` +
-        String.raw`(?:ERR_PNPM_TARBALL_HTTP_STATUS: |Failed to resolve dependency tree: Failed to resolve dependency: )?Tarball server returned HTTP 5\d{2} for https?://\S+)`,
-      "u",
-    ),
+    pattern: pnpmConnection,
   },
   {
     id: "git-remote-transient",
     classification: "infrastructure",
     stripTerminalControls: true,
-    pattern:
-      /^(?:fatal: unable to access 'https?:\/\/[^']+': (?:The requested URL returned error: 50[0234]\s*$|[^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out))|error: RPC failed; (?:HTTP 50[0234] curl 22 The requested URL returned error: 50[0234]\s*$|curl (?:28|35|56) [^\r\n]*(?:[Cc]onnection reset by peer|\b(?:ECONNRESET|ETIMEDOUT)\b|[Tt]imed out)))/u,
+    pattern: gitRemoteTransient,
   },
   {
     id: "disk-full",

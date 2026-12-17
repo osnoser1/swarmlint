@@ -85,28 +85,79 @@ for (const name of [
   });
 }
 
-await test("keeps indented Git diagnostics functional", () => {
-  for (const name of ["git-remote-502", "git-rpc-502"]) {
-    const quoted = fixture(name).replaceAll(/^.+$/gmu, "  $&");
-    for (const output of [quoted, quoted.replaceAll(/^.+$/gmu, "\x1b[2m$&\x1b[22m")]) {
-      const result = classifyFailure({ complete: true, logs: [failedStep(output)] });
-      assert.equal(result.classification, "functional-defect", name);
-      assert.deepEqual(result.signatures, [], name);
-    }
+const networkDiagnosticVariants = [
+  [
+    "pnpm-connection",
+    "\u2009ERR_PNPM_FETCH_503\u2009 GET http://127.0.0.1:18930/example-package: Service Unavailable - 503",
+  ],
+  [
+    "pnpm-connection",
+    "[ERR_PNPM_FETCH_503] GET http://127.0.0.1:18930/example-package: Service Unavailable - 503",
+  ],
+  ["pnpm-connection", "Error: ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR"],
+  [
+    "pnpm-connection",
+    "  ├─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR: Failed to fetch metadata from https://registry.example.invalid/example-package: Connection refused",
+  ],
+  ["git-remote-transient", "error: RPC failed; curl 56 Recv failure: Connection reset by peer"],
+  [
+    "git-remote-transient",
+    "fatal: unable to access 'http://127.0.0.1:18701/repo.git/': Recv failure: Connection reset by peer",
+  ],
+] as const;
+
+function assertQuotedOutputStaysFunctional(output: string, description: string) {
+  for (const prelude of ["", "AssertionError: different output\n"]) {
+    const result = classifyFailure({ complete: true, logs: [failedStep(prelude + output)] });
+    assert.equal(result.classification, "functional-defect", description);
+    assert.deepEqual(result.signatures, [], description);
   }
-});
+}
+
+const quotedDiagnosticFormats: Record<string, (line: string) => string> = {
+  "unified diff context": (line) => ` ${line}`,
+  "unified diff addition": (line) => `+${line}`,
+  "unified diff removal": (line) => `-${line}`,
+  "colored unified diff context": (line) => ` ${line}\x1b[m`,
+  "colored unified diff addition": (line) => `\x1b[32m+\x1b[m\x1b[32m${line}\x1b[m`,
+  "colored unified diff removal": (line) => `\x1b[31m-${line}\x1b[m`,
+  "two-space indentation": (line) => `  ${line}`,
+  "four-space indentation": (line) => `    ${line}`,
+  "tab indentation": (line) => `\t${line}`,
+  "block quote": (line) => `> ${line}`,
+  "JSON string": (line) => JSON.stringify(line),
+  "stack trace": (line) => `    at ${line}`,
+  "TAP comment": (line) => `# ${line}`,
+  "Vitest/Jest expected": (line) => `\x1b[32m- ${line}\x1b[39m`,
+  "Vitest/Jest received": (line) => `\x1b[31m+ ${line}\x1b[39m`,
+};
+
+const networkDiagnosticLines = new Set([
+  ...networkFailures.flatMap(([name]) => fixture(name).split("\n").filter(Boolean)),
+  ...networkDiagnosticVariants.map(([, line]) => line),
+]);
+
+for (const [context, quote] of Object.entries(quotedDiagnosticFormats)) {
+  await test(`keeps network diagnostics quoted by ${context} functional`, () => {
+    for (const line of networkDiagnosticLines) {
+      assertQuotedOutputStaysFunctional(quote(line), JSON.stringify(line));
+    }
+  });
+}
+
+for (const capture of [
+  "diff-u-pnpm12",
+  "git-diff-pnpm11",
+  "git-diff-color-pnpm12",
+  "git-diff-exit-code-drift",
+]) {
+  await test(`keeps the recorded ${capture} output functional`, () => {
+    assertQuotedOutputStaysFunctional(fixture(capture), capture);
+  });
+}
 
 await test("recognizes network diagnostic variants", () => {
-  const cases = [
-    ["pnpm-connection", "Error: ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR"],
-    ["pnpm-connection", "ERR_PNPM_FETCH_504"],
-    [
-      "pnpm-connection",
-      "[ERR_PNPM_FETCH_503] GET https://registry.example.invalid/example-package",
-    ],
-    ["git-remote-transient", "error: RPC failed; curl 56 Recv failure: Connection reset by peer"],
-  ] as const;
-  for (const [signature, line] of cases) {
+  for (const [signature, line] of networkDiagnosticVariants) {
     const result = classifyFailure({ complete: true, logs: [failedStep(line)] });
     assert.deepEqual(result.signatures, [signature], line);
   }
@@ -114,6 +165,23 @@ await test("recognizes network diagnostic variants", () => {
     const log = fixture("pnpm-meta-reset").replace("socket hang up", reason);
     const result = classifyFailure({ complete: true, logs: [failedStep(log)] });
     assert.deepEqual(result.signatures, ["pnpm-connection"], reason);
+  }
+});
+
+await test("requires a pnpm reporter prefix and its matching message format", () => {
+  for (const line of [
+    "ERR_PNPM_FETCH_504",
+    "\u2009Error: ERR_PNPM_FETCH_503",
+    "\u2009ERR_PNPM_FETCH_503",
+    "Error: ERR_PNPM_FETCH_503 while seeding the test registry",
+    "Error:  ERR_PNPM_FETCH_503",
+    "Error: [ERR_PNPM_FETCH_503] GET https://registry.example.invalid/example-package: Service Unavailable - 503",
+    "[ERR_PNPM_FETCH_503] GET https://registry.example.invalid/example-package",
+    "  ╰─▶ ERR_PNPM_FETCH_503",
+    "  ╰─▶\tTarball server returned HTTP 503 for https://registry.example.invalid/example-package/-/example-package-1.0.0.tgz",
+    "Tarball server returned HTTP 503 for https://registry.example.invalid/example-package/-/example-package-1.0.0.tgz",
+  ]) {
+    assertQuotedOutputStaysFunctional(line, line);
   }
 });
 
@@ -128,6 +196,7 @@ await test("ignores offline misses, retry warnings, client errors and unscoped e
     "fatal: unable to access 'https://example.invalid/repo/': The requested URL returned error: 403",
     "fatal: unable to access 'https://example.invalid/repo/': Unsupported version 1.502.0",
     "error: RPC failed; HTTP 404 curl 22 The requested URL returned error: 404",
+    "error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 502",
     "HTTP 502 curl 22 The requested URL returned error: 502",
     "curl: (22) The requested URL returned error: 404",
     "curl: (60) SSL certificate problem: self-signed certificate",
