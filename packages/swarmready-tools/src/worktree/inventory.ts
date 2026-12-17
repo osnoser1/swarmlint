@@ -54,9 +54,10 @@ function resolveTargets(entries: Registration[]) {
   const seen = new Set<string>();
   const shared = new Set<string>();
   const targets = entries.map((entry) => {
-    if (!entry.pathValid) return undefined;
+    if (!entry.locked && !entry.pathValid) return undefined;
     try {
-      const target = canonicalCheckout(entry.path);
+      const target = entry.locked ? entry.lockedTarget : canonicalCheckout(entry.path);
+      if (target === undefined) return undefined;
       if (seen.has(target)) shared.add(target);
       seen.add(target);
       return target;

@@ -74,9 +74,11 @@ report-only. Inspection runs Git with global and system config disabled,
 so repositories that rely on a global `safe.directory` exception can fail
 discovery. Run as the repository owner. Each Git invocation has a two-second
 timeout. Filesystem calls and the full inventory have no overall deadline.
-Inventory inspects the `.git` pointer of each registered checkout, including
-locked ones, to detect shared admin directories. A stalled mount can block this
-read-only inspection indefinitely.
+Inventory checks for shared admin directories. Each locked checkout uses a
+two-second Git deadline to resolve its path and admin directory. The lookup
+adds about 2 ms per healthy locked checkout in a 20-checkout inventory. If it
+times out, inventory keeps every registration. Metadata reads for unlocked
+checkouts can still block if a mount stalls during inspection.
 
 Use `swarmready worktree contract --json` to read the version, capabilities,
 reason codes and invalid UTF-8 encoding. Inventory returns one row per Git

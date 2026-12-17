@@ -519,8 +519,8 @@ A setup-time ownership receipt establishes resource scope only. Recheck publicat
 
 ### Accepted risks
 
-- A hung mount can block checkout metadata reads and hold retirement admission until the process exits, and starting a separate Node process to enforce a deadline cost a median 38.6 ms (about 66% of the compiled inventory time for 20 checkouts).
-
+- A mount that stalls during inspection can block metadata reads for an unlocked checkout and hold retirement admission until the process exits. Locked checkout lookups have a two-second Git deadline and cost about 2 ms each when healthy in a 20-checkout inventory.
+- A pointer that is unavailable during inspection can reach a shared Git admin directory when its checkout becomes accessible again, including when a mount returns after reporting `ENOTCONN`.
 - Unless a protected branch guarantees retention, the server can delete or rewrite the last branch containing a detached HEAD or worktree-local commit after verification. After retirement, pruning tracking refs, reflog expiry and garbage collection can then lose that commit.
 - Removing a checkout drops its HEAD reflog. A commit reachable only through that reflog can become unreachable and be pruned, as with commits superseded by amend or rebase. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
 - A writer outside admission can race the final check. With `status.showUntrackedFiles=normal` and `core.fsmonitor=false` pinned, unforced Git removal rejects visible tracked changes, non-ignored untracked files and a Git lock. Recovery without Git administration lacks that last Git check. A new ignored file written after the final check can be deleted, including a newly written ignored artifact. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).

@@ -41,11 +41,13 @@ export function registrations(bytes: Buffer): Registration[] {
         prunable: fields.some((f) => f === "prunable" || f.startsWith("prunable ")),
       };
     });
-  const shared = sharedAdmins(entries);
+  const { shared, lockedTargets } = sharedAdmins(entries);
   const issued = new Set<string>();
   return entries.map(({ name, raw, ...entry }, index) => {
     const sharedAdmin = shared.has(index);
-    if (names.get(name) === 1) return { ...entry, id: name, sharedAdmin };
+    const lockedTarget = lockedTargets.get(index);
+    const registration = { ...entry, sharedAdmin, lockedTarget };
+    if (names.get(name) === 1) return { ...registration, id: name };
     const suffix =
       "~" + createHash("sha256").update(Buffer.from(raw, "latin1")).digest("hex").slice(0, 12);
     const base = name + suffix;
@@ -55,7 +57,7 @@ export function registrations(bytes: Buffer): Registration[] {
     for (let ordinal = index + 1; names.has(id) || issued.has(id); ordinal++)
       id = base + "~" + ordinal;
     issued.add(id);
-    return { ...entry, id, sharedAdmin };
+    return { ...registration, id };
   });
 }
 export interface Registration {
@@ -69,4 +71,5 @@ export interface Registration {
   locked: boolean;
   prunable: boolean;
   sharedAdmin: boolean;
+  lockedTarget?: string | undefined;
 }

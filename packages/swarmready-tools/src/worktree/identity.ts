@@ -32,10 +32,10 @@ function checkoutAdmin(target: string): string | undefined {
 function reachedAdmin(raw: string): string | undefined {
   const checkout = Buffer.from(raw, "latin1");
   const path = utf8Path(checkout);
-  if (path === undefined) return rawCheckoutAdmin(checkout);
+  if (path === undefined) return rawCheckoutAdmin(checkout).admin;
   const canonical = realpathSync.native(path, "buffer");
   const target = utf8Path(canonical);
-  if (target === undefined) return rawCheckoutAdmin(checkout);
+  if (target === undefined) return rawCheckoutAdmin(checkout).admin;
   const pointer = join(target, ".git");
   const stat = statSync(pointer);
   if (stat.isDirectory()) return realpathSync.native(pointer, "latin1");
@@ -53,12 +53,15 @@ function reachedAdmin(raw: string): string | undefined {
       length += count;
     }
     while (length > 0 && (bytes[length - 1] === 13 || bytes[length - 1] === 10)) length--;
+    // Git reads the path as a C string.
+    const nul = bytes.indexOf(0);
+    if (nul !== -1 && nul < length) length = nul;
     const text = bytes.toString("latin1", 0, length);
     if (!text.startsWith("gitdir: ")) return undefined;
     const link = text.slice(8);
     if (link === "") return undefined;
     const admin = utf8Path(Buffer.from(link, "latin1"));
-    if (admin === undefined) return rawCheckoutAdmin(checkout);
+    if (admin === undefined) return rawCheckoutAdmin(checkout).admin;
     return realpathSync.native(isAbsolute(admin) ? admin : target + "/" + admin, "latin1");
   } finally {
     closeSync(fd);
@@ -72,30 +75,59 @@ function utf8Path(bytes: Buffer): string | undefined {
 
 // The native filesystem runtime requires UTF-8 paths. Git's absolute admin
 // path is canonical and can contain raw bytes.
-function rawCheckoutAdmin(path: Buffer): string {
-  // Pass raw bytes as octal data to a fixed Git alias. The dot preserves any
-  // final newlines when the shell captures the decoded path.
+function rawCheckoutAdmin(path: Buffer): { target?: string; admin?: string } {
+  // Resolve the checkout and its pointer inside Git's deadline. Pass the path
+  // as octal data and preserve any final newlines when the shell decodes it.
   let octal = "";
   for (const byte of path) octal += "\\0" + byte.toString(8).padStart(3, "0");
-  return inspectGit("/", [
-    "-c",
-    'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); exec git -C "${path%.}" rev-parse --absolute-git-dir; }; f',
-    "swarmready-admin",
-    octal,
-  ])
-    .toString("latin1")
-    .replace(/\n$/u, "");
+  let output: Buffer;
+  try {
+    output = inspectGit("/", [
+      "-c",
+      'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); cd -P "${path%.}" && printf "%s\\000" "$PWD" && exec git rev-parse --absolute-git-dir; }; f',
+      "swarmready-admin",
+      octal,
+    ]);
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & {
+      status?: number;
+      signal?: string | null;
+      stdout?: Buffer;
+    };
+    if (
+      typeof failure.status !== "number" ||
+      (failure.signal !== null && failure.signal !== undefined) ||
+      failure.code === "ETIMEDOUT"
+    )
+      throw error;
+    // A normal Git failure can still provide the physical checkout path.
+    output = failure.stdout ?? Buffer.alloc(0);
+  }
+  const separator = output.indexOf(0);
+  if (separator === -1) return {};
+  const target = utf8Path(output.subarray(0, separator));
+  const admin = output.toString("latin1", separator + 1).replace(/\n$/u, "");
+  return { ...(target === undefined ? {} : { target }), ...(admin === "" ? {} : { admin }) };
 }
 
-export function sharedAdmins(entries: readonly { raw: string }[]): Set<number> {
+const absent = new Set(["ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG"]);
+
+export function sharedAdmins(entries: readonly { raw: string; locked: boolean }[]): {
+  shared: Set<number>;
+  lockedTargets: Map<number, string>;
+} {
   const firstByAdmin = new Map<string, number>();
   const shared = new Set<number>();
-  // Accepted risk: checkout filesystem reads can block on a stalled mount.
-  // Git's timeout only covers Git processes. Inspect locked paths here too,
-  // since their pointers can make an unlocked checkout share an admin directory.
+  const lockedTargets = new Map<number, string>();
+  let uncertain = false;
   for (const [index, entry] of entries.entries()) {
     try {
-      const admin = reachedAdmin(entry.raw);
+      let admin: string | undefined;
+      if (entry.locked) {
+        const lookup = rawCheckoutAdmin(Buffer.from(entry.raw, "latin1"));
+        if (lookup.target !== undefined) lockedTargets.set(index, lookup.target);
+        admin = lookup.admin;
+      } else admin = reachedAdmin(entry.raw);
       if (admin === undefined) continue;
       const first = firstByAdmin.get(admin);
       if (first === undefined) firstByAdmin.set(admin, index);
@@ -103,11 +135,12 @@ export function sharedAdmins(entries: readonly { raw: string }[]): Set<number> {
         shared.add(first);
         shared.add(index);
       }
-    } catch {
-      // The identity gate handles unreadable pointers.
+    } catch (error) {
+      // A timed-out or unreadable pointer may reach any administration directory.
+      if (!absent.has((error as NodeJS.ErrnoException).code ?? "")) uncertain = true;
     }
   }
-  return shared;
+  return { shared: uncertain ? new Set(entries.keys()) : shared, lockedTargets };
 }
 
 export function verified(

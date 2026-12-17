@@ -239,7 +239,14 @@ void test("WL-unreadable-git-identity", async (t) => {
   assert.equal(git("worktree", "list").split("\n").length, 3);
 });
 
-for (const form of ["symlink to gitfile", "symlink to admin", "CRLF", "multiple newlines"]) {
+for (const form of [
+  "symlink to gitfile",
+  "symlink to admin",
+  "CRLF",
+  "multiple newlines",
+  "NUL",
+  "relative gitdir through a symlink and parent segment",
+] as const) {
   void test("WL-unreadable-git-identity detects a shared admin through " + form, (t) => {
     const { repo, root, topic, git, rows } = fixture(t);
     const other = join(root, "other");
@@ -249,7 +256,15 @@ for (const form of ["symlink to gitfile", "symlink to admin", "CRLF", "multiple 
     rmSync(pointer);
     if (form === "symlink to gitfile") symlinkSync(join(other, ".git"), pointer);
     else if (form === "symlink to admin") symlinkSync(admin, pointer);
-    else writeFileSync(pointer, "gitdir: " + admin + (form === "CRLF" ? "\r\n" : "\n\n"));
+    else if (form === "relative gitdir through a symlink and parent segment") {
+      const bridge = join(root, "bridge");
+      mkdirSync(bridge);
+      symlinkSync(bridge, join(topic, "link"));
+      writeFileSync(pointer, "gitdir: link/../repo/.git/worktrees/other\n");
+    } else {
+      const endings = { CRLF: "\r\n", "multiple newlines": "\n\n", NUL: "\0ignored\n" };
+      writeFileSync(pointer, "gitdir: " + admin + endings[form]);
+    }
 
     assert.equal(git("-C", topic, "rev-parse", "--absolute-git-dir"), admin);
     const linked = rows().filter((row) => row.path !== repo);
@@ -257,6 +272,82 @@ for (const form of ["symlink to gitfile", "symlink to admin", "CRLF", "multiple 
     for (const row of linked) assert.equal(row.reason, "unreadable-git-identity");
   });
 }
+
+void test("WL-worktree-lock preserves the canonical path of a locked checkout", async (t) => {
+  const { root, topic, git } = fixture(t);
+  git("worktree", "lock", topic);
+  const physical = join(root, "physical");
+  renameSync(join(root, "harness"), physical);
+  symlinkSync(physical, join(root, "harness"));
+  const { registrations } = await import("./registrations.ts");
+  const list = registrations(Buffer.from(git("worktree", "list", "--porcelain", "-z")));
+  assert.equal(list.find((entry) => entry.path === topic)?.lockedTarget, join(physical, "child"));
+});
+
+void test("WL-worktree-lock bounds a stalled checkout and keeps potentially shared registrations", (t) => {
+  const { repo, root, topic, git } = fixture(t);
+  git("worktree", "lock", topic);
+  const other = join(root, "other");
+  git("worktree", "add", "--detach", other);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const fifo = join(root, "stall");
+  execFileSync("mkfifo", [fifo]);
+  writeFileSync(
+    join(bin, "git"),
+    '#!/bin/sh\nfor arg do\n  [ "$arg" != swarmready-admin ] || exec cat "$WORKTREE_STALL_FIFO"\ndone\nexec "$WORKTREE_REAL_GIT" "$@"\n',
+    { mode: 0o755 },
+  );
+  const preload = join(root, "stall-fs.mjs");
+  writeFileSync(
+    preload,
+    `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const realpath = fs.realpathSync;
+const stall = (read) => (path, ...args) => {
+  if (path === process.env.WORKTREE_STALLED_PATH) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  return read(path, ...args);
+};
+fs.realpathSync = stall(realpath);
+fs.realpathSync.native = stall(realpath.native);
+syncBuiltinESMExports();\n`,
+  );
+  const output = execFileSync(
+    process.execPath,
+    [
+      "--import",
+      preload,
+      join(import.meta.dirname, "../cli.ts"),
+      "worktree",
+      "inventory",
+      "--repo-dir",
+      repo,
+      "--default-branch",
+      "main",
+      "--json",
+    ],
+    {
+      cwd: repo,
+      env: {
+        ...env,
+        PATH: bin + ":" + (process.env.PATH ?? ""),
+        WORKTREE_REAL_GIT: execFileSync("sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim(),
+        WORKTREE_STALL_FIFO: fifo,
+        WORKTREE_STALLED_PATH: topic,
+      },
+      encoding: "utf8",
+      timeout: 8000,
+    },
+  );
+  const { data } = JSON.parse(output) as {
+    data: { path: string; verdict: string; reason: string }[];
+  };
+  assert.equal(data.find((row) => row.path === topic)?.reason, "worktree-lock");
+  assert.equal(data.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+  assert.ok(data.every((row) => row.verdict === "keep"));
+});
 
 void test("WL-unreadable-git-identity detects a shared admin from a non-UTF-8 checkout", (t) => {
   // capability: This fixture needs a filesystem that preserves non-UTF-8 filenames.
@@ -377,6 +468,7 @@ for (const variant of ["swap", "alias"]) {
       git("-C", topic, "switch", "--detach");
       const other = join(root, "harness", "other");
       git(...relativeConfig, "worktree", "add", "--detach", other);
+      assert.ok(rows().every((row) => row.reason !== "unreadable-git-identity"));
 
       if (variant === "swap") {
         const { verified } = await import("./identity.ts");
