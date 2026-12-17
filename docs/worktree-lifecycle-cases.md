@@ -164,7 +164,7 @@ Use a temporary repository and a clean linked checkout. Configure a positive idl
 
 ### WL-clean-idle Clean, idle, verified checkout
 
-**Retire.** Use the aged baseline with stale index stat data. Watch the Git admin directory for writes and assert both inspection passes leave index contents and mtime unchanged without taking `index.lock`; alternatively use a Git runner stub that asserts `GIT_OPTIONAL_LOCKS=0` and permits only `status`, `diff-files`, `diff-index` and `ls-files` for inspection, rejecting porcelain `diff`. Watch the worktree-specific Git admin directory, including `index` and `index.lock`. Assert the selected registration disappears and the local branch and other registrations remain.
+**Retire.** Use the aged baseline with stale index stat data. Watch the worktree-specific Git admin directory for writes, including `index` and `index.lock`, and assert both inspection passes leave index contents and mtime unchanged without taking `index.lock`; alternatively use a Git runner stub that asserts `GIT_OPTIONAL_LOCKS=0` and permits only `status`, `diff-files`, `diff-index` and `ls-files` for index and working-tree checks, rejecting porcelain `diff`. Assert the selected registration disappears and the local branch and other registrations remain.
 
 <a name="wl-tracked-edits"></a>
 
@@ -308,19 +308,19 @@ Use a temporary repository and a clean linked checkout. Configure a positive idl
 
 ### WL-checkout-process Another process in the checkout
 
-**Keep.** Start another process with a cwd in the candidate's subdirectory, then invoke retirement from the primary checkout. Repeat with unavailable process inspection. Apply the process visibility and container mount checks in the [retirement protocol](#retirement-protocol). **Differs.** Agent-orchestration checks its caller's cwd. [Sibling A](#sibling-a) checks known services and listeners.
+**Keep.** Start another process with a cwd in the candidate's subdirectory, then invoke retirement from the primary checkout. Repeat without `/proc` or mountinfo and expect **Keep**. Apply the process visibility and container mount checks in the [retirement protocol](#retirement-protocol). **Differs.** Agent-orchestration checks its caller's cwd. [Sibling A](#sibling-a) checks known services and listeners.
 
 <a name="wl-process-same-user-unreadable"></a>
 
 ### WL-process-same-user-unreadable Unreadable same-user process
 
-Stub an unreadable same-user process absent from the allowlist, private checkout path modes and an unreachable runtime socket; expect **Keep** naming the process.
+Stub an unreadable same-user process named `ssh-agent-evil`, private checkout path modes and an unreachable runtime socket; expect **Keep** naming the process, even when `ssh-agent` is allowlisted.
 
 <a name="wl-process-other-user-private-checkout"></a>
 
 ### WL-process-other-user-private-checkout Unreadable other-user process with private path
 
-Stub an unreadable other-user process, an owner-owned `0700` directory on the canonical path with no extended ACL, no alternate bind mount, and an unreachable runtime socket; expect **Retire** with `container mounts not inspected`.
+Stub an unreadable other-user process, an owner-owned `0700` directory on the canonical path with no extended ACL, all other path directories `0755`, no alternate bind mount, and an unreachable runtime socket; expect **Retire** with `container mounts not inspected` for the checkout itself and for an ancestor as the private directory.
 
 <a name="wl-process-other-user-shared-checkout"></a>
 
@@ -332,31 +332,31 @@ Stub an unreadable other-user process, all path directories `0755`, no alternate
 
 ### WL-process-container-mount Container mount inside checkout
 
-Stub fully visible processes, path modes and a reachable runtime socket returning a running container mount whose canonical source is inside, equal to, or an ancestor of the canonical checkout; expect **Keep** for each.
+Stub fully visible processes, path modes and a reachable runtime socket returning a running container bind mount whose canonical source is inside, equal to, or an ancestor of the canonical checkout; expect **Keep** for each. Repeat with a source symlink to the checkout, a symlink in the checkout path, and an uncanonicalizable bind source. With both runtimes reachable, return an overlapping mount only from the second and expect **Keep**.
 
 <a name="wl-process-container-query-failed"></a>
 
 ### WL-process-container-query-failed Container mount query fails
 
-Stub fully visible processes, path modes and reachable runtime sockets; make either runtime's mount query fail or exceed its deadline and expect **Keep**.
+Stub fully visible processes, path modes and reachable runtime sockets; make either runtime's mount query fail or exceed its deadline and expect **Keep**. Repeat with a socket whose connect stalls, including a full listen backlog, or a daemon that accepts but never replies; expect **Keep**.
 
 <a name="wl-process-no-container-runtime"></a>
 
 ### WL-process-no-container-runtime No reachable container runtime
 
-Stub fully visible processes, private checkout and ancestor modes, and unreachable Docker and Podman sockets; expect **Retire** with `container mounts not inspected` in the verdict.
+Stub fully visible processes, path modes, and Docker and Podman sockets that are absent or refuse connection; expect **Retire** with `container mounts not inspected` in the verdict. Repeat with another connection error and expect **Keep**.
 
 <a name="wl-process-allowlisted-unreadable"></a>
 
 ### WL-process-allowlisted-unreadable Allowlisted unreadable same-user process
 
-Stub an unreadable same-user process with an allowlisted daemon name, path modes, and unreachable runtime sockets; expect **Retire**.
+Stub unreadable same-user processes, path modes and unreachable runtime sockets; test each default name and expect **Retire** with `container mounts not inspected`. Distinguish `systemd --user` from non-user `systemd` using stubbed `cmdline`: the former proceeds and the latter gives **Keep**. Add a custom entry and expect it to proceed; remove a default entry and expect **Keep** naming it.
 
 <a name="wl-process-unknown-owner"></a>
 
 ### WL-process-unknown-owner Process owner unavailable
 
-Stub a process whose owner cannot be determined, path modes, and unreachable runtime sockets; expect **Keep**.
+Stub a process whose owner cannot be determined, a private checkout path, and unreachable runtime sockets; expect **Keep**.
 
 <a name="wl-process-vanished"></a>
 
@@ -380,25 +380,37 @@ Stub an unreadable other-user process, an owner-owned `0700` path directory with
 
 ### WL-process-privacy-bind-mount Alternate bind mount
 
-Stub an unreadable other-user process, an owner-owned `0700` path directory without extended ACL, mountinfo showing the checkout or its subtree bind-mounted elsewhere, and unreachable runtime sockets; expect **Keep**.
+Stub an unreadable other-user process, an owner-owned `0700` path directory without extended ACL, mountinfo showing the checkout or its subtree bind-mounted elsewhere, and unreachable runtime sockets; expect **Keep**. Repeat with an ancestor of the checkout bind-mounted elsewhere, below the private `0700` directory, and with a symlinked source resolving to that ancestor; expect **Keep**.
 
 <a name="wl-process-privacy-revalidation"></a>
 
 ### WL-process-privacy-revalidation Private path changes before removal
 
-Stub an unreadable other-user process, an owner-owned `0700` path directory without extended ACL, no alternate bind mount, and unreachable runtime sockets; change that directory to `0755` before final revalidation and expect **Keep**.
+Stub an unreadable other-user process, an owner-owned `0700` path directory without extended ACL, no alternate bind mount, and unreachable runtime sockets; before final revalidation separately change its mode to `0755`, change its owner, add an extended ACL, or add an overlapping bind mount; expect **Keep** for each.
 
 <a name="wl-process-container-outside"></a>
 
 ### WL-process-container-outside Unrelated container mount
 
-Stub fully visible processes, path modes and a reachable runtime socket returning only running container mount sources outside and not containing the checkout; expect **Retire** without `container mounts not inspected`.
+Stub fully visible processes, path modes and a reachable runtime socket returning only running container bind mount sources outside and not containing the checkout, including a sibling with a shared string prefix; expect **Retire** without `container mounts not inspected`.
 
 <a name="wl-process-container-revalidation"></a>
 
 ### WL-process-container-revalidation Container appears before removal
 
 Stub fully visible processes, path modes and a reachable runtime socket with no overlapping mount at inspection; add a running container with an overlapping mount before final revalidation and expect **Keep**.
+
+<a name="wl-process-container-volume"></a>
+
+### WL-process-container-volume Runtime-managed volumes
+
+Stub fully visible processes and a reachable runtime returning a named volume with an unreadable source under its data root; expect **Retire** for a checkout outside that root, then **Keep** for a checkout under it.
+
+<a name="wl-process-other-mount-namespace"></a>
+
+### WL-process-other-mount-namespace Process in another mount namespace
+
+Stub a process with `/proc/PID/ns/mnt` different from the inspector, and a successfully inspected runtime with no bind source overlapping the checkout or any ancestor; expect **Retire**. Separately fail runtime inspection, return an overlapping bind mount, or make the namespace unreadable; expect **Keep** for each, regardless of the process name.
 
 <a name="wl-evidence-export-proof"></a>
 
@@ -565,7 +577,7 @@ Ignore the cache and issue no advice from it. Parameterize over a FIFO, symlink,
 
 ### WL-evidence-discard Explicit discard of unexported evidence
 
-**Keep** with the configured export command for a wrong checkout identity, relative path or SHA-256 digest. Change the bytes after confirmation and assert the artifact survives. Pass the confirmation through every input each automatic entry point accepts and assert no discard or retirement. Test symlinked path components and a non-regular artifact; expect **Keep** with the export command and assert no outside file changes. After confirmation, move the artifact to quarantine on the same filesystem, change its bytes between the move and hash, and assert a digest mismatch restores it. Assert bulk apply carries no discard. In a manual invocation confirm the exact artifact and digest, discard only that file, then **Retire** only after fresh inspection finds no unexported evidence and all other checks pass.
+**Keep** with the configured export command for a wrong checkout identity, relative path or SHA-256 digest. Change the bytes after confirmation and assert the artifact survives. Pass the confirmation through every input each automatic entry point accepts and assert no discard or retirement. Test symlinked path components and a non-regular artifact; expect **Keep** with the export command and assert no outside file changes. After confirmation, move the artifact to quarantine on the same filesystem, change its bytes between the move and hash, and assert a digest mismatch restores it. Occupy the original path or fail restoration after the move, and separately interrupt the operation; expect **Keep**, preserving and reporting the quarantined file without overwriting the original. Assert bulk apply carries no discard. In a manual invocation confirm the exact artifact and digest, discard only that file, then **Retire** only after fresh inspection finds no unexported evidence and all other checks pass.
 
 <a name="wl-bulk-preview"></a>
 
@@ -591,11 +603,11 @@ Take admission for the verified checkout identity before live inspection. For [v
 
 Inspection makes zero mutations to the checkout or its Git administration; admission creates its external lock and final inspection persists the recovery record outside the checkout and its Git administration. Use plumbing such as `diff-files`, `diff-index` and `ls-files` for other index checks: porcelain `git diff` can refresh the index even with optional locks disabled. Set `GIT_OPTIONAL_LOCKS=0` for every inspection Git command so status cannot refresh the index on disk, take `index.lock` or reset idle age. Run `git --no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all`. Pin untracked visibility and disable fsmonitor during inspection and removal because stale monitor responses can hide edits and cached untracked files.
 
-Inspect processes belonging to the invoking user. For an unreadable same-user process, read its name from `/proc/PID/status` or `comm` and proceed only if it is in a configurable allowlist of daemons known to change away from their launch directory; otherwise keep and name the process in the verdict. The default allowlist is `ssh-agent` and `gpg-agent` (session agents detach from their launch directory), `sshd-session` (the session daemon changes directory during setup), and `systemd` only for the `--user` instance (the user service manager changes away from its launch directory). Keep if the owner or required name cannot be determined. A process that vanishes between listing and reading (`ENOENT` or `ESRCH`) is ignored; treat other read failures as unreadable.
+Where `/proc` or mountinfo is unavailable, including macOS, process and mount inspection is unavailable: keep with the exact retry command. Compare each process mount namespace via `/proc/PID/ns/mnt` against the inspector; keep if it is unreadable. For a process in a different mount namespace, do not apply the allowlist: proceed only if a runtime was successfully inspected, every reachable runtime was inspected successfully, and no container bind mount source overlaps the checkout or any of its ancestors; otherwise keep. This comparison includes every ancestor through `/`. Inspect processes belonging to the invoking user. For an unreadable same-user process, read its name from `/proc/PID/status` or `comm` and proceed only if it exactly matches a name in a configurable allowlist of daemons known to change away from their launch directory; otherwise keep and name the process in the verdict. The default allowlist is `ssh-agent` and `gpg-agent` (session agents detach from their launch directory), `sshd-session` (the session daemon changes directory during setup), `systemd` only for the `--user` instance, and `(sd-pam)` (its PAM helper); both are associated with the user service manager changing away from its launch directory. Read `cmdline` to distinguish the `systemd --user` instance; keep if it cannot be verified. Match the name reported by the process source, including its truncation. The verdict names unlisted processes so users can extend the configured list; host-specific tunnel or VPN daemons are not defaults. Keep if the owner or required name cannot be determined. A process that vanishes between listing and reading (`ENOENT` or `ESRCH`) is ignored; treat other read failures as unreadable.
 
-For unreadable processes of other UIDs, proceed only if a directory on the canonical, symlink-resolved checkout path is owned by the checkout owner, has neither group nor other execute bits, and has no extended ACL, and the checkout cannot be reached by another path. Keep on an extended, unknown or non-POSIX ACL, failed inspection, or mountinfo showing the checkout or a source inside it bind-mounted elsewhere. Check both conditions during inspection and final revalidation.
+For unreadable processes of other UIDs, proceed only if a directory on the canonical, symlink-resolved checkout path is owned by the checkout owner, has neither group nor other execute bits, and has no extended ACL, and no bind mount in `/proc/self/mountinfo` exposes an overlapping source at another path. Compare canonical paths by directory components: overlap means either path equals or contains the other. Keep on an extended, unknown or non-POSIX ACL, failed inspection, or an overlapping bind mount at another path, including a source that is an ancestor of the checkout. Check both conditions during inspection and final revalidation.
 
-A Docker or Podman runtime is reachable when its socket exists and connects. Query every reachable runtime for running containers' mounts with a configurable timeout; a failure or timeout in any query keeps the checkout. Compare canonical mount source and checkout paths: keep if either path contains or equals the other. Keep if canonicalization fails. If no runtime is reachable, proceed and report `container mounts not inspected` in the verdict. Repeat process and mount checks at final revalidation. A shared Linux host sample found 775 of 982 processes unreadable, including 15 belonging to the invoking user ([#435 comment](https://github.com/swarm-ax/swarmready/issues/435#issuecomment-7791620396)).
+A Docker or Podman socket is absent only when its path is absent or connection is refused (`ENOENT` or `ECONNREFUSED`); a socket that connects is reachable. Bound connection and query by configurable timeouts, 5 s by default. A timeout or any other connection error is a failed runtime inspection and keeps the checkout. Query every reachable runtime for running containers' mounts; a failure or timeout in any query keeps the checkout. Compare canonical source and checkout paths using the same overlap test for `bind` mounts only; keep on overlap or failed canonicalization. Named and anonymous volumes reside under the runtime's data root: keep if the canonical checkout is under that root, and keep if the data root cannot be established; do not canonicalize individual volume sources. An unreadable volume source alone does not keep an unrelated checkout. If no runtime is reachable and all sockets are absent or refuse connection, proceed and report `container mounts not inspected` in the verdict, subject to the different-mount-namespace check above. Repeat process and mount checks at final revalidation. A shared Linux host sample found 775 of 982 processes unreadable, including 15 belonging to the invoking user ([#435 comment](https://github.com/swarm-ax/swarmready/issues/435#issuecomment-7791620396)).
 
 After successful inspection release verified project resources as needed. Immediately before `git -c status.showUntrackedFiles=normal -c core.fsmonitor=false worktree remove <path>` without force, revalidate canonical path, Git admin identity, branch or detached state, and HEAD against the initial inspection. Repeat tree inspection and recheck publication, forge, activity, process, evidence, policy, and ownership signals. Hold admission through removal and verification of deregistration. Preserve other registrations and branch refs.
 
@@ -619,7 +631,7 @@ A setup-time ownership receipt establishes resource scope only. Recheck publicat
 - Removing a checkout drops its HEAD reflog. A commit reachable only through that reflog can become unreachable and be pruned, as with commits superseded by amend or rebase. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
 - A writer outside admission can race the final check. With `status.showUntrackedFiles=normal` and `core.fsmonitor=false` pinned, unforced Git removal rejects visible tracked changes, non-ignored untracked files and a Git lock. Recovery without Git administration lacks that last Git check. A new ignored file written after the final check can be deleted, including a newly written ignored artifact. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
 - A checkout kept after project release may have lost its released volumes or ports. The release hook rechecks process activity and ownership immediately before destroying a volume. Final revalidation and Git removal can still fail after release. Durable receipts record which resources were released.
-- Root processes outside containers, containers whose mounts could not be inspected, and other users' unreadable processes when the path meets the privacy checks remain accepted risks. A renamed binary can spoof an allowlisted `comm` and pass the same-user process check.
+- Root processes outside containers, containers whose mounts could not be inspected, and other users' unreadable processes when the path meets the privacy checks remain accepted risks. Bind mounts in mount namespaces other than the inspector's may be invisible to `/proc/self/mountinfo`. A renamed binary can spoof an allowlisted `comm` and pass the same-user process check.
 - Unpublished edits can remain in the repository-wide `refs/stash` without a checkout-level diagnostic. Retirement leaves those entries in the shared stash, subject to the repository's normal stash retention.
 
 ## Interfaces
