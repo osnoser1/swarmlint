@@ -49,7 +49,11 @@ function refuse(file: string, key: string | undefined, problem: RegExp, action: 
       assert.match(error.message, problem);
       assert.match(error.nextAction, action);
       assert.ok(error.nextAction.includes(file), error.nextAction);
-      assert.doesNotMatch(error.nextAction, /\bvi\b/u);
+      assert.doesNotMatch(error.nextAction, /\bvi\b|printf|cp --|\s>>?\s/u);
+      for (let i = 0; i < error.nextAction.length; i++) {
+        const code = error.nextAction.charCodeAt(i);
+        assert.ok(code >= 32 && code !== 127, "Control character in " + error.nextAction);
+      }
       return true;
     },
   );
@@ -57,9 +61,20 @@ function refuse(file: string, key: string | undefined, problem: RegExp, action: 
 void test("an explicit missing config fails closed, and default paths may be absent", (t) => {
   const { home, base, dir } = fixture(t);
   rmSync(base);
-  refuse(base, undefined, /AGENT_EVIDENCE_CONFIG names a missing file/u, /schemaVersion/u);
+  const fallback = join(home, ".config", "agent-evidence", "config.json");
+  refuse(
+    base,
+    undefined,
+    /AGENT_EVIDENCE_CONFIG names a missing file/u,
+    new RegExp("ls -la -- " + home + "\\. To use the default path " + fallback + ", unset"),
+  );
   process.env.AGENT_EVIDENCE_CONFIG = join(home, "absent", "config.json");
-  refuse(join(home, "absent", "config.json"), undefined, /missing file/u, /mkdir -p/u);
+  refuse(
+    join(home, "absent", "config.json"),
+    undefined,
+    /missing file/u,
+    /^Set AGENT_EVIDENCE_CONFIG /u,
+  );
   process.env.AGENT_EVIDENCE_CONFIG = base;
   write(base, { verifyOnReuse: true });
   folder(dir);
@@ -259,10 +274,26 @@ void test("reject invalid content and partial merged settings with the source fi
   );
   writeFileSync(base, "\n");
   refuse(base, undefined, /line 2, column 1 \(Unexpected end of input\)/u, /line 2, column 1/u);
+  writeFileSync(base, '{"schemaVersion":1} x');
+  refuse(
+    base,
+    undefined,
+    /column 21 \(Unexpected non-whitespace character after JSON\)/u,
+    /column 21/u,
+  );
+  writeFileSync(base, '\uFEFF{"schemaVersion":1,"verifyOnReuse":true}');
+  assert.equal(loadEvidenceConfig().verifyOnReuse, true);
+  writeFileSync(base, '{"schemaVersion":1,"quotas":{"a\\nb\\u001b[31m":1}}');
+  refuse(
+    base,
+    "quotas.a\nb\u001b[31m",
+    /unknown setting/u,
+    /^Rename "quotas\.a\\nb\\u001b\[31m" in /u,
+  );
   writeFileSync(base, "[]");
   refuse(base, undefined, /not a JSON object/u, /\{"schemaVersion":1\}/u);
   writeFileSync(base, "{}");
-  refuse(base, "schemaVersion", /expected 1\./u, /^Set schemaVersion to 1 in /u);
+  refuse(base, "schemaVersion", /expected 1\./u, /^Set "schemaVersion" to 1 in /u);
   write(base, { schemaVersion: 2 });
   refuse(base, "schemaVersion", /expected 1\./u, /schemaVersion/u);
   write(base, { retention: { closedDays: 2 } });
@@ -315,7 +346,7 @@ void test("refuse unsafe files and directories, links and oversized files with a
   }
   rmSync(file);
   symlinkSync(base, file);
-  refuse(file, undefined, /is a symbolic link/u, /^Replace the link .*realpath/u);
+  refuse(file, undefined, /is a symbolic link/u, /\.json\.link, then review it/u);
   rmSync(file);
   writeFileSync(file, "", { mode: 0o600 });
   truncateSync(file, 1048577);
@@ -336,8 +367,58 @@ void test("refuse unsafe files and directories, links and oversized files with a
   folder(target);
   rmSync(dir, { recursive: true });
   symlinkSync(target, dir);
-  refuse(dir, undefined, /is a symbolic link/u, /cp -R /u);
+  refuse(
+    dir,
+    undefined,
+    /is a symbolic link/u,
+    /you own every fragment.*mkdir -m 700 -- .*cp -R -- /u,
+  );
   rmSync(dir);
+  folder(dir);
+  chmodSync(dir, 0o600);
+  refuse(dir, undefined, /is not searchable/u, /^chmod u\+x -- /u);
+  chmodSync(dir, 0o700);
+  rmSync(dir, { recursive: true });
   writeFileSync(dir, "", { mode: 0o600 });
   refuse(dir, undefined, /not a directory/u, /mkdir -m 700/u);
+});
+void test("links and foreign files are read through their target or moved aside for review", (t) => {
+  const { home, base } = fixture(t);
+  const real = join(home, "real");
+  folder(real);
+  write(join(real, "custom.json"), {});
+  rmSync(base);
+  symlinkSync(join(real, "custom.json"), base);
+  refuse(
+    base,
+    undefined,
+    /is a symbolic link/u,
+    /^Read the link target .*export AGENT_EVIDENCE_CONFIG="\$\(realpath -- /u,
+  );
+  const link = join(home, "link");
+  symlinkSync(real, link);
+  process.env.AGENT_EVIDENCE_CONFIG = join(link, "custom.json");
+  refuse(
+    link,
+    undefined,
+    /is a symbolic link/u,
+    /export AGENT_EVIDENCE_CONFIG="\$\(realpath -- .*"\/custom\.json$/u,
+  );
+  process.env.AGENT_EVIDENCE_CONFIG = join(real, "custom.json");
+  const getuid = process.getuid;
+  assert.ok(getuid);
+  const uid = getuid.call(process);
+  for (const [foreign, path, action] of [
+    [1, real, /^Review the files in .*set AGENT_EVIDENCE_CONFIG to that file\.$/u],
+    [2, join(real, "custom.json"), /^mv -- \S+ \S+\.foreign, then review it/u],
+  ] as const) {
+    // Files owned by another user need root to create; report one as foreign.
+    let calls = 0;
+    process.getuid = () => (++calls === foreign ? uid + 1 : uid);
+    try {
+      refuse(path, undefined, /is owned by another user/u, action);
+    } finally {
+      process.getuid = getuid;
+    }
+  }
 });
