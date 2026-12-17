@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 
 const BLOCK_BYTES = 16 * 1024;
-const DEFAULT_PATTERN_BYTES = 4 * 1024;
+export const DEFAULT_PATTERN_BYTES = 4 * 1024;
 const DEFAULT_ALTERNATIVE =
   "Drop the file from the submission or keep it ephemeral in the worktree.";
 

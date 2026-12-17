@@ -1,5 +1,5 @@
 import { DECRYPT } from "./alternatives.ts";
-import type { ContentRule } from "./policy.ts";
+import { DEFAULT_PATTERN_BYTES, type ContentRule } from "./policy.ts";
 
 const QUOTE_BYTES = 256;
 
@@ -46,13 +46,18 @@ function bulkStatement(text: string, tokens: RegExp, head: string): boolean {
   return false;
 }
 
-function isCredential(value: string, complete: boolean): boolean {
+function isCredential(value: string, complete: boolean, canRecheck = false): boolean {
   // A window can end inside a placeholder. Recheck the token in the overlap.
   if (!complete && value.startsWith("<") && !value.includes(">")) return false;
+  if (value.startsWith("$")) {
+    if (complete) return !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u.test(value);
+    // Defer only while the URI start will survive in the next window.
+    return !canRecheck || !/^\$(?:\{(?:[A-Za-z_][A-Za-z0-9_]*\}?)?)?$/u.test(value);
+  }
   return value.length > 0 && !/^<[^<>\s]+>$/u.test(value);
 }
 
-function parameterCredential(uri: string, complete: boolean): boolean {
+function parameterCredential(uri: string, complete: boolean, canRecheck: boolean): boolean {
   const query = uri.indexOf("?");
   const fields = /[?&;]password=/giu;
   for (let field = fields.exec(uri); field; field = fields.exec(uri)) {
@@ -62,7 +67,7 @@ function parameterCredential(uri: string, complete: boolean): boolean {
     const terminator = jdbc ? /[&;]/gu : /&/gu;
     terminator.lastIndex = start;
     const end = terminator.exec(uri)?.index ?? uri.length;
-    if (isCredential(uri.slice(start, end), complete || end < uri.length)) return true;
+    if (isCredential(uri.slice(start, end), complete || end < uri.length, canRecheck)) return true;
   }
   return false;
 }
@@ -79,7 +84,7 @@ function databaseCredential(text: string, _offset: number, final: boolean): bool
   // whitespace for URI boundaries so Latin-1 windows preserve UTF-8 bytes.
   const stops = /[@\t\n\v\f\r ]/gu;
   let stop = -1;
-  while (schemes.exec(text)) {
+  for (let scheme = schemes.exec(text); scheme; scheme = schemes.exec(text)) {
     const start = schemes.lastIndex;
     if (at >= 0) {
       if (at < start) at = text.indexOf("@", start);
@@ -98,7 +103,8 @@ function databaseCredential(text: string, _offset: number, final: boolean): bool
     if (hasParameters && start >= checkedUntil) {
       const uri = /^[^\t\n\v\f\r #]*/u.exec(text.slice(start))?.[0] ?? "";
       checkedUntil = start + uri.length;
-      if (parameterCredential(uri, final || checkedUntil < text.length)) return true;
+      const canRecheck = text.length - scheme.index <= DEFAULT_PATTERN_BYTES;
+      if (parameterCredential(uri, final || checkedUntil < text.length, canRecheck)) return true;
     }
   }
   return false;
@@ -134,8 +140,8 @@ export const textRules: readonly ContentRule[] = [
   // ?password=, &password= (query), or ;password= (JDBC) parameter. Userinfo
   // ends at @ or ASCII whitespace. Only @ completes a userinfo password.
   // Parameters end at &, #, ASCII whitespace, or EOF. Only JDBC also ends a value
-  // at a semicolon. Exempt only empty values and whole <...> documentation
-  // tokens. Keep every databaseUris row green when changing these delimiters.
+  // at a semicolon. Exempt only empty values and whole <...> or ${NAME} tokens.
+  // Keep every databaseUris row green when changing these delimiters.
   {
     id: "content.database-uri",
     alternative: "Redact the database credentials and submit the sanitized file.",
