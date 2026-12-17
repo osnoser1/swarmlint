@@ -1,6 +1,12 @@
+import { Buffer } from "node:buffer";
 import { existsSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
+import {
+  composePolicies,
+  createCoreSensitivityPolicy,
+  createSensitivityPolicy,
+} from "./src/evidence/guard/index.ts";
 import {
   atomicWrite,
   fingerprint,
@@ -15,6 +21,68 @@ import {
   ToolError,
   withMaintenanceLock,
 } from "./src/shared/index.ts";
+import { allowedMedia, databaseUris, paths, signatures } from "./src/test/guard-fixtures.ts";
+
+// Check the sensitivity guard with the same tables as the Node tests.
+function probeGuard(): void {
+  const guard = composePolicies(
+    createCoreSensitivityPolicy(),
+    createSensitivityPolicy({
+      pathRules: [],
+      contentRules: [{ id: "probe.marker", matches: (window) => window.includes("custom marker") }],
+    }),
+  );
+
+  for (const [ruleId, positive, negative] of paths) {
+    const decision = guard.inspectPath(positive);
+    if (decision.ok || decision.ruleId !== ruleId || !guard.inspectPath(negative).ok)
+      throw new Error("Check native sensitivity path rule " + ruleId + " on " + positive + ".");
+  }
+
+  for (const [ruleId, positive, negative, atStart] of signatures) {
+    const inspector = guard.inspector("artifact");
+    if (!atStart) inspector.update(Buffer.alloc(16 * 1024 - 1, 32));
+    const signature = Buffer.from(positive, "latin1");
+    inspector.update(signature.subarray(0, 1));
+    inspector.update(signature.subarray(1));
+    const decision = inspector.finish();
+    const allowed = guard.inspector("artifact");
+    allowed.update(Buffer.from(negative, "latin1"));
+    if (decision.ok || decision.ruleId !== ruleId || !allowed.finish().ok)
+      throw new Error(
+        "Check native sensitivity content rule " + ruleId + " on " + JSON.stringify(positive) + ".",
+      );
+  }
+
+  for (const [expected, uri] of databaseUris) {
+    const inspector = guard.inspector("uri.log");
+    const bytes = Buffer.from(uri, "latin1");
+    inspector.update(Buffer.alloc(16 * 1024 - bytes.length + 1, 32));
+    inspector.update(bytes.subarray(0, bytes.length - 1));
+    inspector.update(bytes.subarray(bytes.length - 1));
+    const result = inspector.finish();
+    if (expected === "accept" ? !result.ok : result.ok || result.ruleId !== "content.database-uri")
+      throw new Error("Check native database URI decision for " + JSON.stringify(uri) + ".");
+  }
+
+  for (const [extension, header] of allowedMedia) {
+    const media = guard.inspector("visual." + extension);
+    media.update(Buffer.from(header, "latin1"));
+    if (!media.finish().ok) throw new Error("Allow native media header " + extension + ".");
+  }
+
+  const marker = guard.inspector("notes");
+  marker.update(Buffer.from("custom marker"));
+  const markerDecision = marker.finish();
+  if (markerDecision.ok || markerDecision.ruleId !== "probe.marker")
+    throw new Error("Check native consumer sensitivity rules.");
+
+  const archive = guard.inspector("archive");
+  archive.update(Buffer.from([0xfd, 0x37]));
+  const rejection = archive.update(Buffer.from([0x7a, 0x58, 0x5a, 0x00]));
+  if (!rejection || rejection.ruleId !== "content.archive.xz")
+    throw new Error("Check early native sensitivity refusal.");
+}
 
 // Modes: <root> exercises the runtime; contend <lock> expects LOCK_BUSY;
 // hold <lock> <ready> <release> keeps the lock until <release> exists.
@@ -61,4 +129,5 @@ if (mode === "contend") {
   const swept = sweepReceipts(dir);
   if (!second.replay || second.data !== "ok" || swept.removed !== 0 || swept.unreadable.length > 0)
     throw new Error("Check native receipt persistence.");
+  probeGuard();
 }
