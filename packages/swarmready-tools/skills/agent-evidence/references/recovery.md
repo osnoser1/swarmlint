@@ -6,7 +6,7 @@ Read `error.nextAction` for the affected path or command. The table omits the `E
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | USAGE, CONFIG                                                        | Correct the indicated argument or setting before retrying.                                                   |
 | UNSUPPORTED_OS, UNSUPPORTED_FILESYSTEM, UNSAFE_ROOT, DEVICE_MISMATCH | Use Linux or macOS and a private local root outside Git, with all store directories on one device.           |
-| RESTRICTED                                                           | Submit a sanitized copy or omit the file.                                                                    |
+| RESTRICTED                                                           | Follow the rule's guidance in `nextAction`. If none is available, submit a sanitized copy or omit the file.  |
 | INVALID_INPUT, RUN_TOO_LARGE                                         | Stage stable regular files under one base and split large inputs. For extraction choose a fresh destination. |
 | RUN_NOT_FOUND, PIN_NOT_FOUND                                         | Check the host, repo and ID against the original response. Regenerate expired evidence.                      |
 | INVALID_RUN                                                          | Read `data.issues` when available. Restore trusted bytes or regenerate and cite a new ref.                   |

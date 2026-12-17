@@ -21,6 +21,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { ToolError } from "../shared/index.ts";
+import { SANITIZE_OR_OMIT } from "./guard/alternatives.ts";
 import { cancelled, flush, present, refuse, subdir, type Probes } from "./layout.ts";
 import { locked } from "./reservation.ts";
 import type { Inspection, EvidenceManifestV2, StoreConfig } from "./types.ts";
@@ -317,7 +318,7 @@ function inspect(ctx: Ingest, key: string, decision: Inspection) {
   const error = new ToolError(
     "EVIDENCE_RESTRICTED",
     "Sensitive evidence refused: " + key + " (" + decision.ruleId + ").",
-    "Submit a sanitized copy or omit the file.",
+    decision.alternative || SANITIZE_OR_OMIT,
   );
   error.name = "RestrictedEvidenceError";
   throw Object.assign(error, { file: key, ruleId: decision.ruleId, sourcePath: source ?? null });

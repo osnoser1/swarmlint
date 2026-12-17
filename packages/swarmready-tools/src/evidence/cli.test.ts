@@ -59,6 +59,7 @@ void test("custom policies extend the core policy for configured and existing st
   const base = mkdtempSync(join(tmpdir(), "evidence-cli-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   writeFileSync(join(base, "report.txt"), "Consumer-only sample");
+  writeFileSync(join(base, "approval.txt"), "Consumer-only sample");
   writeFileSync(join(base, ".env"), "fixture");
   const repo = "sample/project";
   const config = {
@@ -80,7 +81,10 @@ void test("custom policies extend the core policy for configured and existing st
               version: 1,
               file,
               ruleId: "consumer",
-              alternative: "Redact the sample.",
+              alternative:
+                file === "approval.txt"
+                  ? "Use --allow-sensitive with <why>."
+                  : "Redact the sample.",
             };
           },
         };
@@ -100,10 +104,16 @@ void test("custom policies extend the core policy for configured and existing st
   );
 
   for (const options of [{ config }, { store }]) {
-    const result = await runEvidenceCli([...put, "report.txt"], options);
-    assert.equal(result.exitCode, 1);
-    assert.equal(result.envelope.error?.code, code);
-    assert.match(result.envelope.error?.message ?? "", /\(consumer\)/u);
+    for (const [file, nextAction] of [
+      ["report.txt", "Submit a sanitized copy or omit the file. Redact the sample."],
+      ["approval.txt", "Submit a sanitized copy or omit the file."],
+    ] as const) {
+      const result = await runEvidenceCli([...put, file], options);
+      assert.equal(result.exitCode, 1);
+      assert.equal(result.envelope.error?.code, code);
+      assert.match(result.envelope.error?.message ?? "", /\(consumer\)/u);
+      assert.equal(result.envelope.error?.nextAction, nextAction);
+    }
   }
   const core = await runEvidenceCli([...put, ".env"], { config });
   assert.equal(core.exitCode, 1);
@@ -150,7 +160,10 @@ void test("the built-in CLI and a named runner offer safe restricted-file recove
   });
   const envelope = JSON.parse(builtIn.stdout) as typeof runner.envelope;
   assert.equal(envelope.error?.code, "EVIDENCE_RESTRICTED");
-  assert.equal(envelope.error.nextAction, "Submit a sanitized copy or omit the file.");
+  assert.equal(
+    envelope.error.nextAction,
+    "Drop the file from the submission or keep it ephemeral in the worktree.",
+  );
   assert.equal(runner.exitCode, 1);
   assert.equal(runner.envelope.command, "sample evidence put");
   assert.deepEqual(runner.envelope.error, envelope.error);

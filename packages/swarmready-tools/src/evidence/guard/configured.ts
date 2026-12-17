@@ -1,4 +1,5 @@
-import type { SensitivityConfig, SensitivityPolicy } from "../types.ts";
+import type { Inspection, SensitivityConfig, SensitivityPolicy } from "../types.ts";
+import { SANITIZE_OR_OMIT } from "./alternatives.ts";
 import { createSensitivityPolicy, type ContentRule } from "./policy.ts";
 
 export function pattern(source: string): RegExp {
@@ -65,16 +66,35 @@ export function adapt(guard: import("./policy.ts").SensitivityPolicy): Sensitivi
     },
   };
 }
-export function addPolicy(base: SensitivityPolicy, extra?: SensitivityPolicy): SensitivityPolicy {
+function consumerAlternative(result: Inspection): Inspection {
+  if (result?.ok !== false) return result;
+  const text = (result.alternative || "").trim();
+  // Admit plain prose without shell syntax or the approval flag.
+  const safe = /^[\p{L}\p{M}\p{N} .,’–-]+$/u.test(text) && !text.includes("--allow-sensitive");
+  return {
+    ok: false,
+    version: result.version,
+    file: result.file,
+    ruleId: result.ruleId,
+    alternative: safe ? SANITIZE_OR_OMIT + " " + text : "",
+  };
+}
+
+export function addPolicy(
+  base: SensitivityPolicy,
+  extra?: SensitivityPolicy,
+  consumer = false,
+): SensitivityPolicy {
   if (!extra) return base;
+  const format = consumer ? consumerAlternative : (decision: Inspection) => decision;
   return {
     inspectPath(path) {
       const result = base.inspectPath(path);
-      return result?.ok === false ? result : extra.inspectPath(path);
+      return result?.ok === false ? result : format(extra.inspectPath(path));
     },
     inspectSourcePath(path) {
       const result = base.inspectSourcePath?.(path);
-      return result?.ok === false ? result : extra.inspectSourcePath?.(path);
+      return result?.ok === false ? result : format(extra.inspectSourcePath?.(path));
     },
     inspector(path) {
       const first = base.inspector(path);
@@ -82,11 +102,11 @@ export function addPolicy(base: SensitivityPolicy, extra?: SensitivityPolicy): S
       return {
         update(chunk) {
           const result = first.update(chunk);
-          return result?.ok === false ? result : second.update(chunk);
+          return result?.ok === false ? result : format(second.update(chunk));
         },
         finish() {
           const result = first.finish();
-          return result?.ok === false ? result : second.finish();
+          return result?.ok === false ? result : format(second.finish());
         },
       };
     },

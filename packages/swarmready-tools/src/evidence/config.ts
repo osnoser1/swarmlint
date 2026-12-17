@@ -497,7 +497,7 @@ export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
   const guard = createCoreSensitivityPolicy();
   const core = adapt(guard);
   core.inspectSourcePath = (source) => guard.inspectPath(relative("/", source));
-  const combined = addPolicy(addPolicy(core, policy), sensitivityPolicy);
+  const combined = addPolicy(addPolicy(core, policy, true), sensitivityPolicy, true);
   result.policy = shared ? addPolicy(combined, configured(shared)) : combined;
   // scriptc copies an object on a typed assignment, so write only through
   // result above and read only through config below.

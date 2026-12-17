@@ -1,7 +1,7 @@
 ---
 package: swarmready-tools
-bump: patch
-section: Fixed
+bump: minor
+section: Changed
 ---
 
-- Direct restricted evidence submissions to sanitize or omit the file and scope consumer path rules to the stored key.
+- Scope consumer path rules to the stored key and preserve rule-specific recovery guidance for restricted evidence.

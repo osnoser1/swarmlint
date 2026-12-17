@@ -35,10 +35,10 @@ the run and `extract` for writable copies outside the store.
 Read operations report storage failures as `ToolError` with an `EVIDENCE_*`
 code and a `nextAction`. Producer errors can propagate unchanged. Writes can
 surface shared errors such as `UNREADABLE_RECORD` or `UNSUPPORTED_RECORD`.
-Policy refusals use `EVIDENCE_RESTRICTED` and direct the caller to submit a
-sanitized copy or omit the file. A manual single-file override requires the
-owner's explicit approval for that specific file. Cite the approval in the
-reason recorded in the manifest.
+Policy refusals use `EVIDENCE_RESTRICTED` and give the rule's recovery guidance
+where available. The fallback is to submit a sanitized copy or omit the file.
+A manual single-file override requires the owner's explicit approval for that
+specific file. Cite the approval in the reason recorded in the manifest.
 
 The core sensitivity guard exempts database URI passwords whose entire value
 is a `<...>` documentation placeholder or a `${NAME}` reference, with `NAME`

@@ -453,7 +453,7 @@ void test("the core path guard sees put source directories that the stored path 
     code: "EVIDENCE_RESTRICTED",
     name: "RestrictedEvidenceError",
     ruleId: "path.secrets",
-    nextAction: "Submit a sanitized copy or omit the file.",
+    nextAction: "Drop the file from the submission or keep it ephemeral in the worktree.",
   };
   await assert.rejects(store.putFiles({ ...options, base: secrets }, ["api-token"]), {
     ...refusal,
@@ -885,7 +885,7 @@ void test("a returned policy refusal stops reuse of already stored bytes", async
     code: "EVIDENCE_RESTRICTED",
     file: "nested/file",
     ruleId: "restricted",
-    nextAction: "Submit a sanitized copy or omit the file.",
+    nextAction: "Submit redacted text.",
   });
   assert.equal(readdirSync(join(base, "runs")).length, 1);
 });
@@ -927,7 +927,7 @@ void test("a guard-shaped policy is accepted and an early update refusal stops t
     code: "EVIDENCE_RESTRICTED",
     file: "nested/file",
     ruleId: "token",
-    nextAction: "Submit a sanitized copy or omit the file.",
+    nextAction: "Redact it.",
   });
   assert.equal(finished, false);
   assert.equal(existsSync(join(base, "runs")) ? readdirSync(join(base, "runs")).length : 0, 0);
