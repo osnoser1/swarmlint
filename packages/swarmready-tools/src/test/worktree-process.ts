@@ -14,20 +14,20 @@ import {
 export { default as childProcess, execFileSync, spawn } from "node:child_process";
 export type { SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
 
-export function inspectGit(cwd: string, args: string[], ceiling?: string): Buffer {
-  return readGit(requireProgram(testGit()), cwd, args, ceiling);
+export async function inspectGit(cwd: string, args: string[], ceiling?: string): Promise<Buffer> {
+  return readGit(requireProgram(await testGit()), cwd, args, ceiling);
 }
 
-export function inspectRemote(cwd: string, args: string[], timeout: number): Promise<Buffer> {
-  return readRemote(requireProgram(testGit()), cwd, args, timeout);
+export async function inspectRemote(cwd: string, args: string[], timeout: number): Promise<Buffer> {
+  return readRemote(requireProgram(await testGit()), cwd, args, timeout);
 }
 
-export function inspectGithub(args: string[], timeout: number): Promise<string> {
-  return readGithub(requireProgram(resolveProgram("gh")), args, timeout);
+export async function inspectGithub(args: string[], timeout: number): Promise<string> {
+  return readGithub(requireProgram(await resolveProgram("gh")), args, timeout);
 }
 
 export { gitProgram as pickGit, resolveProgram as pickProgram } from "../worktree/git-program.ts";
 
-export function testGit(): ResolvedProgram | undefined {
+export async function testGit(): Promise<ResolvedProgram | undefined> {
   return withGitSelection(gitProgram);
 }

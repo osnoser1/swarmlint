@@ -7,6 +7,7 @@ import { protectTransports } from "../worktree/git.ts";
 import { ignoredFlags, ignoredOption } from "../worktree/ignored-policy.ts";
 import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
 import { hasUserinfo } from "../worktree/remote-url.ts";
+import { closeInherited } from "../worktree/supervise-process.ts";
 
 export const schema = {
   name: "worktree",
@@ -113,6 +114,9 @@ export async function run([command, ...args]: string[], json = true): Promise<un
   checkIndex();
   if (command === "contract" && !args.length) return contract();
   if (command !== "inventory") usage();
+  // Native spawn passes through caller descriptors. A stalled Git must never
+  // keep a caller pipe open after the inventory command has returned.
+  if (process.argv[0] === "scriptc") closeInherited();
   const cleanup = protectTransports();
   try {
     const rows = await inventory(parseOptions(args));

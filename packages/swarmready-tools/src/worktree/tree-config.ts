@@ -10,8 +10,8 @@ export interface TreeConfig {
 
 // The pinned fsmonitor setting guarantees a match even without repository options.
 // Read each linked checkout separately so config.worktree and includes apply.
-export function readTreeConfig(git: GitInspection, target: string): TreeConfig {
-  const bytes = git(target, [
+export async function readTreeConfig(git: GitInspection, target: string): Promise<TreeConfig> {
+  const bytes = await git(target, [
     "config",
     "--null",
     "--path",

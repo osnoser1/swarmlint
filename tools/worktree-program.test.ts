@@ -106,3 +106,26 @@ void test("unrelated tools can define their own gitProgram", () => {
     [],
   );
 });
+
+for (const name of [
+  "realpathSync",
+  "accessSync",
+  "statSync",
+  "spawnSync",
+  "execFileSync",
+  "execSync",
+]) {
+  void test("WL-stalled-fuse rejects " + name + " outside git.ts", () => {
+    const module =
+      name.startsWith("exec") || name === "spawnSync" ? "node:child_process" : "node:fs";
+    for (const source of [
+      "import { " + name + ' as call } from "' + module + '"; call(path)',
+      'import * as fs from "' + module + '"; fs["' + name + '"](path)',
+      "const { " + name + ': call } = await import("' + module + '"); call(path)',
+    ]) {
+      const errors = checkProgramImports(new Map([[probe, source]]));
+      assert.ok(errors.some((message) => message.includes("supervised async runner")));
+      assert.deepEqual(checkProgramImports(new Map([["worktree/git.ts", source]])), []);
+    }
+  });
+}

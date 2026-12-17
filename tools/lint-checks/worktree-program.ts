@@ -9,6 +9,14 @@ import { repositoryRoot, runCommand } from "../git.ts";
 const src = "packages/swarmready-tools/src";
 const blocked = new Set(["module", "worker_threads", "vm"]);
 const launcher = "worktree/git.ts";
+const blocking = new Set([
+  "realpathSync",
+  "accessSync",
+  "statSync",
+  "spawnSync",
+  "execSync",
+  "execFileSync",
+]);
 const loaders = new Set(["createRequire", "getBuiltinModule", "binding", "Bun"]);
 
 // A consumer may use launch results, but must not expose the launcher
@@ -117,6 +125,23 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     function checkKey(key: Node) {
       const name =
         key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : undefined;
+      if (
+        (file.startsWith("worktree/") || file === "tools/worktree.ts") &&
+        file !== launcher &&
+        !(file === "worktree/linux-process.ts" && name === "statSync") &&
+        typeof name === "string" &&
+        blocking.has(name)
+      )
+        problems.add(
+          src +
+            "/" +
+            file +
+            ":" +
+            source.slice(0, key.start).split("\n").length +
+            ": swarmready-lint(worktree-program): Use the supervised async runner in worktree/git.ts for " +
+            name +
+            ".",
+        );
       if (typeof name === "string" && loaders.has(name)) offsets.add(key.start);
     }
     new Visitor({

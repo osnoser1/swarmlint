@@ -4,12 +4,12 @@ import { verified } from "../identity.ts";
 export const gate: Gate = {
   order: 40,
   reasons: ["unreadable-git-identity"],
-  check(context) {
+  async check(context) {
     const { entry, candidate, identityNext, common, git } = context;
     const failure = { reason: "unreadable-git-identity", next: identityNext };
     if (candidate === undefined) return failure;
     try {
-      const admin = verified(entry, candidate, common, git);
+      const admin = await verified(entry, candidate, common, git);
       if (admin === false) return failure;
       context.admin = admin;
       return undefined;

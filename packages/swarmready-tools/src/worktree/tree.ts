@@ -11,14 +11,14 @@ export function treeGate(
   return {
     order,
     reasons,
-    check(context) {
+    async check(context) {
       const { target, git, retry, admin } = context;
       const incomplete = { reason: "inspection-incomplete", next: retry };
       if (target === undefined || admin === undefined) return incomplete;
       try {
-        context.treeConfig ??= readTreeConfig(git, target);
+        context.treeConfig ??= await readTreeConfig(git, target);
         const treeConfig = context.treeConfig;
-        return check({
+        return await check({
           ...context,
           target,
           admin,

@@ -1,7 +1,7 @@
 import { closeSync, openSync, readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { inspectionPath, requireProgram, resolveProgram } from "./git-program.ts";
+import { scannerProgram } from "./git-program.ts";
 import { observe } from "./git.ts";
 import { lexical, parseMounts, mountMatcher, type Match, type Table } from "./mounts.ts";
 import type { View } from "./observation.ts";
@@ -26,11 +26,7 @@ function privatePath(target: string) {
   for (let path = target; path !== "/"; path = dirname(path)) {
     const s = statSync(path);
     if (s.uid !== owner || (s.mode & 0o011) !== 0) continue;
-    const acl = observe(
-      requireProgram(resolveProgram("getfacl", inspectionPath)),
-      ["-cp", "--", path],
-      2000,
-    );
+    const acl = observe(scannerProgram("getfacl"), ["-cp", "--", path], 2000);
     if (/^user::[rwx-]{3}\ngroup::[rwx-]{3}\nother::[rwx-]{3}\n+$/u.test(acl.output)) return true;
   }
   return false;

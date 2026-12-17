@@ -23,13 +23,12 @@ import { test, type TestContext } from "node:test";
 
 import { createEvidenceStore, type EvidenceRef, type Retention } from "../evidence/index.ts";
 import { isolateEvidenceConfig } from "../test/evidence-env.ts";
-import { childProcess, execFileSync, inspectGit, testGit } from "../test/worktree-process.ts";
+import { execFileSync, inspectGit } from "../test/worktree-process.ts";
 import { run } from "../tools/worktree.ts";
 import { exported, missingStore } from "./export-proof.ts";
 import type { EvidenceAdapter } from "./export-proof.ts";
 import type { Options } from "./gate.ts";
 import { inspectIgnored } from "./gates/ignored.ts";
-import { programPath, requireProgram } from "./git-program.ts";
 import { inventory } from "./inventory.ts";
 
 isolateEvidenceConfig();
@@ -443,31 +442,16 @@ void test("WL-unknown-ignored-limit keeps a failed or late ignored listing", asy
 
 void test("WL-unknown-ignored-limit rejects incomplete output from the selected Git", async (t) => {
   const { listing } = fixture(t);
-  const git = programPath(requireProgram(testGit()));
-  for (const failure of [
-    { error: new Error("timeout") },
-    { status: 1 },
-    { status: null, signal: "SIGKILL" },
-  ]) {
-    const launch = t.mock.method(childProcess, "spawnSync", () => ({
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-      status: 0,
-      ...failure,
-    }));
-    syncBuiltinESMExports();
-    try {
-      assert.equal((await listing())?.reason, "ignored-inspection-failed");
-      const args = launch.mock.calls[0]?.arguments;
-      assert.ok(args);
-      assert.equal(args[0], git);
-      const options = args[2];
-      assert.equal(options?.timeout, 2000);
-      assert.equal(options.killSignal, "SIGKILL");
-    } finally {
-      t.mock.restoreAll();
-      syncBuiltinESMExports();
-    }
+  const bin = mkdtempSync(join(tmpdir(), "ignored-git-"));
+  const original = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = original;
+    rmSync(bin, { recursive: true, force: true });
+  });
+  process.env.PATH = bin + ":" + original;
+  for (const failure of ["exit 1", "kill -KILL $$", "echo incomplete >&2"]) {
+    writeFileSync(join(bin, "git"), "#!/bin/sh\n" + failure + "\n", { mode: 0o755 });
+    assert.equal((await listing())?.reason, "ignored-inspection-failed");
   }
 });
 
