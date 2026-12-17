@@ -1,5 +1,5 @@
-import { scannerProgram, runtimeProgram } from "./git-program.ts";
-import { observe } from "./git.ts";
+import { runtimeProgram } from "./git-program.ts";
+import { scanTool } from "./git.ts";
 import { linuxPaths } from "./linux-process.ts";
 import type { Match } from "./mounts.ts";
 import { closeInherited, superviseProcess, type Descriptors } from "./supervise-process.ts";
@@ -13,7 +13,7 @@ export interface View {
 }
 function macTool([name, ...args]: string[], timeout: number) {
   if (name !== "/bin/ps" && name !== "/usr/sbin/lsof") throw new Error("Unknown scanner");
-  return observe(scannerProgram(name), args, timeout);
+  return scanTool(name, args, timeout);
 }
 export function macPaths(run: typeof macTool = macTool, inspector?: number): View {
   const ps = run(["/bin/ps", "-A", "-o", "pid="], 5000);

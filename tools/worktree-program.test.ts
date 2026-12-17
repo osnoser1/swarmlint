@@ -29,6 +29,7 @@ for (const [name, source] of Object.entries({
   satisfies:
     'import { inspectGit } from "./git.ts"; export const run = inspectGit satisfies Function;',
   outside: 'import "../../../../packages/swarmready/src/config-ratchet/git.ts";',
+  namedMember: 'import {inspectGit} from "./git.ts"; export const call=inspectGit.call;',
   constant: 'import { inspectGit } from "./git.ts"; export const run = inspectGit;',
   object: 'import { inspectGit } from "./git.ts"; export const api = { inspectGit };',
   defaultObject: 'import { inspectGit } from "./git.ts"; export default { run: inspectGit };',
@@ -80,6 +81,8 @@ void test("worktree code can import the launcher directly", () => {
 });
 
 for (const [name, source] of Object.entries({
+  unrelatedSpread:
+    'import {inspectGit} from "./git.ts"; export function list(...paths){return join(...paths);} ',
   fixed:
     'import { inspectGit } from "./git.ts"; export function readHead(p, repo) { return inspectGit(p, repo, ["rev-parse", "HEAD"]); }',
   arrow:
@@ -127,5 +130,51 @@ for (const name of [
       assert.ok(errors.some((message) => message.includes("supervised async runner")));
       assert.deepEqual(checkProgramImports(new Map([["worktree/git.ts", source]])), []);
     }
+  });
+}
+
+for (const [name, source, file = probe] of [
+  ["barrel", 'export { realpathSync as r } from "node:fs"'],
+  [
+    "helper",
+    'import { accessSync } from "fs"; export const check = accessSync',
+    "shared/helper.ts",
+  ],
+  ["shared barrel", 'export { statSync as s } from "node:fs"', "shared/helper.ts"],
+  [
+    "scanner alias",
+    'import {statSync} from "fs"; export const s=statSync',
+    "worktree/linux-process.ts",
+  ],
+  [
+    "scanner wrapper",
+    'import {statSync} from "fs"; export const s=p=>statSync(p)',
+    "worktree/linux-process.ts",
+  ],
+  ["template", 'import * as fs from "fs"; fs[`statSync`](p)'],
+  ["concatenation", 'import * as fs from "fs"; fs["stat"+"Sync"](p)'],
+  ["key", 'import * as fs from "fs"; fs[k](p)'],
+  ["computed pattern", 'import * as fs from "fs"; const {["stat"+"Sync"]:s}=fs'],
+  ["reflection", 'import * as fs from "fs"; Reflect.get(fs, "accessSync")'],
+  ["default", 'import fs from "fs"; fs.realpathSync(p)'],
+  ["default pattern", 'import fs from "fs"; const {realpathSync:r}=fs'],
+  ["dynamic", 'const fs=await import("node:fs"); fs[k](p)'],
+  ["require sync", 'require("child_process").spawnSync("git")'],
+  ["require async", 'require("child_process").spawn("git")'],
+  ["require computed", 'require("child_process")[k]("git")'],
+  ["builtin", '(process as any)["getBuiltin"+"Module"]("node:child_process")[k]()'],
+  ["observe", 'import {observe as run} from "./git.ts"'],
+  ["exists", 'import {existsSync} from "fs"'],
+  ["promises", 'import {realpath} from "node:fs/promises"'],
+  ["tool entry", 'import {accessSync} from "node:fs"', "tools/worktree.ts"],
+  ["scanner access", 'import {accessSync} from "node:fs"', "worktree/linux-process.ts"],
+  ["launcher barrel", 'export * from "./git.ts"'],
+  ["launcher namespace", 'import * as runner from "./git.ts"; runner[k]()'],
+  ["fs promises namespace", 'import * as fs from "fs/promises"; fs[k](p)'],
+] as const) {
+  void test("WL-stalled-fuse rejects " + name, () => {
+    const files = new Map<string, string>([[file, source]]);
+    if (file === "shared/helper.ts") files.set(probe, 'import "../shared/helper.ts"');
+    assert.ok(checkProgramImports(files).length > 0);
   });
 }

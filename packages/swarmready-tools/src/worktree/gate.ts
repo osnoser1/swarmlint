@@ -52,6 +52,8 @@ export interface Gate {
   check(context: Context, pass: Pass): Failure | undefined | Promise<Failure | undefined>;
 }
 export interface Pass {
+  storage?: Map<string, Promise<string>>;
+  verified?: Promise<Map<Context, string>>;
   mountPoints?: Promise<string[]>;
   candidates: Context[];
   remoteResults?: Promise<Map<Context, Failure>>;

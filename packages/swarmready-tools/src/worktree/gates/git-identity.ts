@@ -1,16 +1,17 @@
 import type { Gate } from "../gate.ts";
-import { verified } from "../identity.ts";
+import { verifyBatch } from "../identity.ts";
 
 export const gate: Gate = {
   order: 40,
   reasons: ["unreadable-git-identity"],
-  async check(context) {
-    const { entry, candidate, identityNext, common, git } = context;
+  async check(context, pass) {
+    const { candidate, identityNext } = context;
     const failure = { reason: "unreadable-git-identity", next: identityNext };
     if (candidate === undefined) return failure;
     try {
-      const admin = await verified(entry, candidate, common, git);
-      if (admin === false) return failure;
+      pass.verified ??= verifyBatch(pass.candidates);
+      const admin = (await pass.verified).get(context);
+      if (admin === undefined) return failure;
       context.admin = admin;
       return undefined;
     } catch {

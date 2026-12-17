@@ -20,8 +20,11 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { execFileSync, inspectGit, testGit } from "../test/worktree-process.ts";
+import type { Context } from "./gate.ts";
 import { gates } from "./gates.generated.ts";
+import { gate as nested } from "./gates/nested-mount.ts";
 import { gate as treeWalk } from "./gates/tree-walk.ts";
+import { outside } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -607,3 +610,28 @@ void test("WL-nested-repository tree walk sees the physical path of an aliased r
     gates.splice(0, gates.length, ...previous);
   }
 });
+
+void test("WL-stalled-fuse realpath rejects non-UTF8 link targets", async (t) => {
+  const { root } = fixture(t);
+  const raw = Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]);
+  mkdirSync(raw);
+  const link = join(root, "link");
+  symlinkSync(raw, link);
+  await assert.rejects(outside("real", link));
+});
+
+void test(
+  "WL-stalled-fuse nested mount errors keep and sibling prefixes pass",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const context = { candidate: { target: "/repo", admin: "/admin" }, retry: "retry" } as Context;
+    const check = (mountPoints: Promise<string[]>) =>
+      nested.check(context, { mountPoints, candidates: [context] });
+    assert.deepEqual(await check(Promise.reject(new Error("mountinfo"))), {
+      reason: "inspection-incomplete",
+      next: "retry",
+    });
+    assert.equal(await check(Promise.resolve(["/repo2", "/admin-copy"])), undefined);
+    assert.equal((await check(Promise.resolve(["/repo/sub"])))?.reason, "nested-mount");
+  },
+);

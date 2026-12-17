@@ -6,6 +6,7 @@ import { readOptional } from "../shared/files.ts";
 import { shellQuote } from "../shared/output.ts";
 import {
   inspectionPath,
+  scannerProgram,
   programPath,
   runtimeProgram,
   shellProgram,
@@ -156,7 +157,7 @@ export function superviseNode(
     shellProgram(),
     [
       "-c",
-      'exec /usr/bin/env -i LC_ALL=C "$@"',
+      'exec /usr/bin/env -i -- LC_ALL=C "$@"',
       "identity",
       programPath(node),
       "-e",
@@ -301,7 +302,14 @@ async function run(
   const direct = (path === process.execPath || path === "/bin/sh") && cwd === "/";
   const argv = direct
     ? [...args]
-    : ["-c", 'CDPATH=; cd -P "$1" || exit 1; shift; exec "$@"', "inspection", cwd, path, ...args];
+    : [
+        "-c",
+        'CDPATH=; cd -P -- "$1" || exit 1; shift; exec "$@"',
+        "inspection",
+        isAbsolute(cwd) ? cwd : process.cwd() + "/" + cwd,
+        path,
+        ...args,
+      ];
   const launch: Launch = { env };
   // Only status needs a diagnostic to distinguish a failed clean filter.
   if (args.includes("status") && !native && options !== undefined) launch.diagnostic = "";
@@ -345,7 +353,9 @@ export async function adapter(
 }
 
 export const ioFlag = "--worktree-read";
-type Read = "mounts" | "program" | "record" | "real" | "storage" | "identity";
+type Read = "mounts" | "program" | "record" | "real" | "storage" | "identity" | "paths" | "inodes";
+// Node runs this same function inline. Keep its dependencies limited to the
+// injected builtins so source and compiled workers need no module loader.
 function readOutside([op, path, search]: string[]): string {
   if (path === undefined || path === "") throw new Error("Missing inspection path");
   if (op === "program") {
@@ -367,7 +377,20 @@ function readOutside([op, path, search]: string[]): string {
     return "";
   }
   if (op === "mounts") return readFileSync("/proc/self/mountinfo", "latin1");
-  if (op === "record") return readOptional(path) ?? "";
+  if (op === "paths" || op === "inodes") {
+    const paths: unknown = JSON.parse(path);
+    if (!Array.isArray(paths)) throw new Error("Invalid path list");
+    return JSON.stringify(
+      paths.map((item: unknown) => {
+        if (typeof item !== "string") throw new Error("Invalid path");
+        try {
+          return readOutside([op === "paths" ? "real" : "identity", item]);
+        } catch {
+          return null;
+        }
+      }),
+    );
+  }
   if (op === "real")
     return new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(
       realpathSync.native(path, { encoding: "buffer" }),
@@ -386,19 +409,47 @@ function readOutside([op, path, search]: string[]): string {
   return resolve(realpathSync(parent), ...tail);
 }
 export function writeOutside(args: string[]): void {
-  process.stdout.write(JSON.stringify(readOutside(args)));
+  if (args[1] === undefined || args[1] === "") throw new Error("Missing inspection path");
+  const result = args[0] === "record" ? (readOptional(args[1]) ?? "") : readOutside(args);
+  process.stdout.write(JSON.stringify(result));
 }
-const reader = "import(process.argv[1]).then(m=>m.writeOutside(process.argv.slice(2)))";
+function reader(): string {
+  return `"use strict";
+const {accessSync, constants, lstatSync, readFileSync, realpathSync, statSync}=require("node:fs");
+const {basename, dirname, isAbsolute, resolve}=require("node:path");
+const writeOutside=${Function.prototype.toString.call(readOutside)};
+const [url,op,path,search]=process.argv.slice(1);
+if(op==="record"){
+  const file=new URL(url.endsWith(".ts")?"../shared/files.ts":"../shared/files.js",url);
+  import(file).then(({readOptional})=>process.stdout.write(JSON.stringify(readOptional(path)??"")));
+}else{
+  process.stdout.write(JSON.stringify(writeOutside([op,path,search])));
+}`;
+}
 export async function outside(op: Read, path: string, search = ""): Promise<string> {
   const data = [op, path, search];
   const args =
     process.argv[0] === "scriptc"
       ? [ioFlag, ...data]
-      : ["-e", reader, "--", import.meta.url, ...data];
+      : ["-e", reader(), "--", import.meta.url, ...data];
   const bytes = await run(runtimeProgram(), args, inspectionTimeout, { LC_ALL: "C" });
   const value: unknown = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
   if (typeof value !== "string") throw new Error("Invalid inspection result");
   return value;
+}
+
+export async function outsideBatch(
+  op: "paths" | "inodes",
+  paths: string[],
+): Promise<(string | null)[]> {
+  const result: unknown = JSON.parse(await outside(op, JSON.stringify(paths)));
+  if (
+    !Array.isArray(result) ||
+    result.length !== paths.length ||
+    result.some((v: unknown) => v !== null && typeof v !== "string")
+  )
+    throw new Error("Incomplete path inspection");
+  return result as (string | null)[];
 }
 
 function transport(
@@ -466,6 +517,14 @@ export async function inspectGithub(
 }
 
 // Only the supervised process scanner uses synchronous system tools.
+export function scanTool(
+  name: Parameters<typeof scannerProgram>[0],
+  args: string[],
+  timeout: number,
+): ReturnType<typeof observe> {
+  return observe(scannerProgram(name), args, timeout);
+}
+
 export function observe(
   exe: ResolvedProgram,
   args: string[],

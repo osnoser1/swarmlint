@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, watch } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  watch,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { childProcess } from "../test/worktree-process.ts";
-import { shellProgram, runtimeProgram } from "./git-program.ts";
+import {
+  shellProgram,
+  runtimeProgram,
+  gitProgram,
+  requireProgram,
+  withGitSelection,
+} from "./git-program.ts";
 import * as runner from "./git.ts";
 
 const program = shellProgram();
@@ -23,6 +37,8 @@ for (const [site, run] of Object.entries({
   ownership: () => runner.adapter(program, ["-c", "echo '{}'"], 2000),
   mounts: () => runner.outside("mounts", "/proc/self/mountinfo"),
   admin: () => runner.outside("identity", "/"),
+  paths: () => runner.outsideBatch("paths", ["/"]),
+  inodes: () => runner.outsideBatch("inodes", ["/"]),
   identity: () => runner.superviseNode(program, "", []),
   canonical: () => runner.outside("real", "/"),
   selection: () => runner.outside("program", "sh", "/bin"),
@@ -130,3 +146,44 @@ for (const native of [true, false]) {
     },
   );
 }
+
+void test("WL-stalled-fuse unexpected PATH error stops Git selection", async (t) => {
+  const path = "/" + "a".repeat(4096) + ":/usr/bin";
+  await assert.rejects(runner.outside("program", "git", path));
+  const original = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = original;
+  });
+  process.env.PATH = path;
+  await assert.rejects(
+    withGitSelection(() => undefined),
+    /Git selection failed/u,
+  );
+});
+
+void test("WL-unknown-orchestration-owner rejects a document parsed at the deadline", async (t) => {
+  const parse = JSON.parse;
+  let expired = false;
+  t.mock.method(performance, "now", () => (expired ? 2000 : 0));
+  t.mock.method(JSON, "parse", (data: string) => {
+    if (data === "{}") expired = true;
+    return parse(data) as unknown;
+  });
+  await assert.rejects(
+    runner.adapter(program, ["-c", "printf '{}'"], 2000),
+    /Ownership inspection exceeded/u,
+  );
+});
+
+void test("WL-stalled-fuse shell treats -foo as a directory", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cwd-"));
+  const cwd = process.cwd();
+  t.after(() => {
+    process.chdir(cwd);
+    rmSync(root, { recursive: true, force: true });
+  });
+  mkdirSync(join(root, "-foo"));
+  process.chdir(root);
+  const git = requireProgram(await withGitSelection(gitProgram));
+  assert.match((await runner.inspectGit(git, "-foo", ["--version"])).toString(), /^git version/u);
+});
