@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -20,9 +19,9 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { execFileSync, inspectGit } from "../test/worktree-process.ts";
 import { run } from "../tools/worktree.ts";
 import type { Options } from "./gate.ts";
-import { inspectGit } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
 const hour = 3600000;

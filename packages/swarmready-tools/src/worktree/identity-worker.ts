@@ -1,3 +1,5 @@
+import { workerProcess } from "./git.ts";
+
 // Fixed CommonJS text that the supervised child runs with `node -e`. Only argv
 // carries data: the absolute Git executable, the common directory, then each
 // registered path, as lowercase hex of the original bytes. It reads metadata
@@ -15,9 +17,9 @@
 //   SR1 UNKNOWN i H             anything else; H is T or "-". Ends the batch.
 //   SR1 END n                   n answers were written
 // C is ENOENT or ENOTCONN. classify() is the only place that decides absence.
-export const worker = String.raw`"use strict";
-const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
+export const worker =
+  workerProcess +
+  String.raw`const fs = require("node:fs");
 const big = { bigint: true };
 const limit = 1048576n;
 // Git answers within this budget, or the batch is unknown, before the
@@ -102,10 +104,10 @@ function unclaimed(paths) {
 // Git may reject the entry the pointer names, a .git directory with a broken
 // HEAD or without commondir for example, and search above the checkout. Only
 // the directory Git itself resolves, physical path and identity, counts.
-function resolve(program, target) {
+function resolve(runGit, target) {
   const left = (deadline - process.hrtime.bigint()) / 1000000n;
   check(left > 0n);
-  const result = spawnSync(program, ["--no-optional-locks", "rev-parse", "--absolute-git-dir"], {
+  const result = runGit(["--no-optional-locks", "rev-parse", "--absolute-git-dir"], {
     cwd: target,
     env: { LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
     timeout: Number(left),
@@ -124,7 +126,7 @@ function resolve(program, target) {
     stat: fs.statSync(reported, big),
   };
 }
-function classify(value, common, program) {
+function classify(value, common, runGit) {
   let target;
   // The only proof of absence: lstat of the full registered path, or of that
   // path with /.git appended, fails with ENOENT or ENOTCONN. Every other
@@ -177,7 +179,7 @@ function classify(value, common, program) {
     // An empty or foreign directory is not an admin. Never follow a special HEAD.
     const head = admin + "/HEAD";
     read(head, fs.lstatSync(head, big));
-    const used = resolve(program, target);
+    const used = resolve(runGit, target);
     check(used.path === admin);
     same(resolved, used.stat);
     if (kind.isDirectory()) same(kind, fs.statSync(dot, big));
@@ -200,12 +202,13 @@ function emit(...fields) {
 const [git, root, ...paths] = process.argv.slice(1);
 const program = text(bytes(git));
 check(program[0] === "/");
+const runGit = gitLauncher(program);
 const common = text(bytes(root));
 check(common[0] === "/");
 let count = 0;
 for (const value of paths) {
   emit("BEGIN", count);
-  const answer = classify(value, common, program);
+  const answer = classify(value, common, runGit);
   emit(answer[0], count, ...answer.slice(1));
   count++;
   if (answer[0] === "UNKNOWN") break;

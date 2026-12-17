@@ -4,8 +4,14 @@ import { shellQuote, ToolError } from "../shared/output.ts";
 import type { Options, Context, Failure, Pass } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
-import { gitProgram } from "./git-program.ts";
-import { checkoutCeiling, inspectGit } from "./git.ts";
+import { gitProgram, requireProgram } from "./git-program.ts";
+import {
+  checkoutCeiling,
+  discoverGit,
+  inspectGit,
+  type DiscoveryQuery,
+  type GitInspection,
+} from "./git.ts";
 import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
@@ -63,7 +69,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 // Git in a checkout never looks above it for a repository, so a checkout
 // without .git cannot borrow an ancestor's admin directory.
-function scoped(git: typeof inspectGit, path: string, target: string | undefined) {
+function scoped(git: GitInspection, path: string, target: string | undefined) {
   if (target === undefined) return git;
   return (cwd: string, args: string[]) =>
     cwd === target || cwd === path ? git(cwd, args, checkoutCeiling(target)) : git(cwd, args);
@@ -75,18 +81,20 @@ type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
   next: string;
 };
 
-export async function inventory(options: Options, runner?: typeof inspectGit): Promise<Verdict[]> {
-  const program = gitProgram() ?? null;
-  const git: typeof inspectGit =
-    runner ?? ((cwd, args, ceiling) => inspectGit(cwd, args, ceiling, program));
+export async function inventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
+  const program = gitProgram();
+  const git: GitInspection =
+    runner ?? ((cwd, args, ceiling) => inspectGit(requireProgram(program), cwd, args, ceiling));
   const { repo } = options;
+  const discover = (query: DiscoveryQuery) =>
+    discoverGit(program, repo, options.cwd, query, runner);
   const gitRepo = "git -C " + shellQuote(repo);
   let entries: Registration[];
   let common: string;
   try {
-    entries = registrations(git(repo, ["worktree", "list", "--porcelain", "-z"]));
+    entries = registrations(discover("registrations"));
     // Keep the original bytes. The identity lookup compares physical paths.
-    const output = git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const output = discover("common-dir");
     if (output[output.length - 1] !== 10) throw new Error("Incomplete Git common directory");
     common = utf8.decode(realpathSync.native(output.subarray(0, -1), { encoding: "buffer" }));
   } catch {
@@ -97,13 +105,14 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
     );
   }
   const effective = { ...options, cwd: realpathSync(options.cwd) };
-  if (!validPolicy(effective, git)) delete effective.defaultBranch;
+  if (program === undefined || !validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
+  const lookup = (data: string[]) => lookupIdentities(data, program ?? null);
   const { targets, shared, identities } = resolveIdentities(
     entries,
     common,
     gitRepo,
-    options.identityLookup ?? ((data) => lookupIdentities(data, program)),
+    program === undefined ? lookup : (options.identityLookup ?? lookup),
   );
   const registeredPaths = [
     ...entries.filter((e) => e.pathValid).map((e) => e.path),
@@ -114,6 +123,7 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
     options: effective,
     common,
     git: scoped(git, entry.path, targets[index]),
+    program,
     target: targets[index],
     sharedTarget: shared[index] === true,
     candidate: identities[index]?.candidate,

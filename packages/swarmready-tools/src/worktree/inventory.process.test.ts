@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -19,6 +18,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
+
+import { execFileSync, inspectGit } from "../test/worktree-process.ts";
+import { gates } from "./gates.generated.ts";
+import { gate as treeWalk } from "./gates/tree-walk.ts";
+import { inventory } from "./inventory.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 function fixture(t: TestContext) {
@@ -194,7 +198,6 @@ void test("WL-unreadable-git-identity", async (t) => {
   assert.equal(reason(), "unreadable-git-identity");
   renameSync(saved, pointer);
   const { inventory } = await import("./inventory.ts");
-  const { inspectGit } = await import("./git.ts");
   for (const fault of ["timeout", "head"]) {
     const results = await Promise.resolve(
       inventory({ repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] }, (cwd, args) => {
@@ -329,7 +332,6 @@ void test("WL-unreadable-git-identity verifies the admin the classifier found", 
   const { repo, topic, root, git } = fixture(t);
   const { verified } = await import("./identity.ts");
   const { registrations } = await import("./registrations.ts");
-  const { inspectGit } = await import("./git.ts");
   const entry = registrations(Buffer.from(git("worktree", "list", "--porcelain", "-z")))[1];
   assert.ok(entry);
   const common = join(repo, ".git");
@@ -436,7 +438,6 @@ void test("WL-unreadable-git-identity validates every record of the listing", as
 void test("WL-unreadable-git-identity fails discovery when the listing loses one NUL", async (t) => {
   const { repo, root, git } = fixture(t);
   const { inventory } = await import("./inventory.ts");
-  const { inspectGit } = await import("./git.ts");
   const { registrations } = await import("./registrations.ts");
   const { lookupIdentities } = await import("./identity-batch.ts");
   const other = join(root, "other");
@@ -486,7 +487,7 @@ void test("WL-unreadable-git-identity fails discovery when the listing loses one
 void test("WL-unreadable-git-identity bounds Git discovery in each checkout", async (t) => {
   const { repo, root, topic, git } = fixture(t);
   const { inventory } = await import("./inventory.ts");
-  const { checkoutCeiling, inspectGit } = await import("./git.ts");
+  const { checkoutCeiling } = await import("./git.ts");
   // An idle detached checkout reaches every gate, the ones that run Git at its registered path too.
   git("-C", topic, "switch", "--detach");
   const options = {
@@ -561,4 +562,38 @@ void test("inventory fails closed when a gate was added after generation", (t) =
       return true;
     },
   );
+});
+
+void test("WL-nested-repository tree walk sees the physical path of an aliased registration", async (t) => {
+  const { root, repo, git } = fixture(t);
+  const outer = join(root, "outer");
+  const alias = join(root, "alias");
+  const nested = join(outer, "child");
+  git("worktree", "add", "--detach", outer);
+  git("worktree", "add", "--detach", alias);
+  renameSync(alias, nested);
+  symlinkSync(nested, alias);
+  const admin = git("-C", outer, "rev-parse", "--absolute-git-dir");
+
+  // Exercise inventory's registered paths with the tree walk before other gates
+  // can classify the moved checkout or the fresh parent.
+  const previous = gates.splice(0, gates.length, {
+    ...treeWalk,
+    check(context, pass) {
+      if (context.entry.path !== outer) return undefined;
+      return treeWalk.check({ ...context, admin }, pass);
+    },
+  });
+  try {
+    const rows = await inventory({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+    });
+    assert.equal(rows.find(({ path }) => path === outer)?.reason, "nested-repository");
+  } finally {
+    gates.splice(0, gates.length, ...previous);
+  }
 });

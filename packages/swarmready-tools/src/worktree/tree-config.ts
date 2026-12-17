@@ -1,4 +1,4 @@
-import type { inspectGit } from "./git.ts";
+import type { GitInspection } from "./git.ts";
 
 export class InvalidFilter extends Error {}
 
@@ -10,7 +10,7 @@ export interface TreeConfig {
 
 // The pinned fsmonitor setting guarantees a match even without repository options.
 // Read each linked checkout separately so config.worktree and includes apply.
-export function readTreeConfig(git: typeof inspectGit, target: string): TreeConfig {
+export function readTreeConfig(git: GitInspection, target: string): TreeConfig {
   const bytes = git(target, [
     "config",
     "--null",

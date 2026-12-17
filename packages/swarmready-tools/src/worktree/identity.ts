@@ -2,7 +2,7 @@ import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import { readOptional } from "../shared/files.ts";
-import type { inspectGit } from "./git.ts";
+import type { GitInspection } from "./git.ts";
 import type { Candidate } from "./identity-batch.ts";
 import type { Registration } from "./registrations.ts";
 
@@ -18,7 +18,7 @@ export function verified(
   entry: Registration,
   expected: Candidate,
   common: string,
-  git: typeof inspectGit,
+  git: GitInspection,
 ): string | false {
   const { target } = expected;
   const pointer = join(target, ".git");

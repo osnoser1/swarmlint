@@ -2,13 +2,14 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
 import { readOptional } from "../../shared/files.ts";
+import { requireProgram } from "../git-program.ts";
 import { checkoutCeiling, inspectGitInput } from "../git.ts";
 import { treeGate } from "../tree.ts";
 
 export const gate = treeGate(
   61,
   ["hidden-index-edits", "nested-repository"],
-  ({ git, admin, target, command, treeConfig }) => {
+  ({ git, program, admin, target, command, treeConfig }) => {
     // Read stored bits before sparse checkout clears skip-worktree for present files.
     const entries = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
       .decode(git(target, ["-c", "core.sparseCheckout=false", "ls-files", "-v", "--stage", "-z"]))
@@ -39,6 +40,7 @@ export const gate = treeGate(
     const expected = Buffer.from(included.map((name) => name + "\0").join(""));
     if (
       !inspectGitInput(
+        requireProgram(program),
         target,
         [...treeConfig.overrides, "sparse-checkout", "check-rules", "-z"],
         input,

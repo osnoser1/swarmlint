@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
-import * as child from "node:child_process";
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import vm from "node:vm";
 
 import { shellQuote } from "../shared/output.ts";
+import {
+  childProcess,
+  execFileSync,
+  type SpawnSyncOptions,
+  type SpawnSyncReturns,
+} from "../test/worktree-process.ts";
+import { nodeProgram, requireProgram } from "./git-program.ts";
 import { inspectGit, superviseNode } from "./git.ts";
 import {
   classifyAll,
@@ -70,6 +76,7 @@ function evaluate(
   change?: Change,
   bind?: Bind,
   clock: () => bigint = () => process.hrtime.bigint(),
+  launch: (...args: never[]) => unknown = childProcess.spawnSync,
 ) {
   const output: string[] = [];
   const calls: { name: string; subject: string; args: unknown[] }[] = [];
@@ -109,7 +116,7 @@ function evaluate(
       return length;
     },
   };
-  const launcher = { spawnSync: call("spawnSync", child.spawnSync) };
+  const launcher = { spawnSync: call("spawnSync", launch) };
   vm.runInNewContext(worker, {
     Buffer,
     process: { argv: ["node", hex(program), ...args], hrtime: { bigint: clock } },
@@ -244,7 +251,7 @@ void test("WL-unreadable-git-identity classifier stops at the first unknown entr
       process: { argv: ["node", hex(program), hex(common), hex(a)], hrtime: process.hrtime },
       require: (id: string) =>
         id === "node:child_process"
-          ? child
+          ? childProcess
           : {
               ...fs,
               writeSync() {
@@ -264,7 +271,7 @@ void test("WL-unreadable-git-identity classifier stops at the first unknown entr
     vm.runInNewContext(worker, {
       Buffer,
       process: { argv: ["node", hex("git"), hex(common), hex(a)], hrtime: process.hrtime },
-      require: (id: string) => (id === "node:child_process" ? child : fs),
+      require: (id: string) => (id === "node:child_process" ? childProcess : fs),
     }),
   );
 });
@@ -351,7 +358,7 @@ void test("WL-unreadable-git-identity classifier confirms the admin with Git", (
   // One Git call in the physical checkout, from a minimal environment.
   const runs = healthy.calls.filter((entry) => entry.name === "spawnSync");
   assert.equal(runs.length, 1);
-  const [file, argv, options] = (runs[0]?.args ?? []) as [string, string[], child.SpawnSyncOptions];
+  const [file, argv, options] = (runs[0]?.args ?? []) as [string, string[], SpawnSyncOptions];
   assert.equal(file, program);
   // Copies leave the worker's realm, so the comparison sees values only.
   assert.deepEqual([...argv], ["--no-optional-locks", "rev-parse", "--absolute-git-dir"]);
@@ -367,7 +374,7 @@ void test("WL-unreadable-git-identity classifier confirms the admin with Git", (
   assert.equal(options.killSignal, "SIGKILL");
   assert.ok(typeof options.timeout === "number" && options.timeout > 0 && options.timeout <= 1500);
   const unknown = "SR1 BEGIN 0\nSR1 UNKNOWN 0 " + hex(b) + "\nSR1 END 1\n";
-  type Result = child.SpawnSyncReturns<Buffer>;
+  type Result = SpawnSyncReturns<Buffer>;
   const answer =
     (edit: (result: Result) => Partial<Result>): Change =>
     (_call, result, site) =>
@@ -560,6 +567,135 @@ void test("WL-unreadable-git-identity classifier answers for each pointer shape"
   assert.deepEqual(run(join(root, "alias", "b")), nothing, "pointer above the registered path");
   assert.deepEqual(run(b), absent);
   assert.ok(git("worktree", "list").includes(b));
+});
+
+void test("WL-unreadable-git-identity rejects forbidden entries before asking Git", async (t) => {
+  type Fixture = ReturnType<typeof fixture> & { own: string; pointer: string; head: string };
+  const cases: [name: string, prepare: (fixture: Fixture) => string | undefined][] = [
+    [
+      "oversized HEAD",
+      ({ head }) => {
+        fs.appendFileSync(head, Buffer.alloc(1 << 20, 10));
+        return undefined;
+      },
+    ],
+    [
+      "uppercase gitfile prefix",
+      ({ pointer, own }) => {
+        fs.writeFileSync(pointer, "GITDIR: " + own + "\n");
+        return undefined;
+      },
+    ],
+    [
+      "empty HEAD",
+      ({ head }) => {
+        fs.writeFileSync(head, "");
+        return undefined;
+      },
+    ],
+    [
+      "external bare admin",
+      ({ root, pointer, git }) => {
+        const external = join(root, "external.git");
+        git("init", "--bare", external);
+        fs.writeFileSync(pointer, "gitdir: " + external + "\n");
+        return external;
+      },
+    ],
+    [
+      "bare repo below a worktree admin",
+      ({ own, pointer, git }) => {
+        const nested = join(own, "nested.git");
+        git("init", "--bare", nested);
+        fs.writeFileSync(pointer, "gitdir: " + nested + "\n");
+        return nested;
+      },
+    ],
+    [
+      "HEAD symlink",
+      ({ own, head }) => {
+        const ref = join(own, "refs/heads/main");
+        fs.mkdirSync(dirname(ref), { recursive: true });
+        fs.writeFileSync(ref, "1".repeat(40) + "\n");
+        fs.rmSync(head);
+        fs.symlinkSync("refs/heads/main", head);
+        return undefined;
+      },
+    ],
+  ];
+  for (const [name, prepare] of cases) {
+    await t.test(name, (t) => {
+      const paths = fixture(t);
+      const { repo, common, a, b, admin } = paths;
+      const own = join(common, "worktrees/a");
+      const pointer = join(a, ".git");
+      fs.rmSync(pointer);
+      fs.writeFileSync(pointer, "gitdir: " + own + "\n");
+      const named = prepare({ ...paths, own, pointer, head: join(own, "HEAD") }) ?? own;
+      // Offer an agreeing Git answer even for the forbidden entry. Only the
+      // worker's own checks can keep it from confirming this directory.
+      const launch = (_file: string, _args: string[], options: { cwd: string }) => ({
+        status: 0,
+        signal: null,
+        stdout: Buffer.from((options.cwd === a ? named : admin) + "\n"),
+        stderr: Buffer.alloc(0),
+      });
+      const { output, calls } = evaluate(
+        [hex(common), hex(b), hex(a)],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        launch,
+      );
+      assert.deepEqual(
+        calls.filter(({ name }) => name === "spawnSync").map(({ subject }) => subject),
+        [b],
+      );
+      const result = transport(output);
+      const parsed = parseBatch(result, 2);
+      assert.ok(parsed.ok);
+      assert.equal(parsed.rows[0]?.kind, "found");
+      assert.deepEqual(parsed.rows[1], { kind: "unknown", target: a });
+      const { identities } = resolveIdentities(
+        [registration(b), registration(a)],
+        common,
+        "git -C " + shellQuote(repo),
+        () => result,
+      );
+      for (const identity of identities) {
+        assert.equal(identity.candidate, undefined);
+        assert.equal(identity.next, "git -C " + shellQuote(a) + " rev-parse --absolute-git-dir");
+      }
+    });
+  }
+});
+
+void test("WL-non-utf8-registration resolves a relative gitfile from a UTF-8 checkout", (t) => {
+  const { root, b, common, admin } = fixture(t);
+  const target = join(root, "café");
+  fs.renameSync(b, target);
+  fs.writeFileSync(join(target, ".git"), "gitdir: ../repo/.git/worktrees/b\n");
+  const result = parseBatch(lookupIdentities([hex(common), hex(target)]), 1);
+  assert.ok(result.ok);
+  const row = result.rows[0];
+  assert.equal(row?.kind, "found");
+  assert.equal(row.target, target);
+  assert.equal(row.admin, admin);
+});
+
+void test("WL-unreadable-git-identity preserves the newline in a pointer before NUL", (t) => {
+  const { root, a, common, admin } = fixture(t);
+  const alias = join(root, "admin\n");
+  fs.symlinkSync(admin, alias);
+  const dot = join(a, ".git");
+  fs.rmSync(dot);
+  fs.writeFileSync(dot, "gitdir: " + alias + "\0");
+  const result = parseBatch(lookupIdentities([hex(common), hex(a)]), 1);
+  assert.ok(result.ok);
+  const row = result.rows[0];
+  assert.equal(row?.kind, "found");
+  assert.equal(row.admin, admin);
 });
 
 void test("WL-unreadable-git-identity classifier keeps a checkout below a bind of another checkout", (t) => {
@@ -896,7 +1032,11 @@ void test("WL-unreadable-git-identity keeps every registration without a Node ru
   t.after(() => {
     process.execPath = real;
   });
-  process.execPath = join(fs.realpathSync(tmpdir()), "swarmready");
+  const runtime = fs.mkdtempSync(join(tmpdir(), "identity-native-"));
+  t.after(() => fs.rmSync(runtime, { recursive: true, force: true }));
+  const executable = join(runtime, "swarmready");
+  fs.symlinkSync(real, executable);
+  process.execPath = executable;
   const result = lookupIdentities([hex("/r/.git"), hex("/w/a")]);
   assert.match(String(result.error), /No Node runtime/u);
   assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
@@ -926,7 +1066,7 @@ void test("WL-unreadable-git-identity bounds a child that ignores SIGTERM", (t) 
     'require("node:fs").writeSync(1, process.pid + "\\n"); process.on("SIGTERM", () => {}); process.stdout.on("error", () => {}); setTimeout(() => process.stdout.write("late\\n"), 4000); setInterval(() => {}, 1e6);';
   // spawnSync returns only after the supervisor exits, so ETIMEDOUT with a
   // reaped child shows the bound held without timing the call.
-  const result = superviseNode(process.execPath, source, []);
+  const result = superviseNode(requireProgram(nodeProgram()), source, []);
   const pid = Number(result.stdout.toString().split("\n")[0]);
   assert.ok(pid > 1);
   // Never leave the child behind, even when an assertion below fails.
@@ -957,6 +1097,51 @@ void test("WL-unreadable-git-identity bounds a child that ignores SIGTERM", (t) 
   assert.ok(state === "gone" || state === "Z" || state === "X", "child " + pid + " state " + state);
 });
 
+void test("WL-unreadable-git-identity delivers a stop requested before the supervisor has a PID", (t) => {
+  const spawnSync = childProcess.spawnSync;
+  const call = t.mock.method(
+    childProcess,
+    "spawnSync",
+    (file: string, args: string[], options: SpawnSyncOptions) => {
+      const script = args[1] ?? "";
+      assert.match(script, /^trap stop TERM$/mu);
+      return spawnSync(
+        file,
+        [
+          args[0] ?? "",
+          script.replace("trap stop TERM\n", "trap stop TERM\nstop\n"),
+          ...args.slice(2),
+        ],
+        options,
+      );
+    },
+  );
+  syncBuiltinESMExports();
+  try {
+    const result = superviseNode(requireProgram(nodeProgram()), "process.exit(17)", []);
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 143);
+  } finally {
+    call.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+void test("WL-unreadable-git-identity rejects a complete SR1 from a failed child", () => {
+  const output = "SR1 BEGIN 0\nSR1 ABSENT 0 ROOT ENOENT -\nSR1 END 1\n";
+  const result = superviseNode(
+    requireProgram(nodeProgram()),
+    "process.stdout.write(" + JSON.stringify(output) + "); process.exitCode = 17;",
+    [],
+  );
+  assert.equal(result.stdout.toString(), output);
+  assert.equal(result.status, 17);
+  assert.deepEqual(parseBatch({ ...result, error: result.error }, 1), {
+    ok: false,
+    open: undefined,
+  });
+});
+
 void test("WL-unreadable-git-identity child starts with an empty environment", (t) => {
   const root = fs.mkdtempSync(join(tmpdir(), "identity-env-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -966,7 +1151,8 @@ void test("WL-unreadable-git-identity child starts with an empty environment", (
     'process.stdout.write(JSON.stringify([process.env, process.execArgv.length, process.argv.slice(1), process.cwd()]) + "\\n");';
   const script = [
     "const { superviseNode } = await import(process.argv[1]);",
-    "const result = superviseNode(process.execPath, " +
+    'const { nodeProgram, requireProgram } = await import(new URL("git-program.ts", "file://" + process.argv[1]).href);',
+    "const result = superviseNode(requireProgram(nodeProgram()), " +
       JSON.stringify(source) +
       ', ["2f61", "-e"]);',
     "process.stdout.write(result.stdout);",
@@ -1004,7 +1190,7 @@ void test("WL-unreadable-git-identity matches the tool's Git or keeps every regi
   const pathEntry = (suffix: string) => dirs + "/" + suffix;
   const gitIn = (dir: string) => dir + "/git";
   const record =
-    "#!/bin/sh\nprintf '%s\\n' \"$0\" >>" +
+    '#!/bin/sh\ncase "$0" in /*) file=$0 ;; *) file=$PWD/$0 ;; esac\nprintf \'%s\\n\' "$file" >>' +
     shellQuote(log) +
     "\nexec " +
     shellQuote(program) +
@@ -1020,6 +1206,9 @@ void test("WL-unreadable-git-identity matches the tool's Git or keeps every regi
     b,
     join(b, "bin"),
     join(b, "~"),
+    repo,
+    join(repo, "bin"),
+    join(repo, "~"),
   ]) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(gitIn(dir), record, { mode: dir === pathEntry("noexec") ? 0o644 : 0o755 });
@@ -1089,11 +1278,14 @@ void test("WL-unreadable-git-identity matches the tool's Git or keeps every regi
         try {
           process.env.PATH = entries.join(":");
           fs.rmSync(log, { force: true });
-          assert.equal(inspectGit(b, ["rev-parse", "--absolute-git-dir"]).toString(), admin + "\n");
-          const batch = parseBatch(lookupIdentities([hex(common), hex(b)]), 1);
+          const selectedProgram = gitProgram();
           if (selected === undefined) {
+            const batch = parseBatch(
+              lookupIdentities([hex(common), hex(b)], selectedProgram ?? null),
+              1,
+            );
             assert.deepEqual(batch, { ok: false, open: undefined });
-            assert.equal(fs.readFileSync(log, "utf8").trimEnd().split("\n").length, 1);
+            assert.equal(fs.existsSync(log), false);
             const rows = await inventory({
               repo: b,
               cwd: repo,
@@ -1110,8 +1302,22 @@ void test("WL-unreadable-git-identity matches the tool's Git or keeps every regi
                 rows.find((row) => row.path === peer)?.reason,
                 "unreadable-git-identity",
               );
+            const runs = fs.readFileSync(log, "utf8").trimEnd().split("\n");
+            assert.equal(runs.length, 2);
+            assert.ok(runs.every((run) => !run.startsWith(b + "/")));
             return;
           }
+          assert.equal(
+            inspectGit(requireProgram(selectedProgram), b, [
+              "rev-parse",
+              "--absolute-git-dir",
+            ]).toString(),
+            admin + "\n",
+          );
+          const batch = parseBatch(
+            lookupIdentities([hex(common), hex(b)], selectedProgram ?? null),
+            1,
+          );
           assert.ok(batch.ok && batch.rows[0]?.kind === "found");
           const runs = fs.readFileSync(log, "utf8").trimEnd().split("\n").map(id);
           assert.deepEqual(runs, [id(gitIn(selected)), id(gitIn(selected))]);
@@ -1123,29 +1329,5 @@ void test("WL-unreadable-git-identity matches the tool's Git or keeps every regi
     }
   } finally {
     fs.chmodSync(blocked, 0o755);
-  }
-});
-
-void test("WL-unreadable-git-identity worktree code has one Git PATH resolver", () => {
-  const resolver = "git-program.ts";
-  const files = fs
-    .readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })
-    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
-  files.push("../tools/worktree.ts");
-  const lookups = [
-    /\.\s*PATH\b|["'`]PATH["'`]|\{[^{}]*\bPATH\b[^{}]*\}\s*=/u,
-    /\bX_OK\b|["'`]\/git["'`]|\bcommand\s+-v\b|["'`](?:[^"'`]*\/)?which["'`]|\bwhich\s+git\b/u,
-    /\b(?:execFileSync|spawnSync|spawn|transport)\s*\(\s*["'`]git["'`]/u,
-  ];
-  for (const name of files) {
-    let source = fs.readFileSync(join(import.meta.dirname, name), "utf8");
-    if (name === resolver) {
-      for (const binding of ["process.env.PATH", "constants.X_OK", '"/git"']) {
-        assert.equal(source.split(binding).length, 2, "Keep one " + binding + " in " + resolver);
-        source = source.replace(binding, "");
-      }
-    }
-    for (const lookup of lookups)
-      assert.doesNotMatch(source, lookup, name + " must use gitProgram() from " + resolver);
   }
 });

@@ -1,8 +1,6 @@
-import { basename, isAbsolute } from "node:path";
-
 import { shellQuote } from "../shared/output.ts";
-import { gitProgram } from "./git-program.ts";
-import { superviseNode } from "./git.ts";
+import { gitProgram, nodeProgram } from "./git-program.ts";
+import { superviseIdentity } from "./git.ts";
 import { worker } from "./identity-worker.ts";
 import type { Registration } from "./registrations.ts";
 
@@ -143,16 +141,10 @@ export function parseBatch(
   return { ok: false, open };
 }
 
-// The packaged native binary is not Node and cannot run the worker text.
-function interpreter(): string | undefined {
-  const node = process.execPath;
-  return isAbsolute(node) && basename(node) === "node" ? node : undefined;
-}
-
 export function lookupIdentities(data: string[], git = gitProgram() ?? null): Transport {
-  const node = interpreter();
+  const node = nodeProgram();
   if (node !== undefined && git !== null) {
-    const result = superviseNode(node, worker, [Buffer.from(git).toString("hex"), ...data]);
+    const result = superviseIdentity(node, git, worker, data);
     return {
       status: result.status,
       signal: result.signal,

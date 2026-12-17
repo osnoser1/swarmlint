@@ -59,10 +59,62 @@
         "packages/swarmready-tools/src/shared/git.ts",
         "packages/swarmready-tools/src/worktree/git.ts",
         "packages/swarmready-tools/src/shared/process.ts",
-        "packages/swarmready-tools/src/**/*.process.test.ts"
+        "packages/swarmready-tools/src/**/*.process.test.ts",
+        "packages/swarmready-tools/src/test/worktree-process.ts"
       ],
       "rules": {
         "eslint/no-restricted-imports": "off"
+      },
+      "excludeFiles": ["packages/swarmready-tools/src/worktree/**/*.process.test.ts"]
+    },
+    {
+      "files": [
+        "packages/swarmready-tools/src/worktree/**/*.ts",
+        "packages/swarmready-tools/src/tools/worktree.ts"
+      ],
+      "excludeFiles": [
+        "packages/swarmready-tools/src/worktree/git.ts",
+        "packages/swarmready-tools/src/worktree/**/*.test.ts"
+      ],
+      "rules": {
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:child_process",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "child_process",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "bun",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "**/shared/git.*",
+                  "**/shared/process.*",
+                  "**/test/worktree-process.*",
+                  "**/tools/git.*"
+                ],
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              }
+            ]
+          }
+        ],
+        "eslint/no-restricted-globals": [
+          "error",
+          {
+            "name": "Bun",
+            "message": "Use the resolved-program launchers in worktree/git.ts."
+          }
+        ],
+        "typescript/no-require-imports": "error"
       }
     }
   ]

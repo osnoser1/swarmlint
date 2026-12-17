@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdtempSync,
@@ -19,9 +18,17 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { shellQuote } from "../shared/output.ts";
+import {
+  execFileSync,
+  inspectGit,
+  inspectGithub,
+  inspectRemote,
+  spawn,
+} from "../test/worktree-process.ts";
 import type { Observation, Pull } from "./forge.ts";
 import type { Options } from "./gate.ts";
-import { inspectGit, remoteCommand } from "./git.ts";
+import { gitProgram, requireProgram } from "./git-program.ts";
+import { inspectGit as readWithProgram, remoteCommand } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
 const pending = "inspection-incomplete";
@@ -84,7 +91,6 @@ function fixture(t: TestContext) {
     remoteLookup: async (cwd, args, timeout) => {
       commands.push(args);
       deadlines.push(timeout);
-      const { inspectRemote } = await import("./git.ts");
       return inspectRemote(cwd, args, timeout);
     },
     repo,
@@ -145,6 +151,45 @@ function fixture(t: TestContext) {
     calls: () => calls,
   };
 }
+void test("WL-unreadable-git-identity keeps the selected Git for sparse index and transport inspection", async (t) => {
+  const f = fixture(t);
+  f.checkoutGit("checkout", "--detach", f.head);
+  f.checkoutGit("sparse-checkout", "set", "--no-cone", "/included");
+  delete f.options.remoteLookup;
+  const first = join(f.root, "first");
+  const second = join(f.root, "second");
+  const original = process.env.PATH ?? "";
+  const real = requireProgram(gitProgram());
+  for (const bin of [first, second]) {
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "git"),
+      "#!/bin/sh\nprintf '%s\\n' \"$*\" >>" +
+        shellQuote(join(bin, "calls")) +
+        "\nexec " +
+        shellQuote(real) +
+        ' "$@"\n',
+      { mode: 0o755 },
+    );
+  }
+  process.env.PATH = first + ":" + original;
+  try {
+    const selected = requireProgram(gitProgram());
+    const rows = await inventory(f.options, (cwd, args, ceiling) => {
+      if (args[0] === "worktree") process.env.PATH = second + ":" + original;
+      return readWithProgram(selected, cwd, args, ceiling);
+    });
+    assert.equal(rows.find(({ path }) => path === f.topic)?.reason, pending);
+    const calls = readFileSync(join(first, "calls"), "utf8");
+    assert.match(calls, /sparse-checkout check-rules/u);
+    assert.match(calls, /config --null --name-only --list/u);
+    assert.match(calls, /ls-remote --refs/u);
+    assert.throws(() => readFileSync(join(second, "calls")), { code: "ENOENT" });
+  } finally {
+    process.env.PATH = original;
+  }
+});
+
 void test("WL-clean-idle", async (t) => {
   const f = fixture(t);
   const index = f.checkoutGit("rev-parse", "--absolute-git-dir") + "/index";
@@ -657,7 +702,6 @@ exit 1
 });
 void test("WL-detached-trusted-remote timeout kills a forked transport", async (t) => {
   const f = fixture(t);
-  const { inspectRemote } = await import("./git.ts");
   const marker = join(f.root, "child");
   const original = process.env.PATH;
   t.after(() => {
@@ -764,7 +808,6 @@ for (const status of [200, 401]) {
 
 void test("WL-detached-trusted-remote deadline with an escaped stdout writer", async (t) => {
   const f = fixture(t);
-  const { inspectRemote } = await import("./git.ts");
   const marker = join(f.root, "writer");
   process.env.PATH = f.root + ":" + process.env.PATH;
   writeFileSync(
@@ -841,7 +884,6 @@ void test("WL-detached-trusted-remote disables commit graphs on both ancestry ch
 });
 void test("WL-incomplete-forge-response GitHub keeps the caller configuration and disables prompts", async (t) => {
   const f = fixture(t);
-  const { inspectGithub } = await import("./git.ts");
   writeFileSync(join(f.root, ".gitconfig"), "[fixture]\n value = ambient\n");
   assert.throws(() => inspectGit(f.repo, ["config", "--get", "fixture.value"]));
   process.env.XDG_CONFIG_HOME = join(f.root, "xdg");
@@ -905,7 +947,6 @@ exec sleep 60
 }
 void test("WL-incomplete-forge-response rejects excess output and failed commands", async (t) => {
   const f = fixture(t);
-  const { inspectGithub } = await import("./git.ts");
   process.env.PATH = f.root + ":" + process.env.PATH;
   const path = join(f.root, "gh");
   writeFileSync(path, "#!/bin/sh\necho '[]'\nexit 1\n", { mode: 0o755 });
@@ -1168,7 +1209,6 @@ exec "${real}" "$@"
 });
 void test("WL-detached-trusted-remote reaps the transport group when the leader exits", async (t) => {
   const f = fixture(t);
-  const { inspectRemote } = await import("./git.ts");
   const marker = join(f.root, "member");
   const bin = join(f.root, "bin");
   mkdirSync(bin);
