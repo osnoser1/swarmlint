@@ -1,21 +1,7 @@
 import { shellQuote } from "../../shared/output.ts";
 import type { Gate, Options, Context } from "../gate.ts";
-
-// Match full refs. A star spans slashes as well as branch name characters.
-function matches(pattern: string, ref: string) {
-  const pieces = pattern.split("*");
-  const prefix = pieces.shift() ?? "";
-  if (!ref.startsWith(prefix)) return false;
-  if (!pieces.length) return ref === prefix;
-  const suffix = pieces.pop() ?? "";
-  let offset = prefix.length;
-  for (const piece of pieces) {
-    const index = ref.indexOf(piece, offset);
-    if (index < 0) return false;
-    offset = index + piece.length;
-  }
-  return ref.endsWith(suffix) && offset <= ref.length - suffix.length;
-}
+import { ignoredRetry } from "../ignored-policy.ts";
+import { matches } from "../pattern.ts";
 
 // Verify the caller-supplied policy once per inventory, independently of checkout count.
 export function validPolicy(options: Options, git: Context["git"]): boolean {
@@ -70,6 +56,7 @@ export function policyRetry(options: Options): string {
     ...(options.walkBudgetMs === undefined
       ? []
       : ["--walk-budget-ms", String(options.walkBudgetMs)]),
+    ...ignoredRetry(options.ignored),
     ...remotes,
     ...(options.forge === undefined
       ? []

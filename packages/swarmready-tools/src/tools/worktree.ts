@@ -4,13 +4,14 @@ import { ToolError } from "../shared/output.ts";
 import { github } from "../worktree/forge.ts";
 import type { Options } from "../worktree/gate.ts";
 import { protectTransports } from "../worktree/git.ts";
+import { ignoredFlags, ignoredOption } from "../worktree/ignored-policy.ts";
 import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
 import { hasUserinfo } from "../worktree/remote-url.ts";
 
 export const schema = {
   name: "worktree",
   description:
-    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Supply --github-repo OWNER/REPO to check PRs and --trusted-remote NAME=URL for detached HEAD and worktree refs. Missing policy keeps the checkout. Pass --ownership none for a standalone repository, or a trusted JSON file with repo, requiredSources, maxAgeMs, and file or command (argv, {repo-dir}) plus timeoutMs. Keep credentials out of argv; it is printed. --process-allowlist replaces the same-user daemon list for unreadable processes; none empties it.",
+    "Read-only inventory. Missing policy keeps checkouts. Repeat protected refs and ignored paths (* spans /). Evidence wins. Use --github-repo for PRs and --trusted-remote for detached HEAD and worktree refs. Set --ownership to none or trusted JSON with repo, requiredSources, maxAgeMs and file or command (argv, {repo-dir}) plus timeoutMs. Keep secrets out of printed argv. --process-allowlist replaces defaults.",
   commands: ["inventory", "contract"],
   flags: [
     "--help",
@@ -24,6 +25,7 @@ export const schema = {
     "--default-branch NAME",
     "--protected-ref REF",
     "--protected-pattern GLOB",
+    ...ignoredFlags,
     "--github-repo OWNER/REPO",
     "--forge-max-age-ms N",
     "--trusted-remote NAME=URL",
@@ -46,7 +48,12 @@ export function parseOptions(args: string[]): Options {
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i],
       value = args[i + 1];
-    if (value === undefined || value === "" || value.startsWith("--")) usage();
+    if (
+      value === undefined ||
+      (value === "" && flag !== "--ignored-disposable") ||
+      value.startsWith("--")
+    )
+      usage();
     if (flag !== "--trusted-remote" && hasUserinfo(value)) usage();
     if (flag === "--repo-dir") options.repo = resolve(cwd, value);
     else if (flag === "--process-allowlist") {
@@ -96,7 +103,7 @@ export function parseOptions(args: string[]): Options {
       if (!/^\d+(?:\.\d+)?$/u.test(value) || !Number.isFinite(Number(value))) usage();
       if (flag === "--min-idle-hours") options.minIdleHours = Number(value);
       else options.walkBudgetMs = Number(value);
-    } else usage();
+    } else if (flag === undefined || !ignoredOption((options.ignored ??= {}), flag, value)) usage();
   }
   if (repository !== undefined)
     options.forge = github(repository, options.lookupTimeoutMs ?? 15000, maxAge);
