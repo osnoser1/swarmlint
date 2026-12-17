@@ -1,10 +1,14 @@
+import type { ProofPolicy } from "./export-proof.ts";
 import type { Forge } from "./forge.ts";
 import type { ResolvedProgram } from "./git-program.ts";
 import type { GitInspection, RemoteLookup } from "./git.ts";
 import type { Candidate, Lookup } from "./identity-batch.ts";
+import type { IgnoredPolicy } from "./ignored-policy.ts";
 import type { Registration } from "./registrations.ts";
 
 export interface Options {
+  ignored?: IgnoredPolicy;
+  proof?: ProofPolicy;
   ownership?: string;
   processAllowlist?: string[];
   now?: () => number;
