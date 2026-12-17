@@ -1201,4 +1201,15 @@ void test("WL-gate-agreement gateVerdicts sanitizes userinfo in next (F7)", asyn
     reason: first.reasons[0] ?? "inspection-incomplete",
     next: "swarmready help worktree",
   });
+  stub.mock.restore();
+  t.mock.method(first, "check", () => {
+    throw new Error("boom");
+  });
+  const thrownContext = { ...context, retry: "git fetch https://token@localhost/repo.git" };
+  const thrownDecision = (await gateVerdicts([thrownContext])).get(thrownContext);
+  assert.deepEqual(thrownDecision, {
+    verdict: "keep",
+    reason: "inspection-incomplete",
+    next: "swarmready help worktree",
+  });
 });

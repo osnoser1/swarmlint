@@ -15,71 +15,153 @@ export function runtimeSockets(env: NodeJS.ProcessEnv): string[] {
   return [...new Set(paths)];
 }
 
+function errorCode(error: unknown): string | undefined {
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === "string" && code !== "" ? code : undefined;
+}
+function fail(message: string, code?: string, cause?: unknown): Error {
+  return Object.assign(
+    new Error(message, cause === undefined ? undefined : { cause }),
+    code === undefined ? {} : { code },
+  );
+}
+function socketAccessError(socket: string, error: unknown): Error {
+  const code = errorCode(error);
+  if (code !== undefined) {
+    if (code.startsWith("HPE_"))
+      return fail(
+        "container runtime socket " + socket + ": invalid HTTP response (" + code + ")",
+        code,
+        error,
+      );
+    return fail(
+      "container runtime socket " + socket + " not accessible (" + code + ")",
+      code,
+      error,
+    );
+  }
+  const kind = error instanceof Error ? error.name : "Error";
+  return fail(
+    "container runtime socket " + socket + ": runtime request failed (" + kind + ")",
+    undefined,
+    error,
+  );
+}
+
 // The process worker's deadline covers connect, response, and realpath together.
 function query(socketPath: string, path: string): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    let oversized = false;
+    const onError = (error: unknown) =>
+      reject(
+        oversized
+          ? fail("container runtime socket " + socketPath + ": response too large")
+          : socketAccessError(socketPath, error),
+      );
     const request = get({ socketPath, path, agent: false }, (response) => {
       const chunks: Buffer[] = [];
       let size = 0;
-      response.on("error", reject);
+      response.on("error", onError);
       response.on("data", (chunk: Buffer) => {
         size += chunk.length;
-        if (size > 16 * 1024 * 1024) response.destroy(new Error("Runtime response too large"));
-        else chunks.push(chunk);
+        if (size > 16 * 1024 * 1024) {
+          oversized = true;
+          response.destroy(new Error("Runtime response too large"));
+        } else chunks.push(chunk);
       });
       response.on("end", () => {
-        try {
-          if (response.statusCode !== 200) throw new Error("Runtime inspection failed");
-          resolve(
-            JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))),
+        if (response.statusCode !== 200) {
+          reject(
+            fail(
+              "container runtime socket " +
+                socketPath +
+                ": HTTP status " +
+                String(response.statusCode ?? "unknown"),
+            ),
           );
+          return;
+        }
+        let text: string;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
         } catch (error) {
-          reject(error);
+          const code = errorCode(error);
+          reject(
+            fail(
+              "container runtime socket " +
+                socketPath +
+                ": invalid UTF-8 encoding in response" +
+                (code === undefined ? "" : " (" + code + ")"),
+              code,
+              error,
+            ),
+          );
+          return;
+        }
+        try {
+          resolve(JSON.parse(text));
+        } catch (error) {
+          const kind = error instanceof Error ? error.name : "Error";
+          reject(
+            fail(
+              "container runtime socket " + socketPath + ": invalid JSON response (" + kind + ")",
+              undefined,
+              error,
+            ),
+          );
         }
       });
     });
-    request.on("error", reject);
+    request.on("error", onError);
   });
 }
 
-function object(value: unknown): Record<string, unknown> {
+function object(socket: string, value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Expected runtime object");
+    throw fail("container runtime socket " + socket + ": unexpected runtime record");
   return value as Record<string, unknown>;
 }
-function name(value: unknown) {
+function name(socket: string, value: unknown) {
   if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(value))
-    throw new Error("Invalid runtime ID");
+    throw fail("container runtime socket " + socket + ": invalid runtime ID");
   return value;
 }
-function canonical(value: unknown) {
+function canonical(socket: string, value: unknown, kind: string) {
   if (typeof value !== "string" || !value.startsWith("/"))
-    throw new Error("Expected absolute mount path");
-  return realpathSync.native(value);
-}
-async function volume(socket: string, mount: Record<string, unknown>) {
-  const { Driver, Options } = object(await query(socket, "/volumes/" + name(mount.Name)));
-  name(Driver);
-  const options = Options === null || Options === undefined ? {} : object(Options);
-  if (Driver === "local" && options.o !== undefined) {
-    if (typeof options.o !== "string") throw new Error("Invalid volume options");
-    if (options.o.split(",").some((flag) => flag === "bind" || flag === "rbind"))
-      return canonical(options.device);
-  }
-  return canonical(object(await query(socket, "/info")).DockerRootDir);
-}
-function socketError(socket: string, error: unknown): Error {
-  const err = error as NodeJS.ErrnoException;
-  const message =
-    typeof err.code === "string" && err.code !== ""
-      ? "container runtime socket " + socket + " not accessible (" + err.code + ")"
-      : "container runtime socket " +
+    throw fail("container runtime socket " + socket + ": expected absolute " + kind + " path");
+  try {
+    return realpathSync.native(value);
+  } catch (error) {
+    const code = errorCode(error);
+    throw fail(
+      "container runtime socket " +
         socket +
         ": " +
-        (error instanceof Error ? error.message : String(error));
-  return Object.assign(
-    new Error(message, { cause: error }),
-    err.code !== undefined ? { code: err.code } : {},
+        kind +
+        " could not be resolved" +
+        (code === undefined ? "" : " (" + code + ")"),
+      code,
+      error,
+    );
+  }
+}
+async function volume(socket: string, mount: Record<string, unknown>) {
+  const { Driver, Options } = object(
+    socket,
+    await query(socket, "/volumes/" + name(socket, mount.Name)),
+  );
+  name(socket, Driver);
+  const options = Options === null ? {} : object(socket, Options);
+  if (Driver === "local" && options.o !== undefined) {
+    if (typeof options.o !== "string")
+      throw fail("container runtime socket " + socket + ": invalid volume options");
+    if (options.o.split(",").some((flag) => flag === "bind" || flag === "rbind"))
+      return canonical(socket, options.device, "volume device");
+  }
+  return canonical(
+    socket,
+    object(socket, await query(socket, "/info")).DockerRootDir,
+    "runtime data root",
   );
 }
 export async function containerMounts(sockets: string[]): Promise<(target: string) => boolean> {
@@ -90,25 +172,24 @@ export async function containerMounts(sockets: string[]): Promise<(target: strin
     try {
       lstatSync(socket);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw socketError(socket, error);
+      if (errorCode(error) === "ENOENT") continue;
+      throw socketAccessError(socket, error);
     }
-    try {
-      const containers = await query(socket, "/containers/json");
-      if (!Array.isArray(containers)) throw new Error("Missing container list");
-      for (const container of containers) {
-        const id = name(object(container).Id);
-        const { Mounts } = object(await query(socket, "/containers/" + id + "/json"));
-        if (!Array.isArray(Mounts)) throw new Error("Missing mount list");
-        for (const value of Mounts) {
-          const mount = object(value);
-          if (mount.Type === "bind") sources.add(canonical(mount.Source));
-          else if (mount.Type === "volume") sources.add(await volume(socket, mount));
-          else if (mount.Type !== "tmpfs") throw new Error("Unknown mount type");
-        }
+    const containers = await query(socket, "/containers/json");
+    if (!Array.isArray(containers))
+      throw fail("container runtime socket " + socket + ": missing container list");
+    for (const container of containers) {
+      const id = name(socket, object(socket, container).Id);
+      const { Mounts } = object(socket, await query(socket, "/containers/" + id + "/json"));
+      if (!Array.isArray(Mounts))
+        throw fail("container runtime socket " + socket + ": missing mount list");
+      for (const value of Mounts) {
+        const mount = object(socket, value);
+        if (mount.Type === "bind") sources.add(canonical(socket, mount.Source, "bind source"));
+        else if (mount.Type === "volume") sources.add(await volume(socket, mount));
+        else if (mount.Type !== "tmpfs")
+          throw fail("container runtime socket " + socket + ": unknown mount type");
       }
-    } catch (error) {
-      throw socketError(socket, error);
     }
   }
   return (target: string) =>

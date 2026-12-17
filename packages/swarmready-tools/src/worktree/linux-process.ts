@@ -312,11 +312,11 @@ function scan(fs: Proc, inspector?: number) {
         )
           continue;
         const root = fs.link(dir + "/root");
-        const previous = readers.get(ns);
-        if (!previous || (previous.root !== "/" && root === "/")) readers.set(ns, { dir, root });
         const cwd = fs.link(dir + "/cwd");
         const task: Task = { dir, cwd, root, ns, start, files: tid === pid || !live };
         tasks.push(task);
+        const previous = readers.get(ns);
+        if (!previous || (previous.root !== "/" && root === "/")) readers.set(ns, { dir, root });
         if (tid !== pid) continue;
         live = true;
         try {

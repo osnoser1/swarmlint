@@ -46,7 +46,11 @@ void test("WL-process-container-mount inspect Unix sockets and canonical sources
     assert.equal(mounts(target), source !== target + "2");
   }
   source = join(root, "missing");
-  await assert.rejects(containerMounts([socket]));
+  await assert.rejects(containerMounts([socket]), (error: Error) => {
+    assert.match(error.message, /bind source/u);
+    assert.doesNotMatch(error.message, /not accessible/u);
+    return true;
+  });
 });
 
 void test("WL-process-runtime-sockets includes Unix overrides and rootless defaults", async () => {
@@ -149,6 +153,31 @@ void test("WL-process-container-query-failed rejects missing data and refused so
   bigSrv.listen(bigSock);
   await once(bigSrv, "listening");
   await assert.rejects(containerMounts([bigSock]), /too large/u);
+  // Non-JSON / truncated JSON body must never leak response fragments into diagnostics (O1).
+  let rawBody: string | Buffer = "token=ghp_FAKEFAKE0123456789 not json";
+  const badSock = join(root, "bad-body.sock");
+  const badSrv = createServer((_req, res) => res.end(rawBody));
+  t.after(() => badSrv.close());
+  badSrv.listen(badSock);
+  await once(badSrv, "listening");
+  for (const body of [
+    "token=ghp_FAKEFAKE0123456789 not json",
+    '[{"Id":"c1","Env":["DB_PASSWORD=hunter2-FAKE"',
+  ]) {
+    rawBody = body;
+    await assert.rejects(containerMounts([badSock]), (error: Error) => {
+      assert.match(error.message, /invalid JSON response/u);
+      assert.doesNotMatch(error.message, /token=|ghp_|DB_PASSWORD|hunter2/u);
+      return true;
+    });
+  }
+  // Invalid UTF-8 response must report encoding failure, not "not accessible" (O2).
+  rawBody = Buffer.from([0x5b, 0xff, 0x5d]);
+  await assert.rejects(containerMounts([badSock]), (error: Error) => {
+    assert.match(error.message, /encoding/iu);
+    assert.doesNotMatch(error.message, /not accessible/u);
+    return true;
+  });
 });
 
 void test("WL-process-container-volume checks local bind devices and runtime data roots", async (t) => {
@@ -182,9 +211,11 @@ void test("WL-process-container-volume checks local bind devices and runtime dat
     options = { o };
     await assert.rejects(containerMounts([socket]));
   }
-  // Podman may omit Options entirely on a volume inspect response (F6).
-  options = undefined;
+  // Explicit empty Options object counts as a normal volume, while missing Options key keeps (B2).
+  options = {};
   assert.ok((await containerMounts([socket]))(root));
+  options = undefined;
+  await assert.rejects(containerMounts([socket]));
 });
 
 void test(
@@ -350,5 +381,10 @@ void test(
     assert.equal(failedDecision?.reason, "unknown-checkout-process");
     assert.ok(failedDecision.next.includes(stale));
     assert.ok(failedDecision.next.includes("ECONNREFUSED"));
+
+    // 4. Production processObservation() batch path forwards admin to the worker (kills R27).
+    const { processObservation } = await import("./observation.ts");
+    const batchView = await processObservation()([{ target, admin: "/proc" }]);
+    assert.equal(batchView.match?.(target).nested, "/proc");
   },
 );

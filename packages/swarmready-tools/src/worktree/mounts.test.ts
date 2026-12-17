@@ -636,6 +636,14 @@ void test(busy + "bind mount directly on admin is nested (F1)", () => {
   const viaLink = view.match?.("/ck/wt", undefined, "/alias-admin");
   assert.equal(viaLink?.nested, admin);
   assert.equal(viaLink.uncertain, admin);
+  // A checkout mounted at its own path (e.g. a dedicated filesystem/subvolume) is not nested (R26).
+  const dedicated = linuxPaths(
+    fixture({ own: ext4("98", "10", "8:2", "/@wt", "/ck/wt"), target: "/ck/wt", mount: "98" }).fs,
+  );
+  const dedicatedMatch = dedicated.match?.("/ck/wt");
+  assert.equal(dedicatedMatch?.nested, undefined);
+  assert.equal(dedicatedMatch?.uncertain, undefined);
+  assert.equal(dedicated.complete, true);
 });
 
 void test("WL-process-unknown-mount-namespace PID reuse or ns change before EACCES keeps (F2)", () => {
@@ -730,6 +738,204 @@ void test("WL-process-unknown-mount-namespace PID reuse or ns change before EACC
   }
   const sameUser = runRace("loop2-same-user");
   assert.ok(sameUser.active === true || sameUser.partial === true, "loop2-same-user");
+});
+
+void test("WL-process-unknown-mount-namespace reader exit/reuse, unshare and comm with ') ' keep (B1, R08, R12)", () => {
+  const [pA, pB] =
+    self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  const statLine = (p: string, comm: string, start: string) =>
+    p + " (" + comm + ") S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 " + start + " 0 0\n";
+
+  // B1: Reader pA exits at cwd (ENOENT), PID pA is reused in mnt:[3] before mountinfo read.
+  {
+    let reused = false;
+    const view = linuxPaths({
+      list(path) {
+        if (path === "/proc") return ["1", self, pA, pB];
+        if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+        return [];
+      },
+      read(path) {
+        if (path === "/proc/self/mountinfo") return rootMount + procMount;
+        if (path === "/proc/self/status")
+          return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+        if (path === dA + "/mountinfo") return reused ? rootMount : withBind;
+        if (path === dB + "/mountinfo") return withBind;
+        if (path === dA + "/stat") return statLine(pA, "w", reused ? "200" : "100");
+        if (path.endsWith("/stat")) return procStat("100");
+        if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+        if (path.endsWith("/maps")) return "";
+        return fail("ENOENT");
+      },
+      link(path) {
+        if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+        if (path === dA + "/ns/mnt") return reused ? "mnt:[3]" : "mnt:[2]";
+        if (path === dB + "/ns/mnt") return "mnt:[2]";
+        if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+        if (path === dA + "/cwd") {
+          if (!reused) {
+            reused = true;
+            return fail("ENOENT");
+          }
+          return "/";
+        }
+        if (path === dB + "/cwd") return "/mnt/wt";
+        if (path.endsWith("/root")) return "/";
+        if (path.endsWith("/cwd")) return "/tmp";
+        if (path.endsWith("/exe")) return "/usr/bin/sleep";
+        return fail("ENOENT");
+      },
+      stat(path) {
+        if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+        if (path === "/mnt/wt") return fail("ENOENT");
+        return { dev: 1n, ino: 1n };
+      },
+      mount: () => "10",
+      privatePath: () => true,
+    });
+    const m = view.match?.("/ck/wt");
+    assert.ok(m?.active === true || view.partial === true, "B1 reader exit then reuse must keep");
+  }
+
+  // R08: Reader pA calls unshare(CLONE_NEWNS) after loop 1 (same PID, same starttime, new ns).
+  {
+    let moved = false;
+    const view = linuxPaths({
+      list(path) {
+        if (path === "/proc") return ["1", self, pA, pB];
+        if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+        return [];
+      },
+      read(path) {
+        if (path === "/proc/self/mountinfo") return rootMount + procMount;
+        if (path === "/proc/self/status")
+          return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+        if (path === dA + "/mountinfo") {
+          moved = true;
+          return rootMount;
+        }
+        if (path === dB + "/mountinfo") return withBind;
+        if (path.endsWith("/stat")) return procStat("100");
+        if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+        if (path.endsWith("/maps")) return "";
+        return fail("ENOENT");
+      },
+      link(path) {
+        if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+        if (path === dA + "/ns/mnt") return moved ? "mnt:[4]" : "mnt:[2]";
+        if (path === dB + "/ns/mnt") return "mnt:[2]";
+        if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+        if (path === dB + "/cwd") return "/mnt/wt";
+        if (path.endsWith("/root")) return "/";
+        if (path.endsWith("/cwd")) return "/tmp";
+        if (path.endsWith("/exe")) return "/usr/bin/sleep";
+        return fail("ENOENT");
+      },
+      stat(path) {
+        if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+        if (path === "/mnt/wt") return fail("ENOENT");
+        return { dev: 1n, ino: 1n };
+      },
+      mount: () => "10",
+      privatePath: () => true,
+    });
+    const m = view.match?.("/ck/wt");
+    assert.ok(m?.active === true || view.partial === true, "R08 reader unshare must keep");
+  }
+
+  // R12: comm containing ") " (including 21+ fake numeric fields) must use lastIndexOf(") ").
+  for (const comm of [
+    "a) b",
+    "x) 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21",
+    ") ",
+    "a (b) c",
+    "new\nline",
+  ]) {
+    let cwdReads = 0;
+    let statReads = 0;
+    const view = linuxPaths({
+      list(path) {
+        if (path === "/proc") return ["1", self, pA];
+        if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+        return [];
+      },
+      read(path) {
+        if (path === "/proc/self/mountinfo") return rootMount + procMount;
+        if (path === "/proc/self/status")
+          return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+        if (path === dA + "/stat") {
+          statReads++;
+          return statLine(
+            pA,
+            comm,
+            cwdReads >= 2 || (statReads > 1 && cwdReads >= 1) ? "200" : "100",
+          );
+        }
+        if (path.endsWith("/stat")) return procStat("10");
+        if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+        if (path.endsWith("/maps")) return "";
+        return fail("ENOENT");
+      },
+      link(path) {
+        if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+        if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+        if (path === dA + "/cwd") {
+          cwdReads++;
+          return cwdReads === 1 ? "/tmp" : "/ck/wt";
+        }
+        if (path.endsWith("/root")) return "/";
+        if (path.endsWith("/cwd")) return "/tmp";
+        if (path.endsWith("/exe")) return "/usr/bin/sleep";
+        return fail("ENOENT");
+      },
+      stat(path) {
+        if (path === dA + "/cwd") return cwdReads <= 1 ? { dev: 1n, ino: 2n } : wtId;
+        if (path === "/tmp") return { dev: 1n, ino: 2n };
+        if (path === "/ck/wt") return wtId;
+        return { dev: 1n, ino: 1n };
+      },
+      mount: () => "10",
+      privatePath: () => true,
+    });
+    const m = view.match?.("/ck/wt");
+    assert.ok(m?.active === true || view.partial === true, "R12 reuse with comm=" + comm);
+  }
+
+  // Control: stable comm containing ") " must parse cleanly and not cause false Keep.
+  const stable = linuxPaths({
+    list(path) {
+      if (path === "/proc") return ["1", self, pA];
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path === dA + "/stat") return statLine(pA, "a) b", "100");
+      if (path.endsWith("/stat")) return procStat("10");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat: () => ({ dev: 1n, ino: 1n }),
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  assert.equal(stable.complete, true);
+  assert.equal(stable.partial, false);
 });
 
 void test("WL-process-unknown-mount-namespace chrooted foreign reader never counts as full coverage (F3)", () => {
