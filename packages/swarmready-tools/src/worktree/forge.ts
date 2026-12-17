@@ -120,7 +120,10 @@ export function github(
       if (!Array.isArray(rows) || rows.length >= 100) return result;
       result.pulls = rows
         .filter(
-          (row: GithubPull) => row.headRepository !== null && row.headRepositoryOwner !== null,
+          (row: GithubPull) =>
+            row.headRepository !== null ||
+            row.headRepositoryOwner !== null ||
+            (row.state !== "CLOSED" && row.state !== "MERGED"),
         )
         .map(decodePull);
       result.complete = true;

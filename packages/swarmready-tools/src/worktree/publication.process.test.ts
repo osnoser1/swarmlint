@@ -1324,3 +1324,70 @@ void test("WL-protected-checkout retry keeps the publication flags", (t) => {
   assert.equal(row?.reason, pending);
   assert.equal(row.next, "swarmready worktree contract --json");
 });
+
+void test("WL-incomplete-forge-response keeps a partial open PR next to a terminal match", async (t) => {
+  const f = fixture(t);
+  const { github } = await import("./forge.ts");
+  const row = {
+    number: 7,
+    state: "MERGED",
+    headRefOid: f.head,
+    headRefName: "topic",
+    headRepository: { name: "project" },
+    headRepositoryOwner: { login: "org" },
+    labels: [],
+  };
+  for (const partial of [
+    { headRepositoryOwner: null },
+    { headRepository: null },
+    { headRepository: null, headRepositoryOwner: null },
+  ]) {
+    f.options.forge = github(
+      repository,
+      500,
+      10,
+      () => 100,
+      async (args) =>
+        JSON.stringify(
+          args[0] === "pr"
+            ? [row, { ...row, number: 8, state: "OPEN", ...partial }]
+            : [{ ref: "refs/heads/topic", object: { type: "commit", sha: f.head } }],
+        ),
+    );
+    assert.equal(await f.reason(), "unknown-pr");
+  }
+});
+
+void test("WL-incomplete-forge-response keeps a terminal PR without both identity fields null", async (t) => {
+  const f = fixture(t);
+  const { github } = await import("./forge.ts");
+  const row = {
+    number: 7,
+    state: "MERGED",
+    headRefOid: f.head,
+    headRefName: "topic",
+    headRepository: { name: "project" },
+    headRepositoryOwner: { login: "org" },
+    labels: [],
+  };
+  // Only a terminal row with both fields explicitly null is a deleted fork.
+  for (const partial of [
+    { headRepositoryOwner: null },
+    { headRepository: null },
+    { headRepository: undefined, headRepositoryOwner: undefined },
+  ]) {
+    f.options.forge = github(
+      repository,
+      500,
+      10,
+      () => 100,
+      async (args) =>
+        JSON.stringify(
+          args[0] === "pr"
+            ? [row, { ...row, number: 8, state: "CLOSED", ...partial }]
+            : [{ ref: "refs/heads/topic", object: { type: "commit", sha: f.head } }],
+        ),
+    );
+    assert.equal(await f.reason(), "unknown-pr");
+  }
+});
