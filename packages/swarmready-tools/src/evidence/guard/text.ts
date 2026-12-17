@@ -47,12 +47,13 @@ function bulkStatement(text: string, tokens: RegExp, head: string): boolean {
 }
 
 function isCredential(value: string, complete: boolean, canRecheck = false): boolean {
-  // Defer an unfinished placeholder only while the URI start survives in the overlap.
-  if (!complete && value.startsWith("<") && !value.includes(">")) return !canRecheck;
-  if (value.startsWith("$")) {
-    if (complete) return !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u.test(value);
-    return !canRecheck || !/^\$(?:\{(?:[A-Za-z_][A-Za-z0-9_]*\}?)?)?$/u.test(value);
-  }
+  // Defer an unfinished value that can still become exempt only while the URI
+  // start survives in the overlap. Otherwise the next window cannot recheck it.
+  if (!complete)
+    return (
+      !canRecheck || !/^(?:<(?:[^<>\s]+>?)?|\$(?:\{(?:[A-Za-z_][A-Za-z0-9_]*\}?)?)?)?$/u.test(value)
+    );
+  if (value.startsWith("$")) return !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u.test(value);
   return value.length > 0 && !/^<[^<>\s]+>$/u.test(value);
 }
 
@@ -102,7 +103,8 @@ function databaseCredential(text: string, _offset: number, final: boolean): bool
     if (hasParameters && start >= checkedUntil) {
       const uri = /^[^\t\n\v\f\r #]*/u.exec(text.slice(start))?.[0] ?? "";
       checkedUntil = start + uri.length;
-      // createCoreSensitivityPolicy installs textRules with DEFAULT_PATTERN_BYTES as carryBytes.
+      // canRecheck assumes the core 4 KiB overlap. A smaller maxPatternBytes
+      // would turn each deferral into a silent accept.
       const canRecheck = text.length - scheme.index <= DEFAULT_PATTERN_BYTES;
       if (parameterCredential(uri, final || checkedUntil < text.length, canRecheck)) return true;
     }
@@ -144,7 +146,8 @@ export const textRules: readonly ContentRule[] = [
   // Keep every databaseUris row green when changing these delimiters.
   {
     id: "content.database-uri",
-    alternative: "Redact the database credentials and submit the sanitized file.",
+    alternative:
+      "Redact database credentials before submitting the file. For URI templates, keep each database URI under 4 KiB.",
     matches: databaseCredential,
   },
   {

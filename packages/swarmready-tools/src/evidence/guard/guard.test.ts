@@ -211,7 +211,7 @@ void test("rules provide recovery tailored to the restricted material", () => {
   assert.equal(credentials.ok, false);
   assert.equal(
     credentials.alternative,
-    "Redact the database credentials and submit the sanitized file.",
+    "Redact database credentials before submitting the file. For URI templates, keep each database URI under 4 KiB.",
   );
 });
 
