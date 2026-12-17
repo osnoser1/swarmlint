@@ -255,7 +255,7 @@ function killGroups() {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
       console.error(
-        "Failed to stop process group " + pid + " (" + code + "). Check process permissions.",
+        "Process group " + pid + " survived (" + code + "). Stop it with: kill -KILL -- -" + pid,
       );
     }
   }
