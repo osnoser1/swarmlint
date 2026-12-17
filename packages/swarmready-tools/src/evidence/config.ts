@@ -6,9 +6,10 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { shellQuote, ToolError } from "../shared/index.ts";
 import { adapt, addPolicy, configured, pattern } from "./guard/configured.ts";
@@ -231,23 +232,38 @@ function linked(path: string) {
   }
 }
 
-// Move an entry aside for review: a next action never adopts content that a
-// check refused.
-function aside(path: string, suffix: string) {
-  return (
-    "mv -- " +
-    shellQuote(path) +
-    " " +
-    shellQuote(path + suffix) +
-    ", then review it and copy only the settings you trust into a file you own."
-  );
+const STOP =
+  "Stop. No safe automatic repair is available. Ask the configuration owner to restore the trusted settings in place.";
+
+// Resolve only on failure. Even an unreadable entry must be ours and of the
+// expected kind before we suggest a permission change.
+function modeRepair(path: string, directory: boolean, mode: string) {
+  try {
+    const info = lstatSync(path);
+    if (info.uid !== process.getuid?.() || !(directory ? info.isDirectory() : info.isFile()))
+      return STOP;
+    const target = realpathSync(path);
+    if (!isAbsolute(target) || target === "/" || target.includes("$(") || /[\p{Cc}]/u.test(target))
+      return STOP;
+    const resolved = lstatSync(target);
+    if (resolved.dev !== info.dev || resolved.ino !== info.ino) return STOP;
+    return "chmod " + mode + " -- " + shellQuote(target);
+  } catch {
+    return STOP;
+  }
 }
 
-// Open without following links and check the open descriptor, so a swapped
-// path cannot pass. Returns undefined for a missing path. `link` builds the
-// next action for a symbolic link.
-function openChecked(path: string, directory: boolean, link: () => string): number | undefined {
-  const q = shellQuote(path);
+function linkProblem(path: string) {
+  try {
+    realpathSync(path);
+  } catch (error) {
+    if (object(error) && error.code === "ENOENT") return "is a dangling symbolic link.";
+  }
+  return "is a symbolic link.";
+}
+
+// Open without following links and check the open descriptor.
+function openChecked(path: string, directory: boolean): number | undefined {
   let fd: number;
   try {
     fd = openSync(path, directory ? READ_DIR : READ_FILE);
@@ -255,55 +271,33 @@ function openChecked(path: string, directory: boolean, link: () => string): numb
     const code = object(error) ? String(error.code) : "";
     if (code === "ENOENT") return undefined;
     // Linux reports ENOTDIR for a link opened with O_DIRECTORY | O_NOFOLLOW.
-    if (code === "ELOOP" || (code === "ENOTDIR" && linked(path)))
-      fail(path, undefined, "is a symbolic link.", link());
+    if ((code === "ELOOP" || code === "ENOTDIR") && linked(path))
+      fail(path, undefined, linkProblem(path), STOP);
     if (code === "EACCES")
-      fail(path, undefined, "is not readable.", "chmod u+r" + (directory ? "x" : "") + " -- " + q);
-    if (code === "ENOTDIR")
       fail(
         path,
         undefined,
-        "is not a directory.",
-        "mv -- " + q + " " + shellQuote(path + ".off") + " && mkdir -m 700 -- " + q,
+        "is not readable.",
+        modeRepair(path, directory, directory ? "u+rx" : "u+r"),
       );
-    fail(
-      path,
-      undefined,
-      "cannot be opened (" + code + ").",
-      "Fix the " + code + " error on " + q + ", then retry.",
-    );
+    if (code === "ENOTDIR") fail(path, undefined, "is not a directory.", STOP);
+    fail(path, undefined, "cannot be opened (" + code + ").", STOP);
   }
   try {
     const info = fstatSync(fd);
-    if (!directory && !info.isFile())
-      fail(
-        path,
-        undefined,
-        "is not a regular file.",
-        "Replace " + q + " with a regular JSON file.",
-      );
-    if (info.uid !== process.getuid?.())
-      fail(
-        path,
-        undefined,
-        "is owned by another user.",
-        directory
-          ? "Review the files in " +
-              q +
-              ", copy only the settings you trust into a config file in a directory you own, and set AGENT_EVIDENCE_CONFIG to that file."
-          : aside(path, ".foreign"),
-      );
+    if (!directory && !info.isFile()) fail(path, undefined, "is not a regular file.", STOP);
+    if (info.uid !== process.getuid?.()) fail(path, undefined, "is owned by another user.", STOP);
     // Without search permission every entry would fail to open; name the directory.
     if (directory && (info.mode & 0o100) === 0)
-      fail(path, undefined, "is not searchable.", "chmod u+x -- " + q);
+      fail(path, undefined, "is not searchable.", modeRepair(path, directory, "u+x"));
     if ((info.mode & 0o022) !== 0)
-      fail(path, undefined, "is writable by group or others.", "chmod go-w -- " + q);
+      fail(path, undefined, "is writable by group or others.", modeRepair(path, directory, "go-w"));
     if (!directory && info.size > MAX_FILE_BYTES)
       fail(
         path,
         undefined,
         "is larger than 1 MiB.",
-        "Shrink " + q + " below 1 MiB or split it into config.d fragments.",
+        "Shrink " + shellQuote(path) + " below 1 MiB or split it into config.d fragments.",
       );
     return fd;
   } catch (error) {
@@ -358,72 +352,35 @@ function read(file: string, fd: number): Fields {
       file,
       undefined,
       "is not a JSON object.",
-      "Make " + shellQuote(file) + ' a JSON object such as {"schemaVersion":1}.',
+      "Make " + shellQuote(file) + " a JSON object with schemaVersion 1 and all required settings.",
     );
   if (value.schemaVersion !== 1) invalid(file, "schemaVersion", "1");
   return value;
 }
 
-function missingExplicit(file: string, fallback: string): never {
+function missingExplicit(file: string): never {
   fail(
     file,
     undefined,
     "AGENT_EVIDENCE_CONFIG names a missing file.",
-    "Set AGENT_EVIDENCE_CONFIG to your existing config file instead of " +
+    "Restore the trusted configuration at " +
       shellQuote(file) +
-      "; list candidates with ls -la -- " +
-      shellQuote(dirname(file)) +
-      ". To use the default path " +
-      shellQuote(fallback) +
-      ", unset AGENT_EVIDENCE_CONFIG.",
+      " with all required sensitivity rules before retrying.",
   );
 }
 
 // Read the base file and config.d fragments in merge order.
-function load(base: string, explicit: boolean, fallback: string): [string, Fields][] {
+function load(base: string, explicit: boolean): [string, Fields][] {
   const parent = dirname(base);
-  const real = (path: string) => '"$(realpath -- ' + shellQuote(path) + ')"';
-  const folder = openChecked(
-    parent,
-    true,
-    () =>
-      "Read the link target instead: export AGENT_EVIDENCE_CONFIG=" +
-      real(parent) +
-      "/" +
-      shellQuote(basename(base)),
-  );
-  if (folder === undefined) return explicit ? missingExplicit(base, fallback) : [];
+  const folder = openChecked(parent, true);
+  if (folder === undefined) return explicit ? missingExplicit(base) : [];
   closeSync(folder);
   const files: [string, Fields][] = [];
-  const fd = openChecked(
-    base,
-    false,
-    () =>
-      "Read the link target instead; config.d is then read next to it: export AGENT_EVIDENCE_CONFIG=" +
-      real(base),
-  );
+  const fd = openChecked(base, false);
   if (fd !== undefined) files.push([base, read(base, fd)]);
-  else if (explicit) missingExplicit(base, fallback);
+  else if (explicit) missingExplicit(base);
   const dir = join(parent, "config.d");
-  const handle = openChecked(dir, true, () => {
-    const copy = shellQuote(dir + ".tmp");
-    return (
-      "Check with ls -la -- " +
-      real(dir) +
-      "/ that you own every fragment, then copy them into a directory you own: mkdir -m 700 -- " +
-      copy +
-      ' && cp -R -- "$(realpath -- ' +
-      shellQuote(dir) +
-      ')/." ' +
-      copy +
-      " && rm -- " +
-      shellQuote(dir) +
-      " && mv -- " +
-      copy +
-      " " +
-      shellQuote(dir)
-    );
-  });
+  const handle = openChecked(dir, true);
   if (handle === undefined) return files;
   closeSync(handle);
   const entries = readdirSync(dir)
@@ -432,7 +389,7 @@ function load(base: string, explicit: boolean, fallback: string): [string, Field
   for (const name of entries) {
     const file = join(dir, name);
     // A fragment removed after the listing was removed by its owner.
-    const fragment = openChecked(file, false, () => aside(file, ".link"));
+    const fragment = openChecked(file, false);
     if (fragment !== undefined) files.push([file, read(file, fragment)]);
   }
   return files;
@@ -517,7 +474,7 @@ export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
   delete fields.policy;
   delete fields.sensitivityPolicy;
   if (typeof changeRequestResolver === "function") delete fields.changeRequestResolver;
-  const inputs = load(base, explicit !== undefined, fallback);
+  const inputs = load(base, explicit !== undefined);
   inputs.push([OPTIONS, fields]);
   // Repo keys expand shorthand with the final defaultHost, as openRepo does.
   let host = "github.com";

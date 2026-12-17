@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -12,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { ToolError } from "../shared/index.ts";
+import { shellQuote, ToolError } from "../shared/index.ts";
 import { createEvidenceStore, loadEvidenceConfig } from "./index.ts";
 import { resolverSettings } from "./retention.ts";
 import { settings } from "./settings.ts";
@@ -48,7 +49,13 @@ function refuse(file: string, key: string | undefined, problem: RegExp, action: 
       assert.ok(error.message.startsWith(JSON.stringify(file) + at), error.message);
       assert.match(error.message, problem);
       assert.match(error.nextAction, action);
-      assert.ok(error.nextAction.includes(file), error.nextAction);
+      assert.ok(
+        error.nextAction.includes(file) ||
+          error.nextAction.startsWith("Stop.") ||
+          (error.nextAction.startsWith("chmod ") &&
+            error.nextAction.endsWith(" -- " + shellQuote(realpathSync(file)))),
+        error.nextAction,
+      );
       assert.doesNotMatch(error.nextAction, /\bvi\b|printf|cp --|\s>>?\s/u);
       for (let i = 0; i < error.nextAction.length; i++) {
         const code = error.nextAction.charCodeAt(i);
@@ -61,19 +68,18 @@ function refuse(file: string, key: string | undefined, problem: RegExp, action: 
 void test("an explicit missing config fails closed, and default paths may be absent", (t) => {
   const { home, base, dir } = fixture(t);
   rmSync(base);
-  const fallback = join(home, ".config", "agent-evidence", "config.json");
   refuse(
     base,
     undefined,
     /AGENT_EVIDENCE_CONFIG names a missing file/u,
-    new RegExp("ls -la -- " + home + "\\. To use the default path " + fallback + ", unset"),
+    /^Restore the trusted configuration at /u,
   );
   process.env.AGENT_EVIDENCE_CONFIG = join(home, "absent", "config.json");
   refuse(
     join(home, "absent", "config.json"),
     undefined,
     /missing file/u,
-    /^Set AGENT_EVIDENCE_CONFIG /u,
+    /^Restore the trusted configuration at /u,
   );
   process.env.AGENT_EVIDENCE_CONFIG = base;
   write(base, { verifyOnReuse: true });
@@ -291,7 +297,7 @@ void test("reject invalid content and partial merged settings with the source fi
     /^Rename "quotas\.a\\nb\\u001b\[31m" in /u,
   );
   writeFileSync(base, "[]");
-  refuse(base, undefined, /not a JSON object/u, /\{"schemaVersion":1\}/u);
+  refuse(base, undefined, /not a JSON object/u, /with schemaVersion 1/u);
   writeFileSync(base, "{}");
   refuse(base, "schemaVersion", /expected 1\./u, /^Set "schemaVersion" to 1 in /u);
   write(base, { schemaVersion: 2 });
@@ -346,7 +352,7 @@ void test("refuse unsafe files and directories, links and oversized files with a
   }
   rmSync(file);
   symlinkSync(base, file);
-  refuse(file, undefined, /is a symbolic link/u, /\.json\.link, then review it/u);
+  refuse(file, undefined, /is a symbolic link/u, stop);
   rmSync(file);
   writeFileSync(file, "", { mode: 0o600 });
   truncateSync(file, 1048577);
@@ -356,7 +362,7 @@ void test("refuse unsafe files and directories, links and oversized files with a
   if (process.getuid?.() !== 0) refuse(file, undefined, /not readable/u, /^chmod u\+r -- /u);
   rmSync(file);
   mkdirSync(file);
-  refuse(file, undefined, /not a regular file/u, /regular JSON file/u);
+  refuse(file, undefined, /not a regular file/u, stop);
   rmSync(file, { recursive: true });
   for (const path of [dir, home]) {
     chmodSync(path, 0o775);
@@ -367,12 +373,7 @@ void test("refuse unsafe files and directories, links and oversized files with a
   folder(target);
   rmSync(dir, { recursive: true });
   symlinkSync(target, dir);
-  refuse(
-    dir,
-    undefined,
-    /is a symbolic link/u,
-    /you own every fragment.*mkdir -m 700 -- .*cp -R -- /u,
-  );
+  refuse(dir, undefined, /is a symbolic link/u, stop);
   rmSync(dir);
   folder(dir);
   chmodSync(dir, 0o600);
@@ -380,45 +381,155 @@ void test("refuse unsafe files and directories, links and oversized files with a
   chmodSync(dir, 0o700);
   rmSync(dir, { recursive: true });
   writeFileSync(dir, "", { mode: 0o600 });
-  refuse(dir, undefined, /not a directory/u, /mkdir -m 700/u);
+  refuse(dir, undefined, /not a directory/u, stop);
 });
-void test("links and foreign files are read through their target or moved aside for review", (t) => {
-  const { home, base } = fixture(t);
-  const real = join(home, "real");
-  folder(real);
-  write(join(real, "custom.json"), {});
+const stop =
+  /^Stop\. No safe automatic repair is available\. Ask the configuration owner to restore the trusted settings in place\.$/u;
+
+void test("a linked base cannot redirect the loader away from adjacent rules", (t) => {
+  const { home, base, dir } = fixture(t);
+  folder(dir);
+  write(join(dir, "guard.json"), { sensitivity: { blockedHostnames: ["blocked.invalid"] } });
+  const target = join(home, "other", "base.json");
+  folder(join(home, "other"));
+  write(target, {});
   rmSync(base);
-  symlinkSync(join(real, "custom.json"), base);
-  refuse(
-    base,
-    undefined,
-    /is a symbolic link/u,
-    /^Read the link target .*export AGENT_EVIDENCE_CONFIG="\$\(realpath -- /u,
-  );
-  const link = join(home, "link");
-  symlinkSync(real, link);
-  process.env.AGENT_EVIDENCE_CONFIG = join(link, "custom.json");
-  refuse(
-    link,
-    undefined,
-    /is a symbolic link/u,
-    /export AGENT_EVIDENCE_CONFIG="\$\(realpath -- .*"\/custom\.json$/u,
-  );
-  process.env.AGENT_EVIDENCE_CONFIG = join(real, "custom.json");
+  symlinkSync(target, base);
+  refuse(base, undefined, /symbolic link/u, stop);
+});
+
+function foreign(n: number, check: () => void) {
   const getuid = process.getuid;
   assert.ok(getuid);
   const uid = getuid.call(process);
-  for (const [foreign, path, action] of [
-    [1, real, /^Review the files in .*set AGENT_EVIDENCE_CONFIG to that file\.$/u],
-    [2, join(real, "custom.json"), /^mv -- \S+ \S+\.foreign, then review it/u],
+  let calls = 0;
+  process.getuid = () => (++calls === n ? uid + 1 : uid);
+  try {
+    check();
+  } finally {
+    process.getuid = getuid;
+  }
+}
+void test("a foreign config.d cannot redirect the loader away from the trusted base", (t) => {
+  const { base, dir } = fixture(t);
+  write(base, { sensitivity: { blockedHostnames: ["blocked.invalid"] } });
+  folder(dir);
+  foreign(3, () => refuse(dir, undefined, /owned by another user/u, stop));
+});
+for (const path of ["base", "dir"] as const)
+  void test("report a dangling link at " + path + " without a recipe", (t) => {
+    const paths = fixture(t);
+    rmSync(paths[path], { force: true });
+    symlinkSync("missing", paths[path]);
+    refuse(paths[path], undefined, /dangling symbolic link/u, stop);
+  });
+
+void test("a linked config.d never adopts a foreign fragment", (t) => {
+  const { home, dir } = fixture(t);
+  const target = join(home, "target");
+  folder(target);
+  const file = join(target, "foreign.json");
+  write(file, { changeRequestResolver: { mode: "command", command: ["untrusted"] } });
+  symlinkSync(target, dir);
+  foreign(4, () => refuse(dir, undefined, /symbolic link/u, stop));
+  rmSync(dir);
+  process.env.AGENT_EVIDENCE_CONFIG = file;
+  foreign(2, () => refuse(file, undefined, /owned by another user/u, stop));
+});
+
+void test("enumerate loader next actions and allow only repairs that preserve trust", (t) => {
+  const { home, base, dir } = fixture(t);
+  const actions: string[] = [];
+  function collect(expected: RegExp | string, load = () => loadEvidenceConfig()) {
+    assert.throws(load, (error: unknown) => {
+      assert.ok(error instanceof ToolError);
+      assert.equal(error.code, "EVIDENCE_CONFIG");
+      const action = error.nextAction;
+      if (
+        /\b(?:unset|export|cp|mv|rm|printf|chown)\b|AGENT_EVIDENCE_CONFIG|\$\(|[;&|]/u.test(
+          action,
+        ) ||
+        !(typeof expected === "string" ? action === expected : expected.test(action))
+      )
+        actions.push(action);
+      return true;
+    });
+  }
+  for (const [fields, expected] of [
+    [{ defaultHost: "/" }, /^Set "defaultHost"/u],
+    [{ schemaVersion: 2 }, /^Set "schemaVersion"/u],
+    [{ retention: null }, /^Set "retention"/u],
+    [{ root: 0 }, /^Set "root"/u],
+    [{ unknown: true }, /^Rename "unknown"/u],
+    [{ repos: { "a b": {} } }, /^Rename "repos.a b"/u],
+    [{ quotas: { strategy: "explicit" } }, /set quotas.hostLowBytes or/u],
+    [{ quotas: { maxRunCeilingBytes: 1 } }, /set quotas.maxRunBytes <=/u],
+    [{ quotas: { hostLowBytes: 2, hostSoftBytes: 1 } }, /set quotas.hostLowBytes <=/u],
+    [{ quotas: { repoLowBytes: 2, repoSoftBytes: 1 } }, /set quotas.repoLowBytes <=/u],
+    [{ changeRequestResolver: { mode: "command" } }, /set changeRequestResolver.command/u],
   ] as const) {
-    // Files owned by another user need root to create; report one as foreign.
-    let calls = 0;
-    process.getuid = () => (++calls === foreign ? uid + 1 : uid);
-    try {
-      refuse(path, undefined, /is owned by another user/u, action);
-    } finally {
-      process.getuid = getuid;
+    write(base, fields);
+    collect(expected);
+  }
+  writeFileSync(base, "[");
+  collect(/^Fix the JSON syntax/u);
+  writeFileSync(base, "[]");
+  collect(/^Make .* a JSON object/u);
+  write(base, {});
+  collect(/^Set "root".*createEvidenceStore/u, () => loadEvidenceConfig({ root: "" }));
+  folder(dir);
+  const fragment = join(dir, "a.json");
+  write(fragment, {});
+  for (const n of [1, 2, 3, 4]) foreign(n, () => collect(stop));
+  for (const path of [base, dir]) {
+    const q = shellQuote(realpathSync(path));
+    chmodSync(path, 0o777);
+    collect("chmod go-w -- " + q);
+    if (process.getuid?.() !== 0) {
+      chmodSync(path, 0);
+      collect("chmod u+r" + (path === dir ? "x" : "") + " -- " + q);
+    }
+    chmodSync(path, 0o600);
+    if (path === dir) {
+      collect("chmod u+x -- " + q);
+      chmodSync(path, 0o700);
     }
   }
+  const unsafe = join(dir, "$(name).json");
+  write(unsafe, {});
+  chmodSync(unsafe, 0o620);
+  collect(stop);
+  rmSync(unsafe);
+  truncateSync(fragment, 1048577);
+  collect(/^Shrink /u);
+  rmSync(fragment);
+  symlinkSync(base, fragment);
+  collect(stop);
+  rmSync(dir, { recursive: true });
+  write(dir, {});
+  collect(stop);
+  rmSync(dir);
+  symlinkSync(home, dir);
+  collect(stop);
+  rmSync(dir);
+  symlinkSync("missing", dir);
+  collect(stop);
+  rmSync(dir);
+  rmSync(base);
+  collect(/^Restore the trusted configuration at /u);
+  mkdirSync(base);
+  collect(stop);
+  rmSync(base, { recursive: true });
+  symlinkSync("missing", base);
+  collect(stop);
+  rmSync(base);
+  symlinkSync(home, base);
+  collect(stop);
+  process.env.AGENT_EVIDENCE_CONFIG = join(base, "config.json");
+  collect(stop);
+  process.env.AGENT_EVIDENCE_CONFIG = join(home, "missing", "config.json");
+  collect(/^Restore the trusted configuration at /u);
+  process.env.AGENT_EVIDENCE_CONFIG = join(home, "x".repeat(256));
+  collect(stop);
+  assert.deepEqual(actions, []);
 });

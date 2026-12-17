@@ -182,5 +182,7 @@ process.env.AGENT_EVIDENCE_CONFIG = join(real, "base.json");
 show("base-link", () => loadEvidenceConfig());
 process.env.AGENT_EVIDENCE_CONFIG = join(data, "missing.json");
 show("missing", () => loadEvidenceConfig());
+symlinkSync("absent", join(data, "missing.json"));
+show("dangling", () => loadEvidenceConfig());
 process.env.AGENT_EVIDENCE_CONFIG = "";
 show("default", () => loadEvidenceConfig().root ?? null);
