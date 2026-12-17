@@ -1,4 +1,5 @@
-import { dirname, isAbsolute } from "node:path";
+import { lstatSync, readdirSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 
 import { shellQuote } from "../../shared/output.ts";
 import { advertisedRefs } from "../forge.ts";
@@ -44,9 +45,35 @@ function localTarget(base: string, url: string) {
   return (dir === "/" ? dir : dir + "/") + rest;
 }
 
-function commits({ entry, git }: Context) {
-  const refs = lines(git(entry.path, ["for-each-ref", "--format=%(objectname)", "refs/worktree/"]));
-  const result = new Set<string>(refs);
+// Git can silently skip an inaccessible loose ref directory.
+function checkLooseRefs(path: string, prefix: string, names: Set<string>) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined && prefix === "refs/worktree") return;
+  if (stat?.isDirectory() === true) {
+    for (const item of readdirSync(path, { encoding: "buffer" })) {
+      const name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(item);
+      checkLooseRefs(join(path, name), prefix + "/" + name, names);
+    }
+  } else if (stat?.isFile() !== true || !names.has(prefix)) {
+    throw new Error("Incomplete worktree refs");
+  }
+}
+
+function commits({ entry, git, admin }: Context) {
+  const refs = lines(
+    git(entry.path, ["for-each-ref", "--format=%(refname)%09%(objectname)", "refs/worktree/"]),
+  );
+  const result = new Set<string>();
+  const names = new Set<string>();
+  for (const row of refs) {
+    const [name = "", sha = ""] = row.split("\t");
+    if (name === "" || sha === "") throw new Error("Invalid worktree ref");
+    names.add(name);
+    result.add(sha);
+  }
+  // The identity gate verified this admin directory before this gate runs.
+  if (admin === undefined) throw new Error("Unverified worktree admin directory");
+  checkLooseRefs(join(admin, "refs/worktree"), "refs/worktree", names);
   if (entry.branch === null) result.add(entry.head);
   return result;
 }

@@ -105,7 +105,7 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
   if (!validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
   const { targets, shared } = resolveTargets(entries);
-  const contexts = entries.map((entry, index) => {
+  const contexts = entries.map((entry, index): Context => {
     const target = targets[index];
     const sharedTarget = target !== undefined && shared.has(target);
     return { entry, options: effective, common, git, target, sharedTarget, gitRepo, retry };

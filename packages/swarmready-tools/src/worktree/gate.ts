@@ -14,6 +14,7 @@ export interface Options {
   patterns: string[];
 }
 export interface Context {
+  admin?: string;
   entry: Registration;
   options: Options;
   common: string;

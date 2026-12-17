@@ -1210,3 +1210,34 @@ void test("WL-detached-trusted-remote preserves traversal after a symlink", asyn
     assert.equal(await f.reason(), "unpublished-commit");
   }
 });
+
+void test("WL-local-only-commit keeps unreadable worktree refs and subdirectories", async (t) => {
+  const { chmodSync } = await import("node:fs");
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  const x = f.checkoutGit("commit-tree", f.head + "^{tree}", "-p", f.head, "-m", "private");
+  f.checkoutGit("update-ref", "refs/worktree/sub/save", x);
+  const dir = join(f.checkoutGit("rev-parse", "--absolute-git-dir"), "refs/worktree/sub");
+  for (const path of [dir, join(dir, "save")]) {
+    const mode = statSync(path).mode;
+    chmodSync(path, 0);
+    try {
+      assert.equal(await f.reason(), "unpublished-commit");
+    } finally {
+      chmodSync(path, mode);
+    }
+  }
+});
+
+void test("WL-local-only-commit keeps a symlinked worktree ref", async (t) => {
+  const { symlinkSync } = await import("node:fs");
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  const refs = join(f.checkoutGit("rev-parse", "--absolute-git-dir"), "refs/worktree");
+  mkdirSync(refs, { recursive: true });
+  writeFileSync(join(f.root, "outside"), f.head + "\n");
+  assert.notEqual(await f.reason(), "unpublished-commit");
+  symlinkSync(join(f.root, "outside"), join(refs, "link"));
+  assert.match(f.checkoutGit("for-each-ref", "refs/worktree/"), /refs\/worktree\/link/);
+  assert.equal(await f.reason(), "unpublished-commit");
+});
