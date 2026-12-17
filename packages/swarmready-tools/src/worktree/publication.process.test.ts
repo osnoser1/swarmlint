@@ -1020,3 +1020,59 @@ exit 1
       "\nhelper get\n",
   );
 });
+// The outer transport reads no configuration, so it always forwards the URL
+// path. The nested fill keeps or drops it per the caller's useHttpPath.
+for (const useHttpPath of [true, false]) {
+  void test("WL-detached-trusted-remote credential.useHttpPath " + useHttpPath, async (t) => {
+    const f = fixture(t);
+    f.checkoutGit("switch", "--detach");
+    const accepted = "Basic " + Buffer.from("fixture:" + "path-scoped").toString("base64");
+    const server = createServer((req, res) => {
+      if (req.headers.authorization !== accepted) {
+        res.writeHead(401, { "WWW-Authenticate": 'Basic realm="fixture"' });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(f.head + "\trefs/heads/topic\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => {
+      server.close();
+    });
+    const address = server.address();
+    assert.ok(address !== null && typeof address !== "string");
+    const host = "127.0.0.1:" + address.port,
+      url = "http://" + host + "/repo";
+    process.env.NO_PROXY = "127.0.0.1";
+    process.env.no_proxy = "127.0.0.1";
+    const file = join(f.root, ".git-credentials");
+    // Without useHttpPath the host-only entry is the right one.
+    writeFileSync(
+      file,
+      useHttpPath
+        ? "http://" +
+            "fixture:other-path" +
+            "@" +
+            host +
+            "/other\n" +
+            "http://" +
+            "fixture:path-scoped" +
+            "@" +
+            host +
+            "/repo\n"
+        : "http://" + "fixture:path-scoped" + "@" + host + "\n",
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(f.root, ".gitconfig"),
+      "[credential]\n" + (useHttpPath ? " useHttpPath = true\n" : "") + " helper = store\n",
+    );
+    const before = readFileSync(file);
+    f.main("remote", "set-url", "origin", url);
+    f.options.trustedRemotes = new Map([["origin", url]]);
+    assert.equal(await f.reason(), pending);
+    assert.deepEqual(readFileSync(file), before);
+  });
+}

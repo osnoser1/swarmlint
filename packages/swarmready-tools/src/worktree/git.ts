@@ -183,7 +183,16 @@ function transport(
 // Remove the outer helper override first so fill cannot invoke itself.
 const getOnly =
   'credential.helper=!f() { if test "$1" = get; then env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM git -c credential.interactive=false credential fill; else cat >/dev/null; fi; }; f';
-const remoteSettings = ["-c", "credential.helper=", "-c", getOnly];
+// Always send the URL path. The nested fill drops it unless the caller set
+// credential.useHttpPath, which the outer Git cannot read.
+const remoteSettings = [
+  "-c",
+  "credential.helper=",
+  "-c",
+  getOnly,
+  "-c",
+  "credential.useHttpPath=true",
+];
 
 export function remoteCommand(args: string[]): string {
   return [
