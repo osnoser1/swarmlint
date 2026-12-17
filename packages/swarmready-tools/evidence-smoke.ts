@@ -125,6 +125,15 @@ export function evidenceSmoke(bin: string, project: string): void {
     check("put", [...scope, ".env", "--producer", "test"], 1).error?.code,
     "EVIDENCE_RESTRICTED",
   );
+  const secrets = join(project, ".secrets");
+  mkdirSync(secrets);
+  writeFileSync(join(secrets, file), "fixture");
+  const sourceRefusal = check("put", [...scope, "--base", secrets, file, "--producer", "test"], 1);
+  assert.equal(sourceRefusal.error?.code, "EVIDENCE_RESTRICTED");
+  assert.equal(
+    sourceRefusal.error.nextAction,
+    "Drop the file from the submission or keep it ephemeral in the worktree.",
+  );
   writeFileSync(join(project, "blocked.txt"), "fixture");
   assert.equal(
     check("put", [...scope, "blocked.txt", "--producer", "test"], 1).error?.code,
@@ -155,7 +164,10 @@ export function evidenceSmoke(bin: string, project: string): void {
     [...scope, ".env", file, "--producer", "test", "--allow-sensitive", "--reason", "test"],
     2,
   );
-  assert.match(approval.error?.nextAction ?? "", /--reason/u);
+  assert.match(
+    approval.error?.nextAction ?? "",
+    /--reason.*citing the owner's explicit approval for that file/u,
+  );
 
   function unreadable(path: string) {
     const result = check("put", [...scope, path, "--producer", "test"], 1);

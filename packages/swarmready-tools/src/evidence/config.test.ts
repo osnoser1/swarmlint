@@ -254,6 +254,29 @@ void test("configuration adds path and streamed byte rules without disabling cor
     assert.equal(probe.finish()?.ok === false, text === "CaseDB" || text === "héllo1");
   }
 });
+void test("configured path globs match the stored key relative to the put base", async (t) => {
+  const { home, base, root } = fixture(t);
+  write(base, {
+    root,
+    sensitivity: { blockedPathGlobs: ["**/private/**"] },
+    quotas: { diskHeadroomBytes: 0 },
+  });
+  const input = join(home, "private");
+  const restricted = "private/blocked.txt";
+  mkdirSync(join(input, "private"), { recursive: true });
+  writeFileSync(join(input, "ok.txt"), "clean");
+  writeFileSync(join(input, restricted), "clean");
+  const repo = createEvidenceStore().openRepo(key);
+  const options = { base: input, producer: "test" };
+  const run = await repo.putFiles(options, ["ok.txt"]);
+  assert.equal(run.manifest.files[0]?.path, "ok.txt");
+  await assert.rejects(repo.putFiles(options, [restricted]), {
+    code: "EVIDENCE_RESTRICTED",
+    file: restricted,
+    ruleId: "config.path",
+  });
+});
+
 void test("reject invalid content and partial merged settings with the source file and key", (t) => {
   const { base, dir } = fixture(t);
   folder(dir);

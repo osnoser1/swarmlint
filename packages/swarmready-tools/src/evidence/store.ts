@@ -335,7 +335,7 @@ async function write<T>(
   )
     usage(
       "Invalid sensitivity approval.",
-      "Supply one explicit file and a nonempty --reason (API: approvalReason).",
+      "Supply one explicit file and a nonempty --reason (API: approvalReason) citing the owner's explicit approval for that file.",
     );
   const base = repoDir(root, repo);
   const stageName = "stage-" + randomUUID();
@@ -453,13 +453,10 @@ async function write<T>(
       config,
       hooks,
       base,
-      repo,
-      producer,
       stage: stageDir,
       walk,
       limit,
       approved,
-      single: putBase !== undefined && paths?.length === 1 && named(putBase, paths[0]),
       sources,
       signal,
       counters,
