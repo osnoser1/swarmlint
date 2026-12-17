@@ -2,7 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-import { type Reference, readMarkdown } from "../docs/markdown.ts";
+import { type Reference, readMarkdown, resolveDocLink } from "../docs/markdown.ts";
+import {
+  inspectWorktreeCases,
+  worktreeCaseCatalogPath,
+  worktreeCaseLinkFix,
+  isWorktreeCaseFragment,
+} from "../docs/worktree-cases.ts";
 import { gitFiles, repositoryRoot } from "../git.ts";
 
 const markdown = /\.md$/iu;
@@ -32,48 +38,44 @@ export function linkFix(
   {
     anchors,
     lines,
-  }: { anchors: (file: string) => Set<string> | undefined; lines?: (file: string) => number },
+    caseAnchors,
+  }: {
+    anchors: (file: string) => Set<string> | undefined;
+    lines?: (file: string) => number;
+    caseAnchors?: () => ReadonlyMap<string, number>;
+  },
 ): string | undefined {
-  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(value)) return;
   if (value.startsWith("["))
     return "Define the link label, use an inline Markdown link, or escape the opening bracket (\\[).";
-  const [raw = "", fragment] = value.split(/#(.*)/su);
-  const decoded = decode(raw.split("?")[0] ?? "");
-  const target =
-    decoded === ""
-      ? file
-      : path.posix
-          .normalize(
-            decoded.startsWith("/")
-              ? decoded.slice(1)
-              : path.posix.join(path.posix.dirname(file), decoded),
-          )
-          .replace(/\/$/u, "");
+  const resolved = resolveDocLink(file, value);
+  if (resolved === undefined) return;
+  const { target, fragment } = resolved;
   if (!files.has(target)) return "Update the link to an existing repository path.";
   if (fragment === undefined || fragment === "" || !markdown.test(target)) return;
-  const lineAnchor = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u.exec(decode(fragment));
+  const caseLink =
+    caseAnchors !== undefined &&
+    target === worktreeCaseCatalogPath &&
+    isWorktreeCaseFragment(fragment);
+  // check.ts owns case links within the catalog. The lint check owns incoming links.
+  if (caseLink && file === target) return;
+  if (caseLink) return worktreeCaseLinkFix(fragment, caseAnchors());
+  const lineAnchor = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u.exec(fragment);
   if (lineAnchor !== null && lines !== undefined) {
     const start = Number(lineAnchor[1]);
     const end = Number(lineAnchor[2] ?? lineAnchor[1]);
     return start <= end && end <= lines(target) ? undefined : `Use a line range within ${target}.`;
   }
   const available = anchors(target);
-  if (available === undefined) return;
-  const fragmentKey = decode(fragment).toLowerCase();
-  if (![...available].some((anchor) => anchor.toLowerCase() === fragmentKey)) {
+  const fragmentKey = fragment.toLowerCase();
+  if (
+    available !== undefined &&
+    ![...available].some((anchor) => anchor.toLowerCase() === fragmentKey)
+  ) {
     return available.size > 0
       ? `Use an existing anchor in ${target}, such as #${[...available][0]}.`
       : `Remove the fragment or add its heading to ${target}.`;
   }
   return undefined;
-}
-
-function decode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 
 interface Manifest {
@@ -195,7 +197,8 @@ export function checkDocs(root: string): string[] {
   const paths = gitFiles(root, ["--cached", "--others", "--exclude-standard", "--deduplicate"]);
   const files = fileIndex(root, paths);
   const manifests = new Map<string, Manifest>();
-  const documents = new Map<string, ReturnType<typeof readMarkdown>>();
+  const documents = new Map<string, { source: string; parsed: ReturnType<typeof readMarkdown> }>();
+  let caseAnchors: ReadonlyMap<string, number> | undefined;
   let workspacePatterns: string[] | undefined;
   const patterns = (): string[] => {
     if (workspacePatterns !== undefined) return workspacePatterns;
@@ -205,11 +208,13 @@ export function checkDocs(root: string): string[] {
     const workspace = parse(readFileSync(workspaceFile, "utf8")) as { packages?: string[] };
     return (workspacePatterns = workspace.packages ?? []);
   };
-  const document = (pathname: string): ReturnType<typeof readMarkdown> => {
-    const parsed =
-      documents.get(pathname) ?? readMarkdown(readFileSync(path.join(root, pathname), "utf8"));
-    documents.set(pathname, parsed);
-    return parsed;
+  const document = (pathname: string) => {
+    const cached = documents.get(pathname);
+    if (cached !== undefined) return cached;
+    const source = readFileSync(path.join(root, pathname), "utf8");
+    const entry = { source, parsed: readMarkdown(source) };
+    documents.set(pathname, entry);
+    return entry;
   };
   for (const file of paths.filter(
     (candidate) => /(?:^|\/)package\.json$/u.test(candidate) && files.has(candidate),
@@ -218,15 +223,23 @@ export function checkDocs(root: string): string[] {
   }
   const candidates = paths.filter((file) => markdown.test(file) && files.has(file));
   for (const file of candidates) {
-    const { links, commands } = document(file);
+    const { links, commands } = document(file).parsed;
     for (const link of links)
       report(
         file,
         link,
         linkFix(file, link.value, files, {
           anchors: (target) => {
-            const { anchors, uncertainAnchors } = document(target);
+            const { anchors, uncertainAnchors } = document(target).parsed;
             return uncertainAnchors ? undefined : anchors;
+          },
+          caseAnchors: () => {
+            const { source, parsed } = document(worktreeCaseCatalogPath);
+            return (caseAnchors ??= inspectWorktreeCases(
+              worktreeCaseCatalogPath,
+              source,
+              parsed,
+            ).anchors);
           },
           lines: (target) => {
             const source = readFileSync(path.join(root, target), "utf8");

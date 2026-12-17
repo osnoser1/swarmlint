@@ -1,6 +1,26 @@
+import path from "node:path";
+
 export interface Reference {
   value: string;
   line: number;
+}
+
+interface LineRange {
+  line: number;
+  end?: number;
+}
+
+interface Fence extends LineRange {
+  marker: string;
+}
+
+interface CommentRange extends LineRange {
+  openingColumn: number;
+}
+
+interface Comments {
+  open?: CommentRange;
+  ranges: CommentRange[];
 }
 
 interface Document {
@@ -8,6 +28,9 @@ interface Document {
   uncertainAnchors: boolean;
   links: Reference[];
   commands: Reference[];
+  prose: Reference[];
+  fences: Fence[];
+  comments: CommentRange[];
 }
 
 const inlineCode = /(?<!`)(`+)(?!`)(.*?)\1(?!`)/gu;
@@ -134,10 +157,13 @@ export function readMarkdown(source: string): Document {
     uncertainAnchors: false,
     links: [],
     commands: [],
+    prose: [],
+    fences: [],
+    comments: [],
   };
-  const content = { prose: [] as Reference[], labels: new Set<string>(), headings: [] as string[] };
-  let fence: string | undefined;
-  let inComment = false;
+  const content = { prose: document.prose, labels: new Set<string>(), headings: [] as string[] };
+  let fence: Fence | undefined;
+  const comments: Comments = { ranges: document.comments };
   const code = { continuation: [] as string[] };
   let previous = "";
   let consumedLine = -1;
@@ -148,21 +174,24 @@ export function readMarkdown(source: string): Document {
     const line = index + 1;
     const continued = code.continuation.shift();
     let value = continued === undefined ? raw : "CODE" + raw.slice(continued.length);
-    const marker = inComment ? undefined : fenceMarker.exec(value)?.[1];
+    const marker = comments.open !== undefined ? undefined : fenceMarker.exec(value)?.[1];
     if (fence !== undefined) {
-      if (marker?.startsWith(fence) === true && value.trim() === marker) fence = undefined;
-      else document.commands.push({ value, line });
+      if (marker?.startsWith(fence.marker) === true && value.trim() === marker) {
+        fence.end = line;
+        fence = undefined;
+      } else document.commands.push({ value, line });
     } else if (marker !== undefined) {
-      fence = marker;
+      fence = { line, marker };
+      document.fences.push(fence);
       previous = "";
-    } else if (!inComment && /^(?: {4}| {0,3}\t)/u.test(value)) {
+    } else if (comments.open === undefined && /^(?: {4}| {0,3}\t)/u.test(value)) {
       document.commands.push({ value, line });
       previous = "";
     } else {
-      const cleaned = stripComments(value, inComment, (length) =>
+      const cleaned = stripComments({ value, line }, comments, (length) =>
         paragraphTail(lines, (tails ??= indexTails(lines)), index + 1, length),
       );
-      ({ value, inComment } = cleaned);
+      ({ value } = cleaned);
       if (cleaned.continuation.length > 0) code.continuation = cleaned.continuation;
       const continuedReference = readContent(
         document,
@@ -232,27 +261,30 @@ function paragraphTail(
 }
 
 function stripComments(
-  value: string,
-  wasInComment: boolean,
+  { value, line }: Reference,
+  comments: Comments,
   tail: (length: number) => string,
-): { value: string; inComment: boolean; continuation: string[] } {
-  let inComment = wasInComment;
+): { value: string; continuation: string[] } {
   let visible = "";
   let start = 0;
   while (start < value.length) {
-    if (inComment) {
+    if (comments.open !== undefined) {
       const end = value.indexOf("-->", start);
-      if (end === -1) return { value: visible, inComment: true, continuation: [] };
+      if (end === -1) return { value: visible, continuation: [] };
       start = end + 3;
-      inComment = false;
+      comments.open.end = line;
+      delete comments.open;
     }
     commentOrCode.lastIndex = start;
     const token = commentOrCode.exec(value);
     if (token === null) break;
     visible += value.slice(start, token.index);
     start = commentOrCode.lastIndex;
-    inComment = token[0] === "<!--";
-    if (inComment) continue;
+    if (token[0] === "<!--") {
+      comments.open = { line, openingColumn: start };
+      comments.ranges.push(comments.open);
+      continue;
+    }
 
     codeSpan.lastIndex = token.index;
     const sameLine = codeSpan.exec(value);
@@ -265,11 +297,11 @@ function stripComments(
     const multiline = codeSpan.exec(value + tail(token[0].length));
     if (multiline !== null) {
       const continuation = multiline[0].split("\n").slice(1);
-      return { value: visible + multiline[0].replaceAll("\n", " "), inComment, continuation };
+      return { value: visible + multiline[0].replaceAll("\n", " "), continuation };
     }
     visible += token[0];
   }
-  return { value: visible + value.slice(start), inComment, continuation: [] };
+  return { value: visible + value.slice(start), continuation: [] };
 }
 
 function readContent(
@@ -294,12 +326,12 @@ function readContent(
   else if (/^ {0,3}(?:=+|-+)\s*$/u.test(value) && previous.trim() !== "") {
     headings.push(previous);
   }
-  readHtmlAnchors(document, value);
+  readHtmlReferences(document, value, line);
   prose.push({ value, line });
   return false;
 }
 
-function readHtmlAnchors(document: Document, value: string): void {
+function readHtmlReferences(document: Document, value: string, line: number): void {
   for (const [, element = "", attrs = ""] of value
     .replaceAll(inlineCode, "")
     .matchAll(/<([a-z][\w:-]*)(\s+(?:"[^"]*"|'[^']*'|[^'">])*)>/giu)) {
@@ -307,6 +339,14 @@ function readHtmlAnchors(document: Document, value: string): void {
       /\s+([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/gu,
     )) {
       const anchor = double ?? single ?? bare;
+      if (
+        element.toLowerCase() === "a" &&
+        name.toLowerCase() === "href" &&
+        anchor !== undefined &&
+        anchor !== ""
+      ) {
+        document.links.push({ value: decodeEntities(anchor), line });
+      }
       if (
         anchor !== undefined &&
         anchor !== "" &&
@@ -317,5 +357,33 @@ function readHtmlAnchors(document: Document, value: string): void {
         else document.anchors.add(decodeEntities(anchor));
       }
     }
+  }
+}
+
+export function resolveDocLink(
+  file: string,
+  value: string,
+): { target: string; fragment: string | undefined } | undefined {
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(value) || value.startsWith("[")) return undefined;
+  const [raw = "", fragment] = value.split(/#(.*)/su);
+  const decoded = decode(raw.split("?")[0] ?? "");
+  const target =
+    decoded === ""
+      ? file
+      : path.posix
+          .normalize(
+            decoded.startsWith("/")
+              ? decoded.slice(1)
+              : path.posix.join(path.posix.dirname(file), decoded),
+          )
+          .replace(/\/$/u, "");
+  return { target, fragment: fragment === undefined ? undefined : decode(fragment) };
+}
+
+function decode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
   }
 }

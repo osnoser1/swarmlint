@@ -2,6 +2,15 @@ import { lstat, readFile, readdir, readlink } from "node:fs/promises";
 import path from "node:path";
 
 import { parseOptions, printReport, reportCliError, singleLine } from "./diagnostic.ts";
+import { readMarkdown, resolveDocLink } from "./docs/markdown.ts";
+import {
+  checkWorktreeCaseProse,
+  inspectWorktreeCases,
+  isWorktreeCaseFragment,
+  worktreeCaseCatalogPath,
+  worktreeCaseLinkFix,
+  worktreeCaseProblem,
+} from "./docs/worktree-cases.ts";
 import { gitFiles, repositoryRoot } from "./git.ts";
 import { checkPrBody } from "./pr-body.ts";
 import { syncPresets } from "./presets.ts";
@@ -93,7 +102,9 @@ export async function checkRepositoryPrivacy(
   const { terms, skipped } = await termsFromEnvironment();
   const trackedPaths = gitFiles(root);
   const files: { pathname: string; contents: Buffer }[] = [
-    ...(await Promise.all(trackedPaths.map((pathname) => readTracked(root, pathname)))),
+    ...(await Promise.all(trackedPaths.map((pathname) => readTracked(root, pathname)))).filter(
+      (file) => file !== undefined,
+    ),
     ...extraFiles,
   ];
   return {
@@ -104,14 +115,19 @@ export async function checkRepositoryPrivacy(
 
 async function readTracked(root: string, pathname: string) {
   const file = path.join(root, pathname);
-  const contents = (await lstat(file)).isSymbolicLink()
-    ? Buffer.from(await readlink(file))
-    : await readFile(file);
-  return { pathname, contents };
+  try {
+    const contents = (await lstat(file)).isSymbolicLink()
+      ? Buffer.from(await readlink(file))
+      : await readFile(file);
+    return { pathname, contents };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
 }
 
 async function checkDocumentation(root: string, version: string): Promise<string[]> {
-  const docPaths = (await readdir(path.join(root, "docs")))
+  const docPaths = ((await readdir(path.join(root, "docs")).catch(ignoreMissing)) ?? [])
     .filter((name) => name.endsWith(".md"))
     .map((name) => `docs/${name}`);
   docPaths.push("packages/swarmready/README.md");
@@ -120,56 +136,81 @@ async function checkDocumentation(root: string, version: string): Promise<string
       .sort()
       .map(async (pathname) => ({ pathname, contents: await readFile(path.join(root, pathname)) })),
   );
-  const catalog = files.find(({ pathname }) => pathname === "docs/worktree-lifecycle-cases.md");
-  return [
-    ...checkDocVersions(files, version),
-    ...(catalog === undefined
-      ? []
-      : checkWorktreeCaseAnchors(catalog.pathname, catalog.contents.toString("utf8"))),
-  ];
+  const catalog = files.find(({ pathname }) => pathname === worktreeCaseCatalogPath);
+  const source =
+    catalog?.contents.toString("utf8") ??
+    (await readFile(path.join(root, worktreeCaseCatalogPath), "utf8").catch(ignoreMissing));
+  const errors = checkDocVersions(files, version);
+  const document = readMarkdown(source ?? "");
+  const cases = inspectWorktreeCases(worktreeCaseCatalogPath, source ?? "", document);
+  if (cases.anchors.size === 0) {
+    const moved = await findMovedCatalogs(root);
+    const problem = source === undefined ? "missing catalog" : "no WL- case blocks here";
+    const fix =
+      moved.length === 0
+        ? "Restore a catalog with WL- case blocks here, or update worktreeCaseCatalogPath in tools/docs/worktree-cases.ts."
+        : `Found WL- case blocks in ${moved.map((file) => JSON.stringify(file)).join(", ")}. Set worktreeCaseCatalogPath in tools/docs/worktree-cases.ts to the catalog's new path.`;
+    const firstCaseError = cases.errors[0];
+    if (moved.length === 0 && firstCaseError !== undefined) {
+      errors.push(firstCaseError);
+      return errors;
+    }
+    errors.push(worktreeCaseProblem(worktreeCaseCatalogPath, 1, `${problem}. ${fix}`));
+    return errors;
+  }
+  return errors.concat(
+    checkWorktreeCaseAnchors(worktreeCaseCatalogPath, source ?? "", document, cases),
+  );
 }
 
-export function checkWorktreeCaseAnchors(pathname: string, contents: string): string[] {
-  const lines = contents.split(/\r?\n/u);
-  const anchors = new Set<string>();
-  const errors: string[] = [];
+function ignoreMissing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
+}
 
-  for (const [index, line] of lines.entries()) {
-    const prefix = `${pathname}:${index + 1}: swarmready-check(worktree-case)`;
-    const anchor = /^<a name="(wl-[a-z][a-z0-9]*(?:-[a-z0-9]+)*)"><\/a>$/u.exec(line)?.[1];
-    if (anchor !== undefined) {
-      if (anchors.has(anchor)) {
-        errors.push(
-          `${prefix}: duplicate anchor ${anchor}. Give the new case its own slug and update its links.`,
-        );
-      }
-      anchors.add(anchor);
-    }
-
-    if (line.startsWith("### WL-")) {
-      const slug = /^### WL-([a-z][a-z0-9]*(?:-[a-z0-9]+)*) \S/u.exec(line)?.[1];
-      if (
-        slug === undefined ||
-        lines[index - 2] !== `<a name="wl-${slug}"></a>` ||
-        lines[index - 1] !== ""
-      ) {
-        errors.push(
-          `${prefix}: add a valid WL-<case-slug> ID and its matching lowercase anchor above the case heading.`,
-        );
-      }
-    }
+async function findMovedCatalogs(root: string): Promise<string[]> {
+  const candidates = gitFiles(root, ["--cached", "--others", "--exclude-standard", "--deduplicate"])
+    .filter((file) => /\.md$/iu.test(file) && file !== worktreeCaseCatalogPath)
+    .sort();
+  const moved: string[] = [];
+  for (const file of candidates) {
+    const source = (await readTracked(root, file))?.contents.toString("utf8");
+    if (source?.includes('<a name="wl-') !== true || !source.includes(" WL-")) continue;
+    if (inspectWorktreeCases(file, source, readMarkdown(source)).anchors.size !== 0)
+      moved.push(file);
   }
+  return moved;
+}
 
-  for (const [index, line] of lines.entries()) {
-    for (const [, anchor] of line.matchAll(/\]\(#(wl-[^\s)]+)\)/giu)) {
-      if (anchor !== undefined && !anchors.has(anchor)) {
-        errors.push(
-          `${pathname}:${index + 1}: swarmready-check(worktree-case): unknown anchor ${anchor}. Link to the case's explicit lowercase anchor.`,
-        );
-      }
-    }
+export function checkWorktreeCaseAnchors(
+  pathname: string,
+  contents: string,
+  document = readMarkdown(contents),
+  cases = inspectWorktreeCases(pathname, contents, document),
+): string[] {
+  const linkErrors: string[] = [];
+  const brokenCaseLinks = new Map<number, Set<string>>();
+  for (const { value, line } of document.links) {
+    const resolved = resolveDocLink(pathname, value);
+    if (
+      resolved?.target !== pathname ||
+      resolved.fragment === undefined ||
+      !isWorktreeCaseFragment(resolved.fragment)
+    )
+      continue;
+    const fix = worktreeCaseLinkFix(resolved.fragment, cases.anchors);
+    if (fix === undefined) continue;
+    linkErrors.push(
+      worktreeCaseProblem(pathname, line, `unknown anchor ${resolved.fragment}. ${fix}`),
+    );
+    const slugs = brokenCaseLinks.get(line) ?? new Set<string>();
+    slugs.add(resolved.fragment.slice(3).toLowerCase());
+    brokenCaseLinks.set(line, slugs);
   }
-  return errors;
+  return cases.errors.concat(
+    checkWorktreeCaseProse(pathname, document, cases.ids, brokenCaseLinks),
+    linkErrors,
+  );
 }
 
 const semverPattern =

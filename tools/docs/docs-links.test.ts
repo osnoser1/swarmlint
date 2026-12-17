@@ -32,7 +32,8 @@ void test("documents unchecked command and HTML forms", () => {
   const exceptions = rule.split("## Exceptions")[1] ?? "";
   assert.match(exceptions, /Commands following another command/u);
   assert.match(exceptions, /pnpm options before the command/u);
-  assert.match(exceptions, /raw HTML link and image targets/u);
+  assert.match(exceptions, /raw HTML image targets/u);
+  assert.match(rule, /local HTML `<a href>` targets/u);
 });
 
 void test("accepts placeholders, literal pnpm filters and available fallback binaries", () => {
