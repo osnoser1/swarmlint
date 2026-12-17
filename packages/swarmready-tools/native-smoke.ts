@@ -55,7 +55,7 @@ try {
   assert.match(fromNode.stdout, /^refused policy EVIDENCE_RESTRICTED probe$/mu);
   assert.match(
     fromNode.stdout,
-    /^runner .*"command":"probe evidence put".*"code":"EVIDENCE_RESTRICTED".*probe evidence put.*"exitCode":1/mu,
+    /^runner .*"command":"probe evidence put".*"code":"EVIDENCE_RESTRICTED".*"nextAction":"Submit a sanitized copy or omit the file\.".*"exitCode":1/mu,
   );
   const compiled = runCommand(configProbe, [data], cwd);
   assert.deepEqual(

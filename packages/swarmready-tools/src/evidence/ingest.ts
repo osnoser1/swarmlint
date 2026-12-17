@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { shellQuote, ToolError } from "../shared/index.ts";
+import { ToolError } from "../shared/index.ts";
 import { cancelled, flush, present, refuse, subdir, type Probes } from "./layout.ts";
 import { locked } from "./reservation.ts";
 import type { Inspection, EvidenceManifestV2, StoreConfig } from "./types.ts";
@@ -296,15 +296,11 @@ export interface Ingest {
   config: StoreConfig;
   hooks: Hooks;
   base: string;
-  repo: string;
-  producer: string;
   stage: Dir;
   /** Unpredictable name the producer's files directory was renamed to. */
   walk: string;
   limit: number;
   approved: boolean;
-  /** The put named exactly one regular file, so a reviewed override may apply. */
-  single: boolean;
   sources: Map<string, string>;
   signal: AbortSignal | undefined;
   /** Counter increments for this operation, persisted as one fragment each. */
@@ -315,21 +311,13 @@ function bump(ctx: Ingest, name: string) {
   ctx.counters.set(name, (ctx.counters.get(name) ?? 0) + 1);
 }
 
-// Render a context-free policy refusal. Only a put of one named file may
-// offer the reviewed single-file override; producers never get it.
 function inspect(ctx: Ingest, key: string, decision: Inspection) {
   if (decision === undefined || decision.ok !== false) return;
   const source = ctx.sources.get(key);
-  const override =
-    source === undefined || !ctx.single
-      ? ""
-      : " For one reviewed file only, run: swarmready evidence put " +
-        [source, "--repo", ctx.repo, "--producer", ctx.producer].map(shellQuote).join(" ") +
-        ' --allow-sensitive --reason "<why>"';
   const error = new ToolError(
     "EVIDENCE_RESTRICTED",
     "Sensitive evidence refused: " + key + " (" + decision.ruleId + ").",
-    (decision.alternative || "Remove the file or submit a sanitized copy.") + override,
+    "Submit a sanitized copy or omit the file.",
   );
   error.name = "RestrictedEvidenceError";
   throw Object.assign(error, { file: key, ruleId: decision.ruleId, sourcePath: source ?? null });
@@ -452,10 +440,8 @@ export async function ingest(
       }
       if (!info.isFile() || info.nlink !== 1n) unsafe(key);
       inspect(ctx, key, policy?.inspectPath(key));
-      // A put input keeps its source directories out of the stored path, so
-      // the guard also sees the absolute source path.
       const source = ctx.sources.get(key);
-      if (source !== undefined) inspect(ctx, key, policy?.inspectPath(relative("/", source)));
+      if (source !== undefined) inspect(ctx, key, policy?.inspectSourcePath?.(source));
       const inspector = policy?.inspector(key);
       const hash = createHash("sha256");
       const { bytes, stamp } = read(

@@ -72,6 +72,10 @@ export function addPolicy(base: SensitivityPolicy, extra?: SensitivityPolicy): S
       const result = base.inspectPath(path);
       return result?.ok === false ? result : extra.inspectPath(path);
     },
+    inspectSourcePath(path) {
+      const result = base.inspectSourcePath?.(path);
+      return result?.ok === false ? result : extra.inspectSourcePath?.(path);
+    },
     inspector(path) {
       const first = base.inspector(path);
       const second = extra.inspector(path);

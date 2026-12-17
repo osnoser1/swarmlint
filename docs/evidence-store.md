@@ -186,11 +186,11 @@ Apply the core guard to staged files before ingest, including direct producer wr
 
 PNG, JPEG, WebP, GIF, MP4, WebM, and PDF are allowed media formats unless another guard rule matches. ZIP-based Office files and Playwright `trace.zip` are opaque archives. Submit their unpacked files.
 
-Apply consumer policy additively. Match path globs against the full normalized relative path. In the supported minimatch-style subset, `*` and `?` match characters within a segment, `**` as an entire segment matches zero or more directories across segments (or any trailing path when last), and other characters are literal. Dot-prefixed names participate. Compile content patterns as ECMAScript `RegExp(source, "i")`, without regex delimiters or caller-supplied flags. Match configured hostnames case-insensitively against complete hostname tokens, ignoring a trailing root dot and requiring equality of every DNS label. Match database names as complete identifiers. A custom policy receives the normalized path and streamed bytes.
+Apply consumer policy additively. Match path globs and run `inspectPath` against the stored key, relative to the put base or the producer directory. In the supported minimatch-style subset, `*` and `?` match characters within a segment, `**` as an entire segment matches zero or more directories across segments (or any trailing path when last), and other characters are literal. Dot-prefixed names participate. Compile content patterns as ECMAScript `RegExp(source, "i")`, without regex delimiters or caller-supplied flags. Match configured hostnames case-insensitively against complete hostname tokens, ignoring a trailing root dot and requiring equality of every DNS label. Match database names as complete identifiers. A custom content inspector receives the stored key and streamed bytes. For put inputs, the core guard also checks the real source path. A custom policy can opt into that scope with `inspectSourcePath`, which receives the absolute real source path.
 
 Apply configured content regexes to every decoded line, including the final line without a newline. Use a streaming, non-fatal `TextDecoder` so malformed UTF-8 becomes U+FFFD and the rest of the line is still scanned. For long lines, scan successive windows of up to 64 KiB of decoded text, measured in UTF-8 bytes. Align window boundaries to code points. The maximum supported match span is 4 KiB, including context required by assertions. Use an overlap of at least 8 KiB and strictly less than 60 KiB (64 KiB minus the 4 KiB maximum span). This lets each window advance and gives a match at an artificial boundary enough context in an adjacent window. Use logical line boundaries for anchors and ignore matches that depend on an artificial edge.
 
-On refusal, raise `RestrictedEvidenceError` with the path, rule, and runnable `nextAction` for an admissible input, such as unpacking an archive or retrying with a sanitized file. For a manual `put` of one explicitly named regular file, the diagnostic may also offer `--allow-sensitive --reason <text>`. Require a nonempty reason and record it in the manifest. Automated producers use the standard gate.
+On refusal, raise `RestrictedEvidenceError` with the path, rule, and a `nextAction` to submit a sanitized copy or omit the file. Before overriding a refusal in a manual `put`, obtain the owner's explicit approval for that specific regular file and cite that approval in the reason recorded in the manifest. Automated producers use the standard gate.
 
 ## Retain and reclaim
 
@@ -347,8 +347,11 @@ export interface SensitivityRefusal {
 export type Inspection = void | { ok: true } | SensitivityRefusal;
 
 export interface SensitivityPolicy {
-  inspectPath(relpath: string): Inspection;
-  inspector(relpath: string): { update(chunk: Uint8Array): Inspection; finish(): Inspection };
+  /** Inspect the stored key, relative to the put base or the producer directory. */
+  inspectPath(storedPath: string): Inspection;
+  /** Inspect the absolute real source path of a put input. */
+  inspectSourcePath?(sourcePath: string): Inspection;
+  inspector(storedPath: string): { update(chunk: Uint8Array): Inspection; finish(): Inspection };
 }
 
 export interface ActorMetadata {

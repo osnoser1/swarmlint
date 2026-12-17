@@ -48,7 +48,7 @@ export interface DurableRunOptions {
   signal?: AbortSignal;
 }
 
-/** A context-free refusal. The writer renders nextAction from the alternative. */
+/** A policy decision. The writer supplies the recovery action on refusal. */
 export interface SensitivityRefusal {
   ok: false;
   version: 1;
@@ -59,8 +59,11 @@ export interface SensitivityRefusal {
 export type Inspection = void | { ok: true } | SensitivityRefusal;
 
 export interface SensitivityPolicy {
-  inspectPath(relpath: string): Inspection;
-  inspector(relpath: string): { update(chunk: Uint8Array): Inspection; finish(): Inspection };
+  /** Inspect the stored key, relative to the put base or the producer directory. */
+  inspectPath(storedPath: string): Inspection;
+  /** Inspect the absolute real source path of a put input. */
+  inspectSourcePath?(sourcePath: string): Inspection;
+  inspector(storedPath: string): { update(chunk: Uint8Array): Inspection; finish(): Inspection };
 }
 
 export interface SensitivityConfig {

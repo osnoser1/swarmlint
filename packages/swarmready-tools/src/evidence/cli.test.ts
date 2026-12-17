@@ -126,6 +126,36 @@ void test("custom policies extend the core policy for configured and existing st
   assert.equal(builtIn.status, 0, builtIn.stdout + builtIn.stderr);
 });
 
+void test("the built-in CLI and a named runner offer safe restricted-file recovery", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "evidence-cli-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  writeFileSync(join(base, ".env"), "fixture");
+  const put = ["put", "--repo", "sample/project", "--base", base, "--producer", "test", ".env"];
+  const builtIn = runCommand(
+    "env",
+    [
+      "AGENT_EVIDENCE_ROOT=" + join(base, "builtin"),
+      process.execPath,
+      join(import.meta.dirname, "../cli.ts"),
+      "evidence",
+      ...put,
+      "--json",
+    ],
+    base,
+  );
+  assert.equal(builtIn.status, 1, builtIn.stdout + builtIn.stderr);
+  const runner = await runEvidenceCli(put, {
+    config: { root: join(base, "runner") },
+    commandName: "sample evidence",
+  });
+  const envelope = JSON.parse(builtIn.stdout) as typeof runner.envelope;
+  assert.equal(envelope.error?.code, "EVIDENCE_RESTRICTED");
+  assert.equal(envelope.error.nextAction, "Submit a sanitized copy or omit the file.");
+  assert.equal(runner.exitCode, 1);
+  assert.equal(runner.envelope.command, "sample evidence put");
+  assert.deepEqual(runner.envelope.error, envelope.error);
+});
+
 void test("a custom command name appears in discovery and recovery instructions", async (t) => {
   const options = { commandName: "sample evidence" };
   for (const [args, command] of [
