@@ -38,6 +38,13 @@ Policy refusals use `EVIDENCE_RESTRICTED` and name the policy's
 alternative. Only a put that names one regular file also gets the reviewed
 `--allow-sensitive` command.
 
+The core sensitivity guard exempts database URI passwords whose entire value
+is a `<...>` documentation placeholder or a `${NAME}` reference, with `NAME`
+matching `[A-Za-z_][A-Za-z0-9_]*`. This applies to userinfo passwords and
+`?password=`, `&password=`, and `;password=` parameters. For parameters
+cut off at a scan window boundary, the guard can recheck a possible
+`${NAME}` reference when the URI start fits in the 4 KiB overlap.
+
 Use a fresh idempotency key for each distinct request. A retry matches the
 operation, resolved source and actor, producer, pin, limits, error handling,
 extensions, approval and input paths. A keyed producer must return a result
