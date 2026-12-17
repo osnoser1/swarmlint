@@ -1,7 +1,7 @@
 import { realpathSync, readdirSync } from "node:fs";
 
 import { shellQuote, ToolError } from "../shared/output.ts";
-import type { Options, Context } from "./gate.ts";
+import type { Options, Context, Failure } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { inspectGit } from "./git.ts";
@@ -36,12 +36,19 @@ export function checkIndex(): void {
     );
 }
 
-function inspect(context: Context) {
+function inspect(contexts: Context[]) {
+  const failures = new Map<Context, Failure>();
+  let remaining = contexts;
   for (const gate of gates) {
-    const result = gate.check(context);
-    if (result) return result;
+    const batch = gate.batch?.(remaining);
+    remaining = remaining.filter((context) => {
+      const failure = batch?.get(context) ?? gate.check(context);
+      if (!failure) return true;
+      failures.set(context, failure);
+      return false;
+    });
   }
-  return { reason: "inspection-incomplete", next: "swarmready worktree contract --json" };
+  return failures;
 }
 
 type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
@@ -67,7 +74,8 @@ function resolveTargets(entries: Registration[]) {
   return { targets, shared };
 }
 
-export function inventory(options: Options, git = inspectGit): Verdict[] {
+export function inventory(options: Options, runner?: typeof inspectGit): Verdict[] {
+  const git = runner ?? inspectGit;
   const { repo } = options;
   const gitRepo = "git -C " + shellQuote(repo);
   let entries: Registration[];
@@ -90,17 +98,23 @@ export function inventory(options: Options, git = inspectGit): Verdict[] {
   if (!validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
   const { targets, shared } = resolveTargets(entries);
-  return entries.map((entry, index) => {
+  const contexts = entries.map((entry, index) => {
     const target = targets[index];
     const sharedTarget = target !== undefined && shared.has(target);
-    const { id, path, head, branch } = entry;
+    return { entry, options: effective, common, git, target, sharedTarget, gitRepo, retry };
+  });
+  const failures = inspect(contexts);
+  return contexts.map((context) => {
+    const { id, path, head, branch } = context.entry;
+    const failure = failures.get(context);
     return {
       id,
       path,
       head,
       branch,
       verdict: "keep",
-      ...inspect({ entry, options: effective, common, git, target, sharedTarget, gitRepo, retry }),
+      reason: failure?.reason ?? "inspection-incomplete",
+      next: failure?.next ?? "swarmready worktree contract --json",
     };
   });
 }
