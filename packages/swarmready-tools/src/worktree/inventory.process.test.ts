@@ -484,20 +484,42 @@ void test("WL-unreadable-git-identity fails discovery when the listing loses one
 });
 
 void test("WL-unreadable-git-identity bounds Git discovery in each checkout", async (t) => {
-  const { repo, root, topic } = fixture(t);
+  const { repo, root, topic, git } = fixture(t);
   const { inventory } = await import("./inventory.ts");
   const { checkoutCeiling, inspectGit } = await import("./git.ts");
-  const calls: (string | undefined)[] = [];
-  const record = (cwd: string, args: string[], ceiling?: string) => {
-    if (cwd === topic) calls.push(ceiling);
-    return inspectGit(cwd, args, ceiling);
+  // An idle detached checkout reaches every gate, the ones that run Git at its registered path too.
+  git("-C", topic, "switch", "--detach");
+  const options = {
+    repo,
+    cwd: repo,
+    defaultBranch: "main",
+    refs: [],
+    patterns: [],
+    now: () => Date.now() + 48 * 3600000,
+    minIdleHours: 24,
   };
-  await inventory({ repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] }, record);
+  const calls = async (checkout: string) => {
+    const ceilings: (string | undefined)[] = [];
+    const rows = await inventory(options, (cwd: string, args: string[], ceiling?: string) => {
+      if (cwd === checkout) ceilings.push(ceiling);
+      return inspectGit(cwd, args, ceiling);
+    });
+    assert.equal(rows.find((row) => row.path === checkout)?.reason, "unpublished-commit");
+    return ceilings;
+  };
   // Every Git call in the checkout, from the identity check on, stops at its parent.
-  assert.ok(calls.length > 0);
-  for (const ceiling of calls) assert.equal(ceiling, dirname(topic));
-  // Without the ceiling Git climbs from a checkout without .git to a pointer above it.
+  const direct = await calls(topic);
+  assert.ok(direct.length > 0);
+  for (const ceiling of direct) assert.equal(ceiling, dirname(topic));
+  // A checkout registered through a link stops at its physical parent at either spelling.
   const admin = join(repo, ".git", "worktrees", "child");
+  const alias = join(root, "alias");
+  symlinkSync(join(root, "harness"), alias);
+  writeFileSync(join(admin, "gitdir"), join(alias, "child", ".git") + "\n");
+  const spelled = await calls(join(alias, "child"));
+  assert.ok(spelled.length > 0);
+  for (const ceiling of spelled) assert.equal(ceiling, dirname(topic));
+  // Without the ceiling Git climbs from a checkout without .git to a pointer above it.
   rmSync(join(topic, ".git"));
   writeFileSync(join(root, "harness", ".git"), "gitdir: " + admin + "\n");
   const query = ["rev-parse", "--absolute-git-dir"];

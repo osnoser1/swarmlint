@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import vm from "node:vm";
 
@@ -169,6 +169,40 @@ void test("WL-unreadable-git-identity classifier proves absence only from the tw
         output,
         "SR1 BEGIN 0\nSR1 " + expected + "\nSR1 END 1\n",
         site.name + " " + site.subject + " " + String(code),
+      );
+    }
+});
+
+void test("WL-unreadable-git-identity classifier proves a missing .git only when nothing above claims it", (t) => {
+  const { a, common } = fixture(t);
+  const args = [hex(common), hex(a)];
+  const target = hex(a);
+  const dot = evaluate(args).calls.findIndex(
+    (entry) => entry.name === "lstatSync" && entry.subject === a + "/.git",
+  );
+  const lost = (call: number) => (call === dot ? failure("ENOENT") : undefined);
+  const absent = evaluate(args, lost);
+  assert.equal(absent.output, "SR1 BEGIN 0\nSR1 ABSENT 0 DOT ENOENT " + target + "\nSR1 END 1\n");
+  // Git looks for HEAD in the checkout, then for .git or HEAD in every directory above it.
+  const above: string[] = [];
+  for (let dir = a; dir !== "/";) {
+    dir = dirname(dir);
+    above.push(join(dir, ".git"), join(dir, "HEAD"));
+  }
+  const walk = dot + 2;
+  assert.deepEqual(
+    absent.calls.slice(walk).map((entry) => entry.name + " " + entry.subject),
+    [a + "/HEAD", ...above, a + "/HEAD", ...above].map((path) => "lstatSync " + path),
+  );
+  // Only ENOENT shows that an entry Git would use is missing.
+  for (let index = walk; index < absent.calls.length; index++)
+    for (const code of errors) {
+      const { output } = evaluate(args, (call) => (call === index ? failure(code) : lost(call)));
+      const expected = code === "ENOENT" ? "ABSENT 0 DOT ENOENT " : "UNKNOWN 0 ";
+      assert.equal(
+        output,
+        "SR1 BEGIN 0\nSR1 " + expected + target + "\nSR1 END 1\n",
+        (absent.calls[index]?.subject ?? "") + " " + String(code),
       );
     }
 });
