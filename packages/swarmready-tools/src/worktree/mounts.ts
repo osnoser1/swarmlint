@@ -186,7 +186,15 @@ export function lexical(path: string): string | null {
   if (path.split("/").some((p) => p === ".." || p === ".")) return null;
   return path.replace(/\/+/gu, "/").replace(/\/$/u, "") || "/";
 }
+export function nestedMount(table: Table, target: string, admin?: string): string | undefined {
+  return table.find(
+    (m) =>
+      m.point.startsWith(target + "/") || (admin !== undefined && m.point.startsWith(admin + "/")),
+  )?.point;
+}
 export interface Match {
+  nested?: string;
+  container?: boolean;
   active: boolean;
   exposed: boolean;
   uncertain?: string;
@@ -273,7 +281,7 @@ export function mountMatcher(
     const more = keys(below, full, depth + 1);
     return typeof more === "string" ? more : [key, ...more];
   }
-  return (target: string, id?: string): Match => {
+  return (target: string, id?: string, admin?: string): Match => {
     const home = id === undefined ? resolveOwn(target) : own.find((m) => m.id === id);
     if (!home || !home.root.startsWith("/") || !under(target, home.point))
       return { active: false, exposed: true, uncertain: target };
@@ -287,10 +295,11 @@ export function mountMatcher(
           return { active: false, exposed: true, uncertain: m.point };
     const match: Match = { active: ancestors.has(target), exposed: false };
     // Removal descends into a nested mount and deletes its files.
-    const nested = own.find((m) => m.point !== target && m.point.startsWith(target + "/"));
-    if (nested) {
+    const nested = nestedMount(own, target, admin);
+    if (nested !== undefined) {
       match.exposed = true;
-      match.uncertain = nested.point;
+      match.nested = nested;
+      match.uncertain = nested;
     }
     const chain = keys(home, target, 0);
     if (typeof chain === "string") {

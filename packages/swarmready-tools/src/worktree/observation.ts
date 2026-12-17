@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
+
+import { containerMounts, runtimeSockets } from "./containers.ts";
 import { requireProgram, resolveProgram, runtimeProgram } from "./git-program.ts";
 import { observe } from "./git.ts";
 import { linuxPaths } from "./linux-process.ts";
+import { nestedMount, parseMounts } from "./mounts.ts";
 import type { Match } from "./mounts.ts";
 import { closeInherited, superviseProcess, type Descriptors } from "./supervise-process.ts";
 export { linuxPaths };
@@ -9,7 +13,7 @@ export interface View {
   complete: boolean;
   partial?: boolean;
   failure?: string;
-  match?: (target: string, allow?: string[]) => Match;
+  match?: (target: string, allow?: string[], admin?: string) => Match;
 }
 function macTool([name, ...args]: string[], timeout: number) {
   return observe(requireProgram(resolveProgram(name ?? "")), args, timeout);
@@ -43,31 +47,67 @@ type Scan = Omit<View, "match" | "failure"> & { matches?: (Match | null)[] };
 
 // Match inside the same deadline as the scan. Matching can access the
 // filesystem too, for example to check a directory ACL.
-function scanBatch(targets: string[], allow: string[] | undefined, inspector: number): Scan {
-  const view =
-    process.platform === "linux"
-      ? linuxPaths(undefined, inspector)
-      : macPaths(undefined, inspector);
-  if (!view.match) return { paths: view.paths, complete: view.complete };
-  const match = view.match;
+async function scanBatch(
+  targets: string[],
+  allow: string[] | undefined,
+  inspector: number,
+  admins: string[],
+  sockets: string[],
+): Promise<Scan> {
+  if (process.platform !== "linux")
+    return { paths: macPaths(undefined, inspector).paths, complete: false };
+  // Check mountpoints before following any procfs links or runtime bind sources.
+  const table = parseMounts(readFileSync("/proc/self/mountinfo", "latin1"));
+  const bytes = (path: string) => Buffer.from(path).toString("latin1");
+  const nested = targets.map((path, i) =>
+    nestedMount(table, bytes(path), bytes(admins[i] ?? path)),
+  );
+  const matches = nested.map((point): Match | null =>
+    point === undefined ? null : { nested: point, active: false, exposed: true, uncertain: point },
+  );
+  if (matches.every(Boolean) && matches.length) return { paths: [], complete: false, matches };
+  const overlaps = await containerMounts(sockets).catch(() => undefined);
+  const view = linuxPaths(undefined, inspector);
+  for (const [i, path] of targets.entries()) {
+    if (matches[i]) continue;
+    try {
+      const result = view.match?.(path, allow, admins[i]);
+      if (result?.active === true) matches[i] = result;
+      else if (overlaps === undefined) matches[i] = null;
+      else if (overlaps(path)) matches[i] = { active: false, exposed: true, container: true };
+      else matches[i] = result ?? null;
+    } catch {
+      matches[i] = null;
+    }
+  }
   return {
     paths: [],
-    complete: view.complete,
-    partial: view.partial ?? !view.complete,
-    matches: targets.map((path) => {
-      try {
-        return match(path, allow);
-      } catch {
-        return null;
-      }
-    }),
+    complete: overlaps !== undefined && view.complete,
+    partial: overlaps === undefined || (view.partial ?? !view.complete),
+    matches,
   };
 }
 
 export const scanFlag = "--worktree-process-scan";
-export function writeProcessScan(args: string[], descriptors?: Descriptors): void {
+export function writeProcessScan(args: string[], descriptors?: Descriptors): Promise<void> {
   closeInherited(descriptors);
   const [encoded, ...targets] = args;
+  const metadata: unknown =
+    targets[0] === "--mounts"
+      ? JSON.parse(targets.splice(0, 2)[1] ?? "")
+      : [[], runtimeSockets(process.env)];
+  const paths = (value: unknown): value is string[] =>
+    Array.isArray(value) &&
+    value.every((path: unknown) => typeof path === "string" && path.startsWith("/"));
+  if (
+    !Array.isArray(metadata) ||
+    metadata.length !== 2 ||
+    !paths(metadata[0]) ||
+    !paths(metadata[1])
+  )
+    throw new SyntaxError("Invalid mount paths");
+  const admins = metadata[0],
+    sockets = metadata[1];
   const allow: unknown = JSON.parse(encoded ?? "");
   if (
     (allow !== null &&
@@ -77,16 +117,22 @@ export function writeProcessScan(args: string[], descriptors?: Descriptors): voi
   )
     throw new SyntaxError("Invalid process scan arguments");
   // Ignore the caller's own references, as when it ran the scan in-process.
-  const view = scanBatch(targets, allow ?? undefined, process.ppid);
-  process.stdout.write(JSON.stringify(view));
+  return scanBatch(targets, allow ?? undefined, process.ppid, admins, sockets).then((view) => {
+    process.stdout.write(JSON.stringify(view));
+  });
 }
 
 const nodeWorker = `
   import(process.argv[1]).then(({writeProcessScan}) => writeProcessScan(process.argv.slice(2)));
 `;
 const deadline = 2000;
-async function batch(targets: string[], allow?: string[]): Promise<View> {
-  const data = [JSON.stringify(allow ?? null), ...targets];
+async function batch(targets: string[], admins: string[], allow?: string[]): Promise<View> {
+  const data = [
+    JSON.stringify(allow ?? null),
+    "--mounts",
+    JSON.stringify([admins, runtimeSockets(process.env)]),
+    ...targets,
+  ];
   // Native builds re-enter their CLI. Node can load the worker module directly.
   const args =
     process.argv[0] === "scriptc"
@@ -112,7 +158,7 @@ async function batch(targets: string[], allow?: string[]): Promise<View> {
   };
 }
 
-type Candidates = { target: string | undefined }[];
+type Candidates = { admin?: string | undefined; target: string | undefined }[];
 export function processObservation(
   source?: () => string[] | View,
 ): (candidates: Candidates, allow?: string[]) => Promise<View> {
@@ -122,6 +168,9 @@ export function processObservation(
       if (!source)
         return await batch(
           candidates.flatMap(({ target }) => (target === undefined ? [] : [target])),
+          candidates.flatMap(({ target, admin }) =>
+            target === undefined ? [] : [admin ?? target],
+          ),
           allow,
         );
       const view = source();

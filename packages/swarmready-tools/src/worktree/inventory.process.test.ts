@@ -48,11 +48,21 @@ function fixture(t: TestContext) {
   );
   git("worktree", "add", "-b", "topic", topic);
   const cli = (cwd: string, ...args: string[]) =>
-    execFileSync(process.execPath, [join(import.meta.dirname, "../cli.ts"), "worktree", ...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-    });
+    execFileSync(
+      process.execPath,
+      [
+        "--import",
+        new URL("../test/idle-process.ts", import.meta.url).href,
+        join(import.meta.dirname, "../cli.ts"),
+        "worktree",
+        ...args,
+      ],
+      {
+        cwd,
+        env,
+        encoding: "utf8",
+      },
+    );
   const list = (cwd = repo, ...args: string[]) => {
     const output = cli(cwd, "inventory", "--repo-dir", repo, "--json", ...args);
     const { data, ok, command } = JSON.parse(output) as {
@@ -202,13 +212,16 @@ void test("WL-unreadable-git-identity", async (t) => {
   const { inventory } = await import("./inventory.ts");
   for (const fault of ["timeout", "head"]) {
     const results = await Promise.resolve(
-      inventory({ repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] }, (cwd, args) => {
-        if (cwd === topic && fault === "timeout") throw new Error("ETIMEDOUT");
-        const bytes = inspectGit(cwd, args);
-        return cwd === topic
-          ? Buffer.from(bytes.toString().replace(git("rev-parse", "HEAD"), "0".repeat(40)))
-          : bytes;
-      }),
+      inventory(
+        { repo, cwd: repo, processes: () => [], defaultBranch: "main", refs: [], patterns: [] },
+        (cwd, args) => {
+          if (cwd === topic && fault === "timeout") throw new Error("ETIMEDOUT");
+          const bytes = inspectGit(cwd, args);
+          return cwd === topic
+            ? Buffer.from(bytes.toString().replace(git("rev-parse", "HEAD"), "0".repeat(40)))
+            : bytes;
+        },
+      ),
     );
     assert.equal(results.find((row) => row.path === topic)?.reason, "unreadable-git-identity");
     assert.equal(results.find((row) => row.path === other)?.reason, "recent-activity");

@@ -22,6 +22,7 @@ import { test, type TestContext } from "node:test";
 import { execFileSync, inspectGit } from "../test/worktree-process.ts";
 import { run } from "../tools/worktree.ts";
 import type { Options } from "./gate.ts";
+import { gate as processGate } from "./gates/checkout-process.ts";
 import { inventory } from "./inventory.ts";
 
 const hour = 3600000;
@@ -253,6 +254,7 @@ void test("WL-recent-activity ignored files and Git metadata", async (t) => {
     utimesSync(path, old, old);
   }
   const args = ["inventory", "--repo-dir", repo, "--default-branch", "main", "--min-idle-hours"];
+  t.mock.method(processGate, "check", () => undefined);
   assert.match(JSON.stringify(await run([...args, "1"])), /recent-activity/u);
   assert.doesNotMatch(JSON.stringify(await run([...args, "0"])), /recent-activity/u);
   await assert.rejects(async () => run([...args, "1", "--walk-budget-ms", "-1"]));

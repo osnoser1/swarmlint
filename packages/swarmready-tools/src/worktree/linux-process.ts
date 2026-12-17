@@ -244,7 +244,7 @@ function scan(fs: Proc, inspector?: number) {
     try {
       tids = fs.list(base + "/task");
     } catch (error) {
-      failure(base, error);
+      if (!gone(error)) complete = false;
       continue;
     }
     let live = false;
@@ -252,8 +252,17 @@ function scan(fs: Proc, inspector?: number) {
     for (const tid of [pid, ...tids.filter((t) => t !== pid)]) {
       if (tid === pid && !tids.includes(pid)) continue;
       const dir = base + "/task/" + tid;
+      let ns: string;
       try {
-        const ns = fs.link(dir + "/ns/mnt");
+        ns = fs.link(dir + "/ns/mnt");
+      } catch (error) {
+        if (!gone(error)) {
+          complete = false;
+          break;
+        }
+        continue;
+      }
+      try {
         // Threads usually share the leader's fs_struct. Skip one only when both
         // links name the leader's objects; the same text can name a detached directory.
         if (
@@ -263,10 +272,10 @@ function scan(fs: Proc, inspector?: number) {
           same(fs.stat(dir + "/root"), leader.root)
         )
           continue;
-        const cwd = fs.link(dir + "/cwd"),
-          root = fs.link(dir + "/root");
+        const root = fs.link(dir + "/root");
         const previous = readers.get(ns);
         if (!previous || (previous.root !== "/" && root === "/")) readers.set(ns, { dir, root });
+        const cwd = fs.link(dir + "/cwd");
         const task: Task = { dir, cwd, root, files: tid === pid || !live };
         tasks.push(task);
         if (tid !== pid) continue;
@@ -278,6 +287,7 @@ function scan(fs: Proc, inspector?: number) {
           // Inspection retries the links and records the failure.
         }
       } catch (error) {
+        if (!readers.has(ns) && !gone(error)) complete = false;
         failure(dir, error);
         // Threads share the leader's credentials. The process is already recorded as unreadable.
         if (tid === pid && (code(error) === "EACCES" || code(error) === "EPERM")) break;
@@ -380,7 +390,7 @@ function scan(fs: Proc, inspector?: number) {
   const matchMounts = mountMatcher(tables, ancestors, (path, table) =>
     canonical(fs, cache, prefixes[table], path),
   );
-  function match(target: string, allow = defaults): Match {
+  function match(target: string, allow = defaults, admin?: string): Match {
     const path = Buffer.from(target).toString("latin1");
     let id: string | undefined;
     try {
@@ -388,7 +398,11 @@ function scan(fs: Proc, inspector?: number) {
     } catch {
       return { active: false, exposed: true, uncertain: target };
     }
-    const verdict = matchMounts(path, id);
+    const verdict = matchMounts(
+      path,
+      id,
+      admin === undefined ? undefined : Buffer.from(admin).toString("latin1"),
+    );
     if (verdict.active || verdict.uncertain !== undefined) return verdict;
     if (unverified.size && unverified.has(fs.stat(path).dev)) verdict.uncertain = target;
     let privacy: boolean | undefined;

@@ -18,9 +18,9 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { shellQuote } from "../shared/output.ts";
 import { childProcess, execFileSync, inspectGit, spawn } from "../test/worktree-process.ts";
 import { gates } from "./gates.generated.ts";
-import { gate as processGate } from "./gates/checkout-process.ts";
+import { gate as ownerGate } from "./gates/orchestration-owner.ts";
 import { programPath, requireProgram, resolveProgram } from "./git-program.ts";
-import { inventory } from "./inventory.ts";
+import { gateVerdicts, inventory } from "./inventory.ts";
 import { linuxPaths, processObservation } from "./observation.ts";
 import { ownershipPass } from "./ownership.ts";
 import { registrations } from "./registrations.ts";
@@ -101,7 +101,7 @@ async function inspect(
 // Later gates, such as publication, decide a row that passes the process gate.
 // Report it as inspection-incomplete, the reason when every gate passes.
 const later = new Set(
-  gates.filter((gate) => gate.order > processGate.order).flatMap((gate) => gate.reasons),
+  gates.filter((gate) => gate.order > ownerGate.order).flatMap((gate) => gate.reasons),
 );
 type Row = Awaited<ReturnType<typeof inventory>>[number];
 function passed(row: Row) {
@@ -792,6 +792,7 @@ interface DesignFixture extends MountFixture {
   otherDevice?: boolean;
   churn?: boolean;
   nsFault?: boolean;
+  namespaceDenied?: boolean;
   vanished?: boolean;
   user?: string;
   name?: string;
@@ -848,6 +849,8 @@ async function design(f: DesignFixture) {
     },
     link(path: string) {
       if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (f.namespaceDenied === true && path.startsWith(base) && path.endsWith("/ns/mnt"))
+        return fail("EACCES");
       if (path.endsWith("/ns/mnt"))
         return path.startsWith(base) && f.shared !== true ? "mnt:[2]" : "mnt:[1]";
       if (!path.startsWith(base)) return "/";
@@ -1102,5 +1105,61 @@ void test(busy + "empty process allowlist names fail before inventory", () => {
     assert.equal(run.status, 2);
     assert.equal(run.stdout, "");
     assert.match(run.stderr, /Empty name in --process-allowlist.*--process-allowlist none/u);
+  }
+});
+
+for (const privateDir of [true, false])
+  for (const fault of [{ namespaceDenied: true }, { nsFault: true }])
+    void test(
+      "WL-process-unknown-mount-namespace " + JSON.stringify({ privateDir, ...fault }),
+      async () => {
+        const row = await design({ ...fault, privateDir, user: "99999" });
+        assert.equal(row.reason, "unknown-checkout-process");
+      },
+    );
+
+void test("WL-checkout-process nested admin mount", async () => {
+  const point = join(repo, ".git/worktrees/topic/cache");
+  const row = await design({ shared: true, mount: bind("/else", point) });
+  assert.equal(row.reason, "nested-mount");
+  assert.ok(row.next.includes(point));
+});
+
+void test("WL-stalled-fuse nested mount precedes tree-walk and ignored", async (t) => {
+  const walks = gates
+    .filter((g) => g.order === 64 || g.order === 80)
+    .map((g) => t.mock.method(g, "check"));
+  assert.equal(walks.length, 2);
+  const row = await design({ shared: true, mount: bind("/else", sub) });
+  assert.equal(row.reason, "nested-mount");
+  for (const walk of walks)
+    assert.ok(walk.mock.calls.every((call) => call.arguments[0].target !== topic));
+});
+
+void test("WL-gate-agreement inventory and retirement keep every gate failure", async (t) => {
+  for (const gate of gates) {
+    const failure = { reason: gate.reasons[0] ?? "inspection-incomplete", next: "retry" };
+    const stub = t.mock.method(gate, "check", () => failure);
+    const row = (await inspect()).find((r) => r.path === topic);
+    const context = stub.mock.calls.find((call) => call.arguments[0]?.target === topic)
+      ?.arguments[0];
+    assert.ok(context);
+    const keep = (await gateVerdicts([context])).get(context);
+    assert.deepEqual(keep, { verdict: "keep", ...failure });
+    assert.deepEqual(
+      [row?.verdict, row?.reason, row?.next],
+      [keep.verdict, keep.reason, keep.next],
+    );
+    stub.mock.restore();
+    const denied = t.mock.method(gate, "check", () => {
+      throw Object.assign(new Error(), { code: "EACCES" });
+    });
+    const unknown = (await inspect()).find((r) => r.path === topic);
+    assert.equal(unknown?.reason, "inspection-incomplete");
+    const deniedVerdict = (await gateVerdicts([context])).get(context);
+    assert.equal(deniedVerdict?.verdict, "keep");
+    assert.equal(deniedVerdict.reason, unknown.reason);
+    denied.mock.restore();
+    t.mock.method(gate, "check", () => undefined);
   }
 });
