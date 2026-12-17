@@ -75,6 +75,8 @@ try {
     assert.match(result.stderr, /^USAGE [^\r\n]*swarmready worktree inventory[^\r\n]*\n$/u);
   }
   if (process.platform === "linux") {
+    run(process.execPath, ["native-probe.ts", "observer-fds"]);
+    run(probe, ["observer-fds"]);
     const repo = join(dir, "repo");
     const topic = join(dir, "topic");
     run("git", ["init", "-q", "-b", "main", repo]);

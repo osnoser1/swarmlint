@@ -29,7 +29,9 @@ import {
   paths,
   signatures,
 } from "./src/test/guard-fixtures.ts";
+import { shellProgram } from "./src/worktree/git-program.ts";
 import { processObservation, scanFlag, writeProcessScan } from "./src/worktree/observation.ts";
+import { superviseProcess } from "./src/worktree/supervise-process.ts";
 
 // Check the sensitivity guard with the same tables as the Node tests.
 function probeGuard(): void {
@@ -106,7 +108,23 @@ const [mode = "", lock = "", ready = "", release = ""] = process.argv.slice(2);
 // Native inventory keeps at the Node-only identity gate. Exercise the
 // supervised scan independently, with the CLI's re-entry protocol.
 if (mode === scanFlag) writeProcessScan(process.argv.slice(3));
-else if (mode === "check-fds") {
+else if (mode === "observer-fds") {
+  // Keep both result files open through the second spawn. Only fd 1 may
+  // refer to a result, even when both launches use the same executable.
+  const list = () =>
+    superviseProcess(shellProgram(), ["-c", "exec ls -l /proc/self/fd"], 2000, true);
+  const paths = new Set<string>();
+  for (const output of await Promise.all([list(), list()])) {
+    const results = output
+      ?.toString()
+      .split("\n")
+      .filter((line) => line.includes("/dev/shm/swarmready-"));
+    if (results?.length !== 1 || results[0]?.includes(" 1 -> ") !== true)
+      throw new Error("Pass only the observer's own result as stdout.");
+    paths.add(results[0].slice(results[0].indexOf(" 1 -> ") + 6));
+  }
+  if (paths.size !== 2) throw new Error("Use a separate result file for each observer.");
+} else if (mode === "check-fds") {
   const inherited = "/proc/self/fd/3";
   if (!existsSync(inherited)) throw new Error("Pass a pipe on fd 3.");
   writeProcessScan(process.argv.slice(3));
