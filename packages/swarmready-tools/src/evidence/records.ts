@@ -22,7 +22,9 @@ export function invalidRecord(path: string): never {
 export function record(path: string): Record<string, unknown> | undefined {
   try {
     return readRecord(path);
-  } catch {
+  } catch (error) {
+    if (error instanceof ToolError)
+      throw new ToolError("EVIDENCE_IO", error.message, error.nextAction);
     invalidRecord(path);
   }
 }

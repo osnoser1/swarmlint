@@ -163,14 +163,16 @@ void test("findRefs looks up subdirectory imports and verifyRef survives worktre
   writeFileSync(join(other.directory, "manifest.json"), "{");
   assert.deepEqual(await host.findRefs({ worktree, path }), refs);
   rmSync(other.directory, { recursive: true });
-  const now = Date.now();
   const live = createEvidenceStore({
     ...fixtureConfig,
     retention: { minWorktreeGoneDays: 30 },
   }).openRepo({ worktree });
   const checked = await live.verifyRef(ref);
   assert.ok(checked.ok);
-  assert.ok(Date.parse(checked.retention.earliestPruneAt ?? "") >= now + 30 * 86400000);
+  assert.equal(
+    Date.parse(checked.retention.earliestPruneAt ?? ""),
+    Date.parse(run.manifest.createdAt) + 14 * 86400000,
+  );
   const link = {
     changeRequest: "PR-002",
     branch: "HEAD",

@@ -167,7 +167,7 @@ export function storeRoot(config: StoreConfig, probes: Probes = {}): string {
 
 const SEGMENT = /^[a-z0-9._-]+$/u;
 
-function validKey(key: string): boolean {
+export function validKey(key: string): boolean {
   if (/^local-[a-f0-9]{12}$/u.test(key)) return true;
   const parts = key.split("/");
   return (

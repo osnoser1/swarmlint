@@ -9,7 +9,6 @@ import {
   ownerAlive,
   parseOwner,
   ToolError,
-  isTimestamp,
   reserveReceipt,
   writeRecord,
 } from "../shared/index.ts";
@@ -28,6 +27,7 @@ import {
 } from "./query.ts";
 import { invalidRecord, record } from "./records.ts";
 import { locked, RUN_ID } from "./reservation.ts";
+import { readCache, schedule, type Cache } from "./retention.ts";
 import type {
   ChangeRequestState,
   PinRecord,
@@ -146,21 +146,8 @@ export async function unpin(ctx: Context, pinId: string, key?: string): Promise<
     if (!removed && r) r.abandon();
   }
 }
-type Cache = ChangeRequestState & { checkedAt: string };
-function cache(path: string) {
-  const data = record(path);
-  if (!data) return undefined;
-  const c = data as unknown as Cache;
-  if (
-    !["merged", "closed", "open", "unknown"].includes(c.state) ||
-    !isTimestamp(c.checkedAt) ||
-    [c.updatedAt, c.mergedAt, c.closedAt].some((v) => v !== undefined && !isTimestamp(v))
-  )
-    invalidRecord(path);
-  return c;
-}
-function setState(path: string, state: Cache["state"]) {
-  const previous = cache(path);
+function setState(path: string, state: ChangeRequestState["state"]) {
+  const previous = readCache(path);
   const now = new Date().toISOString();
   writeRecord(
     path,
@@ -313,7 +300,7 @@ export async function link(ctx: Context, o: LinkOptions): Promise<LinkResult> {
 
 export function retention(ctx: Context, m: EvidenceManifestV2): Retention {
   const { base, config } = ctx;
-  const ttl = config.retention;
+
   const protection = { unreadable: false };
   function unreadable(e: unknown) {
     if (!(e instanceof ToolError && e.code === "EVIDENCE_IO")) throw e;
@@ -323,71 +310,29 @@ export function retention(ctx: Context, m: EvidenceManifestV2): Retention {
     .sort((a, b) => (a.pinId < b.pinId ? -1 : 1))
     .filter((p) => p.runIds.includes(m.runId))
     .map(({ pinId, expiresAt }) => ({ pinId, expiresAt }));
-  const created = Date.parse(m.createdAt);
-  let until = 0;
-  let changeRequest: Retention["changeRequest"] = null;
-  const day = 86400000;
+  const states: Cache[] = [];
   for (const cr of entries(directory(base, "links", "change-request")).sort()) {
     const dir = directory(base, "links", "change-request", cr);
     if (dir === undefined) continue;
     let c;
     try {
-      c = cache(join(dir, ".cr-state.json"));
+      c = readCache(join(dir, ".cr-state.json"));
     } catch (e) {
       unreadable(e);
     }
     if (!readPointer(join(dir, m.runId + ".json"), m.runId, true)) continue;
-    const state = c?.state ?? "unknown";
-    const days =
-      state === "merged"
-        ? (ttl?.mergedDays ?? 30)
-        : state === "closed"
-          ? (ttl?.closedDays ?? 14)
-          : (ttl?.openInactiveDays ?? 21);
-    const time =
-      state === "merged"
-        ? (c?.mergedAt ?? c?.checkedAt)
-        : state === "closed"
-          ? (c?.closedAt ?? c?.checkedAt)
-          : c?.updatedAt;
-    const expiry = Math.max(created, time !== undefined ? Date.parse(time) : created) + days * day;
-    if (expiry > until) {
-      until = expiry;
-      changeRequest = state;
-    }
+    states.push(c ?? { state: "unknown", checkedAt: m.createdAt });
   }
-  if (changeRequest === null) {
-    until = created + (ttl?.unlinkedDays ?? 14) * day;
-    const tree = m.source.worktree;
-    if (tree !== null) {
-      let gone = Date.now();
-      const dir = directory(base, "links", "worktree", fingerprint(tree));
-      if (dir !== undefined && !present(tree)) {
-        const path = join(dir, ".worktree.json");
-        try {
-          const meta = record(path);
-          if (meta) {
-            if (
-              meta.path !== tree ||
-              (meta.goneObservedAt !== null && !isTimestamp(meta.goneObservedAt))
-            )
-              invalidRecord(path);
-            if (meta.goneObservedAt !== null) gone = Date.parse(meta.goneObservedAt);
-          }
-        } catch (e) {
-          unreadable(e);
-        }
-      }
-      until = Math.max(until, gone + (ttl?.minWorktreeGoneDays ?? 7) * day);
-    }
+  try {
+    const { changeRequest, expiry } = schedule(base, m, config, Date.now(), states, false, active);
+    return {
+      pins: active,
+      changeRequest,
+      earliestPruneAt:
+        protection.unreadable || !Number.isFinite(expiry) ? null : new Date(expiry).toISOString(),
+    };
+  } catch (error) {
+    unreadable(error);
+    return { pins: active, changeRequest: null, earliestPruneAt: null };
   }
-  for (const p of active) {
-    if (p.expiresAt === null) return { pins: active, changeRequest, earliestPruneAt: null };
-    until = Math.max(until, Date.parse(p.expiresAt));
-  }
-  return {
-    pins: active,
-    changeRequest,
-    earliestPruneAt: protection.unreadable ? null : new Date(until).toISOString(),
-  };
 }

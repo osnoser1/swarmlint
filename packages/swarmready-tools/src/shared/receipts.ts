@@ -53,7 +53,7 @@ type Receipt =
     })
   | (ReceiptRequest & { state: "completed"; completedAt: string; data?: unknown });
 
-function parse(path: string): Receipt | undefined {
+export function parseReceipt(path: string): Receipt | undefined {
   const record = readRecord(path);
   if (record === undefined) return undefined;
   const { state, command, fingerprint: hash, completedAt, reservation, effects } = record;
@@ -75,7 +75,7 @@ function parse(path: string): Receipt | undefined {
 }
 
 function inspect(path: string, key: string, request: ReceiptRequest): Receipt | undefined {
-  const receipt = parse(path);
+  const receipt = parseReceipt(path);
   if (
     receipt !== undefined &&
     (receipt.command !== request.command || receipt.fingerprint !== request.fingerprint)
@@ -115,7 +115,7 @@ function handle(
   // Others replace a pending receipt only after its owner died, so the ID
   // still names this reservation until the following write.
   const ours = () => {
-    const current = parse(path);
+    const current = parseReceipt(path);
     return current?.state === "pending" && current.reservation === reservation;
   };
   const write = (action: string, serialize: () => string, after?: string) => {
@@ -295,7 +295,7 @@ export function sweepReceipts(
     const path = join(dir, name);
     let receipt: Receipt | undefined;
     try {
-      receipt = parse(path);
+      receipt = parseReceipt(path);
     } catch (error) {
       if (!(error instanceof ToolError)) throw error;
       unreadable.push(path);

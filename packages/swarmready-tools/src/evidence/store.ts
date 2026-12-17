@@ -22,14 +22,7 @@ import {
   runId,
   ToolError,
 } from "../shared/index.ts";
-import {
-  removeDelta,
-  journaled,
-  PRODUCER,
-  recordCounters,
-  settle,
-  threshold,
-} from "./accounting.ts";
+import { removeDelta, PRODUCER, recordCounters, settle, threshold } from "./accounting.ts";
 import { checkChain, importFiles, ingest, realBase, type Dir, type Hooks } from "./ingest.ts";
 import {
   bindRepo,
@@ -46,11 +39,14 @@ import {
   subdir,
   type Binding,
 } from "./layout.ts";
-import { usage, day, summary, pointer, changeRequestId, plan, validPin } from "./links.ts";
-import { installLink, retryAbandoned } from "./protection.ts";
+import { usage, day, summary, pointer, changeRequestId, plan } from "./links.ts";
+import { maintain, maintainAll } from "./maintenance.ts";
+import { retryAbandoned } from "./protection.ts";
+import { index, stagePath, recover } from "./publication.ts";
 import { reader, boundary, findRefs } from "./read.ts";
-import { manifestFor, MAX_MANIFEST_BYTES } from "./records.ts";
-import { locked, reserve, RUN_ID, STAGE, type Effects, type Outcome } from "./reservation.ts";
+import { MAX_MANIFEST_BYTES } from "./records.ts";
+import { locked, reserve, type Outcome } from "./reservation.ts";
+import { policy } from "./retention.ts";
 import { hostSize } from "./size.ts";
 import type {
   CommittedRun,
@@ -69,123 +65,6 @@ function quietly(work: () => void) {
   } catch {
     // The primary error wins. Reconcile reaps a dead stage or pending receipt.
   }
-}
-
-// A receipt can only restore the initial pin for this one run. Check its
-// identity before creating any paths or pointers during recovery.
-function validatePin(value: unknown, id: string): void {
-  if (value === null) return;
-  const pin = value as Partial<PinRecord> | undefined;
-  if (!validPin(pin) || pin.runIds.length !== 1 || pin.runIds[0] !== id)
-    throw new ToolError(
-      "EVIDENCE_RECOVERY_REQUIRED",
-      "Invalid planned pin for " + id + ".",
-      "swarmready evidence reconcile --apply",
-    );
-}
-
-// Publish the remaining immutable pointers and the planned pin. Every write is
-// no-clobber, so a retry that completes a crashed attempt repeats it safely.
-function index(
-  base: string,
-  m: EvidenceManifestV2,
-  pin: PinRecord | null,
-  recovering: boolean,
-  underLock = true,
-  warnings?: EvidenceWarning[],
-  onClaim?: () => void,
-) {
-  validatePin(pin, m.runId);
-  const record = summary(m);
-  const { runId: id, producer, source } = m;
-  if (recovering) pointer(base, "by-day", day(id), id, record);
-  pointer(base, "producer", producer, id, record);
-  if (m.actor.agentRunId !== undefined)
-    pointer(base, "agent", fingerprint(m.actor.agentRunId), id, record);
-  if (source.branch !== null) pointer(base, "branch", fingerprint(source.branch), id, record);
-  if (source.worktree !== null) {
-    const hash = fingerprint(source.worktree);
-    pointer(base, "worktree", hash, id, record);
-    const meta = join(base, "links/worktree", hash, ".worktree.json");
-    if (!present(meta))
-      writeRecord(
-        meta,
-        JSON.stringify({ version: 1, path: source.worktree, goneObservedAt: null }),
-        "create",
-      );
-  }
-  if (source.headSha !== null) pointer(base, "commit", source.headSha, id, record);
-  // Install protection first, then recheck the run, so a concurrent prune
-  // either sees the protection after its move or this attempt withdraws it.
-  const created: string[] = [];
-  const cr = source.initialChangeRequest;
-  const intents: string[] = [];
-  try {
-    if (pin) {
-      const path = join(subdir(base, "pins"), pin.pinId + ".json");
-      if (writeRecord(path, JSON.stringify(pin), "create")) created.push(path);
-    }
-    if (cr !== null) {
-      try {
-        installLink(base, cr, m, m.createdAt, intents, created, underLock, onClaim);
-      } catch (e) {
-        if (!warnings || !(e instanceof ToolError) || e.code !== "EVIDENCE_IN_PROGRESS") throw e;
-        warnings.push({
-          code: e.code,
-          message:
-            e.message +
-            " Check the " +
-            cr +
-            " link after the writer finishes and retry linkChangeRequest if missing.",
-        });
-      }
-    }
-    if ((cr !== null || pin) && !present(join(base, "runs", id, "manifest.json"))) {
-      for (const path of created) rmSync(path, { force: true });
-      throw new ToolError(
-        "EVIDENCE_RUN_NOT_FOUND",
-        "Run " + id + " was removed while its pin or change-request link was written.",
-        "Rerun the producer with a new idempotency key.",
-      );
-    }
-  } finally {
-    for (const path of intents) rmSync(path, { force: true });
-  }
-}
-
-function stagePath(base: string, name: unknown) {
-  return typeof name === "string" && STAGE.test(name) ? join(base, "incoming", name) : undefined;
-}
-
-/** Complete a dead keyed attempt that published, or roll back one that did not. */
-function recover(base: string, effects: Effects): Outcome | undefined {
-  const stage = stagePath(base, effects.stage);
-  const id = typeof effects.runId === "string" && RUN_ID.test(effects.runId) ? effects.runId : "";
-  const manifest = id !== "" ? manifestFor(base, id) : undefined;
-  if (manifest !== undefined) {
-    index(base, manifest, effects.pin ?? null, true);
-    if (stage !== undefined) discard(stage);
-    return {
-      runId: id,
-      resultJson: effects.resultJson,
-      result: effects.result,
-      ...(effects.failure === undefined ? {} : { failure: effects.failure }),
-    };
-  }
-  // Prune may have moved the run to trash and can still restore it. Keep the
-  // receipt pending until the journal resolves the run's fate.
-  if (id !== "" && journaled(base)(id))
-    throw new ToolError(
-      "EVIDENCE_RECOVERY_REQUIRED",
-      "Run " + id + " is in the deletion journal, so its fate is unresolved.",
-      "Run swarmready evidence reconcile --apply, then retry the same command.",
-    );
-  if (id !== "") {
-    rmSync(join(base, "links", "by-day", day(id), id + ".json"), { force: true });
-    removeDelta(base, id);
-  }
-  if (stage !== undefined) discard(stage);
-  return undefined;
 }
 
 function validate(state: State, options: PutOptions, paths: string[] | undefined) {
@@ -283,7 +162,10 @@ function snapshotResult(value: unknown): { json: string; copy: unknown } {
 
 function describeError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  return message.length > 1000 ? message.slice(0, 1000) + "…" : message;
+  let prefix = message.slice(0, 1000);
+  while (Buffer.byteLength(JSON.stringify(prefix)) > 1536)
+    prefix = prefix.slice(0, Math.floor(prefix.length * 0.9));
+  return prefix === message ? message : prefix + "…";
 }
 
 /** The failure a keyed commitOnError attempt recorded, replayed on retry. */
@@ -331,16 +213,58 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
       "Pass a SensitivityPolicy as policy to createEvidenceStore.",
     );
   threshold(config);
+  policy(config);
   const root = storeRoot(config, hooks);
   const settings = { ...config };
   return {
     size: (options) => boundary(() => hostSize(root, settings, options)),
     findRefs: (filter) => boundary(() => findRefs(root, settings, filter)),
+    async prune(options) {
+      const repos: import("./types.ts").PruneReport[] = [];
+      for (const r of await maintainAll(root, settings, hooks, options, true)) {
+        repos.push({
+          repo: r.repo,
+          applied: r.applied,
+          removedRuns: r.removedRuns,
+          removedBlobs: r.removedBlobs,
+          removedStages: r.removedStages,
+          removedQuarantineEntries: r.removedQuarantineEntries,
+          removedPins: r.removedPins,
+          removedReceipts: r.removedReceipts,
+          reclaimedLogicalBytes: r.reclaimedLogicalBytes,
+          reclaimedPhysicalBytes: r.reclaimedPhysicalBytes,
+          hasMore: r.hasMore,
+          issues: r.issues,
+        });
+      }
+      return { repos };
+    },
+    async reconcile(options) {
+      const repos: import("./types.ts").ReconcileReport[] = [];
+      for (const r of await maintainAll(root, settings, hooks, options, false)) {
+        repos.push({
+          repo: r.repo,
+          applied: r.applied,
+          removedStages: r.removedStages,
+          removedBlobs: r.removedBlobs,
+          repairedPointers: r.repairedPointers,
+          removedPointers: r.removedPointers,
+          repairedReceipts: r.repairedReceipts,
+          recoveredJournalEntries: r.recoveredJournalEntries,
+          refreshedStatus: r.refreshedStatus,
+          hasMore: r.hasMore,
+          issues: r.issues,
+        });
+      }
+      return { repos };
+    },
     openRepo(selector) {
       const state = { root, config: settings, hooks, binding: bindRepo(selector, settings) };
       return {
         ...reader(root, settings, state.binding, hooks),
         repo: state.binding.repo,
+        prune: (options) => maintain(root, state.binding.repo, settings, hooks, options, true),
+        reconcile: (options) => maintain(root, state.binding.repo, settings, hooks, options, false),
         withDurableRun: (options, produce) => write(state, options, produce),
         putFiles: async (options, paths) => {
           const run = await write(state, options, async () => undefined, paths);
@@ -621,6 +545,9 @@ async function write<T>(
       warnings,
       result,
     };
+  } catch (error) {
+    if (failure && error instanceof Error) Object.assign(error, { cause: failure.error });
+    throw error;
   } finally {
     quietly(() => recordCounters(base, counters));
     // Cleanup never masks the primary error. A published attempt keeps its
