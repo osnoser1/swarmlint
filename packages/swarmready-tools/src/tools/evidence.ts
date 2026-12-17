@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 
 import { parse, schema, usage } from "../evidence/cli-args.ts";
 import { openMetrics, schedule, snippet } from "../evidence/cli-print.ts";
+import { loadEvidenceConfig } from "../evidence/config.ts";
 import type {
   EvidenceCliOptions,
   EvidenceCliResult,
@@ -99,7 +100,11 @@ async function execute(args: string[], options: EvidenceCliOptions): Promise<unk
   if (command === "init")
     return options.commandName === undefined ? snippet : display(snippet, options.commandName);
   if (has("print-schedule")) {
-    const text = schedule(need("print-schedule"));
+    const configuredRoot =
+      process.env.AGENT_EVIDENCE_ROOT_WITHIN === undefined
+        ? undefined
+        : loadEvidenceConfig(options.config).root;
+    const text = schedule(need("print-schedule"), configuredRoot);
     return new ToolResult(text, text);
   }
   const { createEvidenceStore } = await import("../evidence/create.ts");

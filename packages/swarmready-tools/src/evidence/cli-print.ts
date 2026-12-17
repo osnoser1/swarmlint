@@ -26,9 +26,9 @@ function xmlString(value: string): string {
   );
 }
 
-export function schedule(kind: string): string {
+export function schedule(kind: string, configuredRoot?: string | null): string {
   const argv = [...pruneEntry(), "evidence", "prune", "--all", "--apply"];
-  const root = resolveStoreRoot();
+  const root = resolveStoreRoot(configuredRoot);
   if (kind === "cron")
     return (
       "17 * * * * AGENT_EVIDENCE_ROOT=" + cronQuote(root) + " " + argv.map(cronQuote).join(" ")

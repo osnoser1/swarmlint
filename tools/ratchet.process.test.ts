@@ -163,7 +163,7 @@ await test("accepts a native rule without Oxlint agent environment variables", (
   const result = spawnSync(process.execPath, [script, "--base", base, "--rule", "no-debugger"], {
     cwd: repo,
     encoding: "utf8",
-    env: { PATH: process.env["PATH"], HOME: root },
+    env: { PATH: process.env["PATH"], HOME: root, AGENT_EVIDENCE_ROOT_WITHIN: root },
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
