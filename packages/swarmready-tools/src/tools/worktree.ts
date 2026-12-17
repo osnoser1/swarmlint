@@ -10,12 +10,14 @@ import { hasUserinfo } from "../worktree/remote-url.ts";
 export const schema = {
   name: "worktree",
   description:
-    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Supply --github-repo OWNER/REPO to check PRs and --trusted-remote NAME=URL for detached HEAD and worktree refs. Missing policy keeps the checkout.",
+    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Supply --github-repo OWNER/REPO to check PRs and --trusted-remote NAME=URL for detached HEAD and worktree refs. Missing policy keeps the checkout. Pass --ownership none for a standalone repository, or a trusted JSON file with repo, requiredSources, maxAgeMs, and file or command (argv, {repo-dir}) plus timeoutMs. Keep credentials out of argv; it is printed. --process-allowlist replaces the same-user daemon list for unreadable processes; none empties it.",
   commands: ["inventory", "contract"],
   flags: [
     "--help",
     "--json",
     "--repo-dir DIR",
+    "--ownership none|CONFIG",
+    "--process-allowlist NAME[,NAME...]",
     "--min-idle-hours N",
     "--walk-budget-ms N",
     "--mode advise|auto",
@@ -47,7 +49,12 @@ export function parseOptions(args: string[]): Options {
     if (value === undefined || value === "" || value.startsWith("--")) usage();
     if (flag !== "--trusted-remote" && hasUserinfo(value)) usage();
     if (flag === "--repo-dir") options.repo = resolve(cwd, value);
-    else if (flag === "--default-branch") options.defaultBranch = value;
+    else if (flag === "--process-allowlist")
+      options.processAllowlist = value === "none" ? [] : value.split(",");
+    else if (flag === "--ownership") {
+      if (options.ownership !== undefined) usage();
+      options.ownership = value === "none" ? value : resolve(cwd, value);
+    } else if (flag === "--default-branch") options.defaultBranch = value;
     else if (flag === "--protected-ref") options.refs.push(value);
     else if (flag === "--protected-pattern") options.patterns.push(value);
     else if (flag === "--github-repo") {
@@ -97,7 +104,9 @@ export async function run([command, ...args]: string[], json = true): Promise<un
   try {
     const rows = await inventory(parseOptions(args));
     if (json) return rows;
-    return rows.map((row) => [row.verdict, row.id, row.reason, row.next].join(" "));
+    return rows.map((row) =>
+      [row.verdict, row.id, row.reason, "ownership=" + row.ownership, row.next].join(" "),
+    );
   } finally {
     cleanup();
   }

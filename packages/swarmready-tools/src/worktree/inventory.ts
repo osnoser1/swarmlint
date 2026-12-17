@@ -6,6 +6,8 @@ import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { inspectGit } from "./git.ts";
 import { canonicalCheckout } from "./identity.ts";
+import { processObservation } from "./observation.ts";
+import { ownershipPass } from "./ownership.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
 
@@ -59,6 +61,7 @@ async function inspect(contexts: Context[]) {
 }
 
 type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
+  ownership: Context["ownership"]["mode"];
   verdict: "keep";
   reason: string;
   next: string;
@@ -101,6 +104,8 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
       gitRepo + " worktree list --porcelain",
     );
   }
+  const ownership = ownershipPass(options, entries.find((entry) => entry.head)?.head.length ?? 0);
+  const processes = processObservation(options.processes);
   const effective = { ...options, cwd: realpathSync(options.cwd) };
   if (!validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
@@ -113,6 +118,8 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
     const target = targets[index];
     const sharedTarget = target !== undefined && shared.has(target);
     return {
+      ownership,
+      processes,
       entry,
       options: effective,
       common,
@@ -134,6 +141,7 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
       path,
       head,
       branch,
+      ownership: ownership.mode,
       verdict: "keep",
       reason: failure?.reason ?? "inspection-incomplete",
       next: hasUserinfo(next) ? "swarmready help worktree" : next,

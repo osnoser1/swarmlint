@@ -74,6 +74,9 @@ function fixture(t: TestContext) {
             defaultBranch: "main",
             now: () => now,
             minIdleHours: 24,
+            // The ownership and process gates run after the tree gates.
+            ownership: "none",
+            processes: () => [],
             ...options,
           },
           runner,

@@ -1,0 +1,1023 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, after } from "node:test";
+
+import { Ajv2020 } from "ajv/dist/2020.js";
+
+import { shellQuote } from "../shared/output.ts";
+import { gates } from "./gates.generated.ts";
+import { gate as processGate } from "./gates/checkout-process.ts";
+import { inspectGit } from "./git.ts";
+import { inventory } from "./inventory.ts";
+import { linuxPaths } from "./observation.ts";
+import { ownershipPass } from "./ownership.ts";
+import { registrations } from "./registrations.ts";
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "ownership-")));
+after(() => rmSync(root, { recursive: true, force: true }));
+const repo = join(root, "repo"),
+  topic = join(root, "topic"),
+  detached = join(root, "detached");
+mkdirSync(repo);
+function git(...args: string[]) {
+  return execFileSync("git", args, {
+    cwd: repo,
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+git("init", "-b", "main");
+git(
+  "-c",
+  "user.name=Test",
+  "-c",
+  "user.email=test@localhost",
+  "commit",
+  "--allow-empty",
+  "-m",
+  "Initial",
+);
+git("worktree", "add", "-b", "topic", topic);
+git("worktree", "add", "--force", join(root, "second"), "topic");
+git("worktree", "add", "--detach", detached);
+const admin = (path: string) => git("-C", path, "rev-parse", "--absolute-git-dir");
+const head = git("rev-parse", "HEAD");
+const sub = join(topic, "sub");
+mkdirSync(sub);
+const file = join(root, "snapshot file"),
+  config = join(root, "config");
+// The tree gates run first and keep recently modified checkouts.
+const now = Math.floor(Date.now() / 1000) * 1000 + 48 * 3600000;
+const stamp = (delta: number) => new Date(now + delta).toISOString();
+const ids = ["plan-store", "harness:fixture"];
+const sources = ids.map((id) => ({ id, status: "ok" }));
+const policy = { repo: "org/project", requiredSources: ids, maxAgeMs: 1000, file };
+const snapshot = {
+  repo: policy.repo,
+  observed_at: stamp(-1000),
+  valid_until: stamp(1000),
+  complete: true,
+  sources,
+  claims: [],
+};
+const active = { state: "active", owner_ref: "opaque" };
+const branch = "refs/heads/topic";
+const pr = { forge: "github", repo: policy.repo, id: "7", head_sha: head };
+const options = {
+  repo,
+  cwd: repo,
+  defaultBranch: "main",
+  refs: [],
+  patterns: [],
+  ownership: config,
+  now: () => now,
+  processes: () => [],
+};
+async function inspect(
+  change: object = {},
+  overrides: object = {},
+  settings: object = {},
+  raw?: string,
+) {
+  writeFileSync(config, JSON.stringify({ ...policy, ...settings }));
+  writeFileSync(file, raw ?? JSON.stringify({ ...snapshot, ...change }));
+  const rows = await inventory({ ...options, ...overrides });
+  for (const row of rows) assert.equal(row.verdict, "keep");
+  return rows;
+}
+// Later gates, such as publication, decide a row that passes the process gate.
+// Report it as inspection-incomplete, the reason when every gate passes.
+const later = new Set(
+  gates.filter((gate) => gate.order > processGate.order).flatMap((gate) => gate.reasons),
+);
+type Row = Awaited<ReturnType<typeof inventory>>[number];
+function passed(row: Row) {
+  return later.has(row.reason) ? { ...row, reason: "inspection-incomplete" } : row;
+}
+function candidate(rows: Row[], path = topic) {
+  const row = rows.find((r) => r.path === path);
+  assert.ok(row);
+  return passed(row);
+}
+const owned = "WL-active-orchestration-owner ";
+const unknown = "WL-unknown-orchestration-owner ";
+const busy = "WL-checkout-process ";
+const query = "cat " + shellQuote(file);
+for (const [name, selector, path] of [
+  ["thread path", { path: topic }, topic],
+  ["delegate admin_dir", { admin_dir: admin(topic) }, topic],
+  ["detached delegate path", { path: detached }, detached],
+  ["detached thread admin_dir", { admin_dir: admin(detached) }, detached],
+  ["detached PR at exact HEAD", { pr }, detached],
+] as const)
+  void test(owned + name, async () => {
+    const row = candidate(await inspect({ claims: [{ ...active, ...selector }] }), path);
+    assert.equal(row.reason, "active-orchestration-owner");
+    assert.equal(row.next, query);
+  });
+for (const item of ["in progress", "pending", "blocked"])
+  for (const [key, selector] of Object.entries({ branch: { branch }, pr: { pr } }))
+    void test(owned + item + " " + key + " covers every matching checkout", async () => {
+      const rows = await inspect({ claims: [{ ...selector, state: "active", owner_ref: item }] });
+      const matches = rows.filter((r) => r.branch === "topic");
+      assert.equal(matches.length, 2);
+      for (const row of matches) assert.equal(row.reason, "active-orchestration-owner");
+      assert.equal(
+        candidate(rows, detached).reason,
+        key === "branch" ? "inspection-incomplete" : "active-orchestration-owner",
+      );
+    });
+for (const [name, change] of Object.entries({
+  "missing observed_at": { observed_at: undefined },
+  "missing valid_until": { valid_until: undefined },
+  "invalid observed_at": { observed_at: "2026-02-30T00:00:00.000Z" },
+  "invalid valid_until": { valid_until: "tomorrow" },
+  "future observation": { observed_at: stamp(1) },
+  "elapsed validity": { valid_until: stamp(0) },
+  "excessive age": { observed_at: stamp(-1001) },
+  "wrong repository": { repo: "other/project" },
+  "empty sources": { sources: [] },
+  "missing plan-store": { sources: sources.slice(1) },
+  "missing harness:fixture": { sources: sources.slice(0, 1) },
+  "duplicate source IDs": { sources: [...sources, ...sources] },
+  "failed extra source": { sources: [...sources, { id: "other", status: "failed" }] },
+  "incomplete with all sources ok": { complete: false },
+  "incomplete with matching clear": {
+    complete: false,
+    claims: [{ ...active, branch, state: "clear" }],
+  },
+  "explicit unknown": { claims: [{ ...active, branch, state: "unknown" }] },
+  "conflicting claims": {
+    claims: [
+      { ...active, branch },
+      { ...active, branch, state: "clear" },
+    ],
+  },
+  "invalid state": { claims: [{ ...active, path: repo, state: "done" }] },
+  "invalid full branch": { claims: [{ ...active, branch: "refs/heads/a..b" }] },
+  "noncanonical admin_dir": { claims: [{ ...active, admin_dir: admin(topic) + "/." }] },
+  "missing PR identifier": { claims: [{ ...active, pr: { ...pr, id: undefined } }] },
+  "missing selector": { claims: [active] },
+  "multiple selectors": { claims: [{ ...active, path: repo, branch: "refs/heads/main" }] },
+  "noncanonical path": { claims: [{ ...active, path: repo + "/../repo" }] },
+  "short branch": { claims: [{ ...active, branch: "other" }] },
+  "missing owner_ref": { claims: [{ state: "active", path: repo }] },
+  ...Object.fromEntries(
+    Object.entries({
+      absent: undefined,
+      abbreviated: head.slice(0, 8),
+      malformed: "z".repeat(head.length),
+      "wrong object format": "a".repeat(head.length === 40 ? 64 : 40),
+    }).map(([kind, head_sha]) => [
+      kind + " head_sha on unrelated PR",
+      { claims: [{ ...active, pr: { ...pr, id: "9", head_sha } }] },
+    ]),
+  ),
+}))
+  void test(unknown + name, async () => {
+    const row = candidate(await inspect(change));
+    assert.equal(row.reason, "unknown-orchestration-owner");
+    assert.equal(row.next, query);
+  });
+for (const [name, settings] of Object.entries({
+  "empty required set": { requiredSources: [] },
+  "nonpositive maximum age": { maxAgeMs: 0 },
+  "missing file": { file: file + ".missing" },
+}))
+  void test(unknown + name, async () =>
+    assert.equal(candidate(await inspect({}, {}, settings)).reason, "unknown-orchestration-owner"),
+  );
+for (const [name, ownership] of [
+  ["unset", undefined],
+  ["failed configuration", file + ".missing"],
+] as const)
+  void test(unknown + name, async () =>
+    assert.equal(candidate(await inspect({}, { ownership })).reason, "unknown-orchestration-owner"),
+  );
+const producer = join(root, "producer.cjs"),
+  calls = join(root, "calls");
+writeFileSync(
+  producer,
+  `const fs=require("node:fs");fs.appendFileSync(process.argv[2],"x");process.stdout.write(fs.readFileSync(process.argv[3]));process.exitCode=Number(process.argv[4]);`,
+);
+for (const [name, exit, output] of [
+  [
+    "detached harness failed to report delegate, exit zero",
+    0,
+    JSON.stringify({
+      ...snapshot,
+      complete: false,
+      sources: [sources[0], { id: ids[1], status: "failed" }],
+    }),
+  ],
+  ["nonzero exit with clear envelope", 1, JSON.stringify(snapshot)],
+  ["malformed output", 0, "{"],
+  ["multiple envelopes", 0, JSON.stringify(snapshot).repeat(2)],
+  ["adapter error", 0, ""],
+  ["adapter timeout", 0, ""],
+  ["one query per pass", 0, JSON.stringify(snapshot)],
+] as const)
+  void test(unknown + name, async () => {
+    const command =
+      name === "adapter error"
+        ? [join(root, "absent")]
+        : name === "adapter timeout"
+          ? [process.execPath, "-e", "for (;;) {}"]
+          : [process.execPath, producer, calls, file, String(exit), "{repo-dir}"];
+    const settings = { file: undefined, command, timeoutMs: name === "adapter timeout" ? 1 : 5000 };
+    writeFileSync(calls, "");
+    const run = async () => candidate(await inspect({}, {}, settings, output), detached);
+    const row = await run();
+    if (name === "one query per pass") {
+      assert.equal(row.reason, "inspection-incomplete");
+      await run();
+      assert.equal(readFileSync(calls, "utf8"), "xx");
+    } else {
+      assert.equal(row.reason, "unknown-orchestration-owner");
+      assert.equal(
+        row.next,
+        command.map((s) => shellQuote(s === "{repo-dir}" ? repo : s)).join(" "),
+      );
+    }
+  });
+void test(unknown + "fresh complete unmatched passes without clear", async () => {
+  assert.equal(
+    candidate(
+      await inspect({ claims: [{ ...active, pr: { ...pr, head_sha: "a".repeat(head.length) } }] }),
+      detached,
+    ).reason,
+    "inspection-incomplete",
+  );
+});
+void test(unknown + "matching clear", async () =>
+  assert.equal(
+    candidate(await inspect({ claims: [{ ...active, branch, state: "clear" }] })).reason,
+    "inspection-incomplete",
+  ),
+);
+for (const ownership of ["none", config])
+  void test(
+    unknown + (ownership === "none" ? "explicit none" : "snapshot") + " preserves independent keep",
+    async () => {
+      const row = candidate(await inspect({}, { ownership, refs: [branch] }));
+      assert.equal(row.ownership, ownership === "none" ? "none" : "snapshot");
+      assert.equal(row.reason, "protected-branch");
+    },
+  );
+void test(unknown + "final observation predates release", async () =>
+  assert.equal(
+    candidate(await inspect({}, { releasedAt: now })).reason,
+    "unknown-orchestration-owner",
+  ),
+);
+void test(busy + "another process with cwd in subdirectory", async (t) => {
+  const child = spawn(
+    process.execPath,
+    ["-e", "console.log(process.cwd()); process.stdin.resume()"],
+    { cwd: sub },
+  );
+  t.after(() => {
+    child.kill();
+  });
+  const data: unknown = (await once(child.stdout, "data"))[0];
+  const processes = () => [String(data).trim()];
+  assert.equal(candidate(await inspect({}, { processes })).reason, "checkout-process");
+  if (process.platform === "linux")
+    assert.equal(candidate(await inspect({}, { processes: undefined })).reason, "checkout-process");
+});
+void test(busy + "open file", async () =>
+  assert.equal(
+    candidate(await inspect({}, { processes: () => [join(topic, ".git")], ownership: "none" }))
+      .reason,
+    "checkout-process",
+  ),
+);
+void test(busy + "unavailable inspection", async () =>
+  assert.equal(
+    candidate(
+      await inspect(
+        {},
+        {
+          processes: () => {
+            throw new Error();
+          },
+        },
+      ),
+    ).reason,
+    "unknown-checkout-process",
+  ),
+);
+void test(busy + "sibling prefix and read-only inspection", async () => {
+  const metadata = () =>
+    [topic, admin(topic), join(admin(topic), "index")].map((p) => statSync(p).mtimeMs);
+  const before = metadata();
+  assert.equal(
+    candidate(await inspect({}, { processes: () => [topic + "-other"] })).reason,
+    "inspection-incomplete",
+  );
+  assert.deepEqual(metadata(), before);
+});
+void test(unknown + "foreign PR at the same commit does not match", async () => {
+  assert.equal(
+    candidate(
+      await inspect({ claims: [{ ...active, pr: { ...pr, repo: "other/project" } }] }),
+      detached,
+    ).reason,
+    "inspection-incomplete",
+  );
+});
+// Gates run over every candidate in turn, so check the pass itself between two candidates.
+void test(unknown + "snapshot expires between candidates", async () => {
+  await inspect({ observed_at: stamp(0) });
+  let time = now;
+  const pass = ownershipPass({ ...options, now: () => time }, head.length);
+  const [entry] = registrations(inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]));
+  assert.ok(entry);
+  assert.equal(pass.check({ entry, target: topic, admin: undefined }), "clear");
+  time += 1000;
+  assert.equal(pass.check({ entry, target: topic, admin: undefined }), "unknown");
+});
+// A retry that dropped the allowlist would fall back to the default exceptions.
+void test(unknown + "retry keeps the ownership and process flags", async () => {
+  for (const [allowlist, flag] of [
+    [[], "none"],
+    [["systemd", "dbus-daemon"], shellQuote("systemd,dbus-daemon")],
+  ] as const) {
+    const row = candidate(
+      await inspect({}, { now: () => Date.now(), processAllowlist: [...allowlist] }),
+    );
+    assert.equal(row.reason, "recent-activity");
+    assert.ok(row.next.includes(" --ownership " + shellQuote(config) + " "), row.next);
+    assert.ok(row.next.includes(" --process-allowlist " + flag + " "), row.next);
+  }
+});
+void test(unknown + "CLI reports explicit none in text and JSON", () => {
+  const cli = (...flags: string[]) =>
+    execFileSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, "../cli.ts"),
+        "worktree",
+        "inventory",
+        "--ownership",
+        "none",
+        ...flags,
+      ],
+      { cwd: repo, encoding: "utf8" },
+    );
+  assert.match(cli(), /ownership=none/u);
+  assert.match(cli("--json"), /"ownership":"none"/u);
+});
+void test(owned + "thread cwd inside checkout", async () =>
+  assert.equal(
+    candidate(await inspect({ claims: [{ ...active, path: sub }] })).reason,
+    "active-orchestration-owner",
+  ),
+);
+void test(owned + "case-insensitive PR repository", async () =>
+  assert.equal(
+    candidate(
+      await inspect({ claims: [{ ...active, pr: { ...pr, repo: "Org/Project" } }] }),
+      detached,
+    ).reason,
+    "active-orchestration-owner",
+  ),
+);
+void test(busy + "cwd at checkout root", async () =>
+  assert.equal(
+    candidate(await inspect({}, { processes: () => [topic] })).reason,
+    "checkout-process",
+  ),
+);
+void test(
+  busy + "real child holds an open file from outside",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        "console.log(require('node:fs').openSync(process.argv[1],'r')); process.stdin.resume()",
+        join(topic, ".git"),
+      ],
+      { cwd: repo },
+    );
+    t.after(() => {
+      child.kill();
+    });
+    await once(child.stdout, "data");
+    assert.equal(candidate(await inspect({}, { processes: undefined })).reason, "checkout-process");
+  },
+);
+void test(owned + "200 branch claims use no Git subprocess", async () => {
+  const claims = Array.from({ length: 200 }, (_, i) => ({
+    ...active,
+    branch: "refs/heads/other-" + i,
+  }));
+  writeFileSync(config, JSON.stringify(policy));
+  writeFileSync(file, JSON.stringify({ ...snapshot, claims }));
+  let lookups = 0;
+  const rows = await inventory(options, (cwd, args) => {
+    if (args[0] === "check-ref-format" && args[1]?.startsWith("refs/heads/other-") === true)
+      lookups++;
+    return inspectGit(cwd, args);
+  });
+  assert.equal(lookups, 0);
+  assert.equal(candidate(rows).reason, "inspection-incomplete");
+});
+for (const kind of ["ignores SIGTERM", "grandchild holds stdout"])
+  void test(unknown + "timeout when producer " + kind, async () => {
+    const marker = join(root, kind);
+    const child =
+      "const fs=require('node:fs');process.on('SIGTERM',()=>{});fs.writeFileSync(process.argv[1],'started');setTimeout(()=>fs.writeFileSync(process.argv[1],'finished'),3000)";
+    const script =
+      kind === "ignores SIGTERM"
+        ? child
+        : "require('node:child_process').spawn(process.execPath,['-e',process.argv[2],process.argv[1]],{stdio:'inherit'}).unref()";
+    const command = [process.execPath, "-e", script, marker, child];
+    const row = candidate(await inspect({}, {}, { command, timeoutMs: 1000, file: undefined }));
+    assert.equal(row.reason, "unknown-orchestration-owner");
+    assert.equal(readFileSync(marker, "utf8"), "started");
+  });
+const schema = JSON.parse(
+  readFileSync(join(import.meta.dirname, "ownership.v1.schema.json"), "utf8"),
+) as object;
+const validateShape = new Ajv2020({ strict: false, validateFormats: false }).compile(schema);
+const goodSource = { id: "plan-store", status: "ok" };
+for (const [name, valid, change] of [
+  ["valid envelope", true, {}],
+  ["newline owner_ref", false, { claims: [{ ...active, branch, owner_ref: "bad\nref" }] }],
+  [
+    "leap day",
+    true,
+    { observed_at: "2024-02-29T12:00:00.000Z", valid_until: "2024-02-29T12:00:01.000Z" },
+  ],
+  [
+    "duplicate with extra field",
+    false,
+    { sources: [...sources, { ...goodSource, detail: "other" }] },
+  ],
+  [
+    "extra source field",
+    false,
+    { sources: [...sources.slice(1), { ...goodSource, detail: "other" }] },
+  ],
+  ["BOM-only source", false, { sources: [...sources, { id: "\uFEFF", status: "ok" }] }],
+  ["February 30", false, { observed_at: "2026-02-30T12:00:00.000Z" }],
+  ["nonleap century", false, { observed_at: "1900-02-29T12:00:00.000Z" }],
+  ["newline timestamp", false, { observed_at: stamp(0) + "\n" }],
+  ["leap second", false, { observed_at: "2016-12-31T23:59:60.000Z" }],
+  ["canonical path", true, { claims: [{ ...active, path: topic }] }],
+  ["newline path", false, { claims: [{ ...active, path: topic + "\n" }] }],
+  ["newline branch", false, { claims: [{ ...active, branch: branch + "\n" }] }],
+  ["nested branch", true, { claims: [{ ...active, branch: "refs/heads/team/task" }] }],
+  ["valid PR", true, { claims: [{ ...active, pr }] }],
+  ["missing forge", false, { claims: [{ ...active, pr: { ...pr, forge: undefined } }] }],
+  ["newline SHA", false, { claims: [{ ...active, pr: { ...pr, head_sha: head + "\n" } }] }],
+  ["unsafe integer", false, { claims: [{ ...active, pr: { ...pr, id: 2 ** 60 } }] }],
+  ...[
+    "/bad",
+    "bad/",
+    "a//b",
+    "a..b",
+    "bad.",
+    "x/.hidden",
+    "x.lock/y",
+    "a@{b",
+    "a b",
+    "a:b",
+    "a?b",
+    "a[b",
+    "a*b",
+    "a^b",
+    "a~b",
+    "a\\b",
+    "a\u007fb",
+  ].map(
+    (name) =>
+      [
+        "invalid ref " + JSON.stringify(name),
+        false,
+        { claims: [{ ...active, branch: "refs/heads/" + name }] },
+      ] as const,
+  ),
+] as const)
+  void test(unknown + "schema parity " + name, async () => {
+    const envelope = JSON.parse(JSON.stringify({ ...snapshot, ...change })) as typeof snapshot;
+    const row = candidate(await inspect(envelope, { now: () => Date.parse(envelope.observed_at) }));
+    assert.equal(validateShape(envelope), valid, "schema");
+    assert.equal(row.ownership === "snapshot", valid, "consumer");
+  });
+
+void test(unknown + "invalid policy points to the configuration", async () => {
+  assert.equal(candidate(await inspect({}, {}, { maxAgeMs: 0 })).next, "cat " + shellQuote(config));
+});
+void test(unknown + "admin claim without verified admin identity", async () => {
+  await inspect({ claims: [{ ...active, admin_dir: admin(topic) }] });
+  const pass = ownershipPass(options, head.length);
+  const [entry] = registrations(inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]));
+  assert.ok(entry);
+  assert.equal(pass.check({ entry, target: topic, admin: undefined }), "unknown");
+});
+void test(unknown + "producer ignores inherited Git environment", async () => {
+  const previous = process.env.GIT_DIR;
+  try {
+    process.env.GIT_DIR = "/unrelated";
+    const command = [
+      process.execPath,
+      "-e",
+      "if(!process.env.GIT_DIR && process.env.GIT_OPTIONAL_LOCKS==='0') process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
+      file,
+    ];
+    assert.equal(
+      candidate(await inspect({}, {}, { file: undefined, command, timeoutMs: 5000 })).reason,
+      "inspection-incomplete",
+    );
+  } finally {
+    if (previous === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previous;
+  }
+});
+
+const leader = process.pid === 2149 ? "2148" : "2149";
+const task = "/proc/" + leader + "/task/";
+const worker = task + "2150";
+async function threadView(cwd: string, fd: string, exited = false, unreadable = "") {
+  const check = (path: string) => {
+    if (path === unreadable) throw Object.assign(new Error(), { code: "EACCES" });
+    if (exited && path === task + leader + "/cwd")
+      throw Object.assign(new Error(), { code: "ENOENT" });
+  };
+  const fs = {
+    read: (path: string) => {
+      check(path);
+      if (path.endsWith("status")) return "NSpid:\t" + process.pid;
+      if (path.endsWith("/maps")) return "";
+      return (
+        "10 1 8:1 / / rw - ext4 disk rw\n52 10 0:25 / /proc rw - proc proc rw\n" +
+        (path.startsWith(task) ? "61 10 8:1 " + topic + " /workspace rw - ext4 disk rw\n" : "")
+      );
+    },
+    list: (path: string) => {
+      check(path);
+      if (path === "/proc") return ["1", String(process.pid), leader];
+      if (path + "/" === task) return [leader, "2150"];
+      if (path === "/proc/1/task") return ["1"];
+      return path === worker + "/fd" || (!exited && path === task + leader + "/fd") ? ["9"] : [];
+    },
+    link: (path: string) => {
+      check(path);
+      if (path.endsWith("ns/pid")) return "pid:[4026531836]";
+      if (path.endsWith("/ns/mnt")) return path.startsWith(task) ? "mnt:[2]" : "mnt:[1]";
+      if (path.endsWith("/fd/9")) return fd;
+      return path === worker + "/cwd" ? cwd : "/";
+    },
+    stat: () => ({ dev: 1n, ino: 1n }),
+  };
+  const processes = () => linuxPaths(fs);
+  return candidate(await inspect({}, { processes })).reason;
+}
+void test(busy + "complete idle thread view passes", async () =>
+  assert.equal(await threadView("/", "/"), "inspection-incomplete"),
+);
+void test(busy + "mount namespace remaps cwd under a checkout", async () =>
+  assert.equal(await threadView("/workspace/sub", "/"), "checkout-process"),
+);
+void test(busy + "mount namespace remaps an open descriptor", async () =>
+  assert.equal(await threadView("/", "/workspace/.git"), "checkout-process"),
+);
+void test(busy + "CLONE_FS worker cwd differs from leader", async () =>
+  assert.equal(await threadView(sub, "/"), "checkout-process"),
+);
+void test(busy + "pthread_exit leaves a worker holding an fd", async () =>
+  assert.equal(await threadView("/", join(topic, ".git"), true), "checkout-process"),
+);
+void test(busy + "unreadable worker fails closed", async () =>
+  assert.equal(await threadView("/", "/", false, worker + "/cwd"), "unknown-checkout-process"),
+);
+void test(busy + "unreadable namespace ancestor fails closed", async () =>
+  assert.equal(
+    await threadView("/workspace/sub", "/", false, task + leader + "/mountinfo"),
+    "unknown-checkout-process",
+  ),
+);
+void test(
+  busy + "real private bind mount",
+  { skip: process.platform !== "linux" || process.getuid?.() !== 0 },
+  async (t) => {
+    // capability: The Linux kernel must permit a private bwrap mount namespace.
+    if (spawnSync("bwrap", ["--ro-bind", "/", "/", "true"]).status !== 0) {
+      t.skip("Private bind mount unavailable");
+      return;
+    }
+    const child = spawn(
+      "bwrap",
+      [
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--tmpfs",
+        "/mnt",
+        "--ro-bind",
+        topic,
+        "/mnt/work",
+        "--chdir",
+        "/mnt/work/sub",
+        process.execPath,
+        "-e",
+        "console.log(process.cwd());process.stdin.resume()",
+      ],
+      { cwd: repo },
+    );
+    t.after(() => {
+      child.stdin.end();
+    });
+    const ready = await new Promise<boolean>((resolve) => {
+      child.once("error", () => resolve(false));
+      child.once("exit", () => resolve(false));
+      child.stdout.once("data", () => resolve(true));
+    });
+    if (!ready) {
+      assert.fail("The privileged bind mount fixture did not start");
+    }
+    assert.equal(candidate(await inspect({}, { processes: undefined })).reason, "checkout-process");
+  },
+);
+
+interface MountFixture {
+  mount?: string;
+  shared?: boolean;
+  cwd?: string;
+  exe?: string;
+  fds?: readonly string[];
+  taskError?: string;
+}
+
+// Simulate an otherwise idle host. Use the real Git registration as the candidate.
+async function mountReason({
+  mount = "",
+  shared = false,
+  cwd = "/",
+  exe = "/usr/bin/example",
+  fds = [],
+  taskError,
+}: MountFixture) {
+  const table = "10 1 8:1 / / rw - ext4 /dev/root rw\n52 10 0:25 / /proc rw - proc proc rw\n";
+  const processDir = "/proc/" + leader;
+  const belongs = (path: string) => path.startsWith(processDir + "/");
+  const missing = (code: string): never => {
+    throw Object.assign(new Error(code), { code });
+  };
+  const fs = {
+    read(path: string) {
+      if (path.endsWith("/status")) return "NSpid:\t" + process.pid;
+      if (path.endsWith("/mountinfo")) return table + (shared || belongs(path) ? mount : "");
+      return missing("ENOENT");
+    },
+    list(path: string) {
+      if (path === "/proc") return ["1", String(process.pid), leader];
+      if (path === "/proc/1/task") return ["1"];
+      if (path === processDir + "/task")
+        return taskError === undefined ? [leader] : missing(taskError);
+      if (path.endsWith("/fd")) return belongs(path) ? fds.map((_, index) => String(index)) : [];
+      return missing("ENOENT");
+    },
+    link(path: string) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path.endsWith("/ns/mnt")) return shared || !belongs(path) ? "mnt:[1]" : "mnt:[2]";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return belongs(path) ? cwd : "/";
+      if (path.endsWith("/exe")) return belongs(path) ? exe : "/usr/bin/init";
+      if (path.includes("/fd/")) return fds[Number(path.split("/").at(-1))] ?? missing("ENOENT");
+      return missing("ENOENT");
+    },
+    stat(path: string) {
+      if (path.endsWith(" (deleted)") || path.includes("/dmabuf:")) return missing("ENOENT");
+      // The bind exposes only sub, so no ancestor has the checkout root's inode.
+      return { dev: 1n, ino: 1n };
+    },
+  };
+  return candidate(await inspect({}, { ownership: "none", processes: () => linuxPaths(fs) }))
+    .reason;
+}
+const bindSub = "61 10 8:1 " + sub + " /app rw - ext4 /dev/root rw\n";
+for (const [name, settings] of [
+  ["subdirectory bind cwd", { mount: bindSub, cwd: "/app" }],
+  ["subdirectory bind fd only", { mount: bindSub, fds: ["/app/file"] }],
+  [
+    "overlay lowerdir checkout",
+    {
+      mount:
+        "62 10 0:51 / /app rw - overlay overlay rw,lowerdir=/base:" +
+        topic +
+        ",upperdir=/upper,workdir=/work\n",
+      cwd: "/app/sub",
+    },
+  ],
+  ["same-namespace subdirectory bind", { mount: bindSub, shared: true, cwd: "/app" }],
+  ["deleted open file in checkout", { fds: [join(sub, "gone") + " (deleted)"] }],
+  ["running executable only", { exe: join(topic, "bin", "worker") }],
+] as const)
+  void test(busy + name, async () => assert.equal(await mountReason(settings), "checkout-process"));
+const pseudoFiles = [
+  "/memfd:systemd-udevd (deleted)",
+  "anon_inode:[eventpoll]",
+  "/dmabuf:123",
+  "socket:[55]",
+  "pipe:[42]",
+];
+void test(busy + "non-path descriptors on an idle host", async () =>
+  assert.equal(await mountReason({ fds: pseudoFiles }), "inspection-incomplete"),
+);
+for (const fd of pseudoFiles)
+  void test(busy + "non-path descriptor " + fd, async () =>
+    assert.equal(await mountReason({ fds: [fd] }), "inspection-incomplete"),
+  );
+void test(busy + "vanished process", async () =>
+  assert.equal(await mountReason({ taskError: "ENOENT" }), "inspection-incomplete"),
+);
+void test(busy + "unreadable task list", async () =>
+  assert.equal(await mountReason({ taskError: "EACCES" }), "unknown-checkout-process"),
+);
+
+const used = "checkout-process",
+  uncertain = "unknown-checkout-process",
+  idle = "inspection-incomplete";
+const ordinary = "10 1 8:1 / / rw - ext4 /dev/root rw\n";
+const nfs = "11 1 0:43 / / rw - nfs4 server:/export rw\n";
+const overlay = (opts: string) => "62 10 0:51 / /app rw - overlay overlay rw," + opts + "\n";
+interface DesignFixture extends MountFixture {
+  own?: string;
+  foreign?: string;
+  root?: string;
+  worker?: string;
+  dead?: boolean;
+  maps?: string;
+  fault?: string;
+  mismatch?: string;
+  transient?: boolean;
+  otherDevice?: boolean;
+  churn?: boolean;
+  nsFault?: boolean;
+  vanished?: boolean;
+  user?: string;
+  name?: string;
+  privateDir?: boolean;
+}
+async function design(f: DesignFixture) {
+  const base = "/proc/" + leader;
+  const procMount = "52 10 0:25 / /proc rw - proc proc rw\n";
+  const own = (f.own ?? ordinary) + procMount + (f.shared === true ? (f.mount ?? "") : "");
+  const other = (f.foreign ?? ordinary) + (f.mount ?? "");
+  const fail = (code: string): never => {
+    throw Object.assign(new Error(code), { code });
+  };
+  let reads = 0,
+    misses = 0;
+  const fs = {
+    read(path: string) {
+      if (path.endsWith("/status"))
+        return (
+          "Name:\t" +
+          (f.name ?? "worker") +
+          "\nUid:\t" +
+          (f.user ?? "1000") +
+          "\nNSpid:\t" +
+          process.pid
+        );
+      if (path.endsWith("/maps"))
+        return path.startsWith(base) ? (f.fault === "maps" ? fail("EACCES") : (f.maps ?? "")) : "";
+      if (path.endsWith("/mountinfo")) {
+        if (path.startsWith(base)) {
+          if (f.dead === true && path.startsWith(task + leader + "/")) return fail("EINVAL");
+          if (f.nsFault === true) return fail("EACCES");
+          return other;
+        }
+        return (
+          own +
+          (f.churn === true ? "72 10 8:1 /unrelated /mnt/" + ++reads + " rw - ext4 disk rw\n" : "")
+        );
+      }
+      return fail("ENOENT");
+    },
+    list(path: string) {
+      if (path === "/proc") return ["1", String(process.pid), leader];
+      if (path === "/proc/1/task") return ["1"];
+      if (path === base + "/task")
+        return f.taskError !== undefined
+          ? fail(f.taskError)
+          : f.worker !== undefined
+            ? [leader, "2150"]
+            : [leader];
+      if (path.endsWith("/fd"))
+        return path.startsWith(base) ? (f.fds ?? []).map((_, i) => String(i)) : [];
+      return fail("ENOENT");
+    },
+    link(path: string) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path.endsWith("/ns/mnt"))
+        return path.startsWith(base) && f.shared !== true ? "mnt:[2]" : "mnt:[1]";
+      if (!path.startsWith(base)) return "/";
+      if (path.endsWith("/root")) return f.root ?? "/";
+      if (path.endsWith("/cwd")) {
+        if (f.vanished === true || (f.dead === true && path.startsWith(task + leader + "/")))
+          return fail("ENOENT");
+        return path.startsWith(worker + "/") ? (f.worker ?? "/") : (f.cwd ?? "/");
+      }
+      if (path.endsWith("/exe")) return f.exe ?? "/bin/example";
+      if (path.includes("/fd/")) return f.fds?.[Number(path.split("/").at(-1))] ?? fail("ENOENT");
+      return fail("ENOENT");
+    },
+    stat(path: string) {
+      if (f.fault === "target" && path === topic) return fail("ENOENT");
+      const bad =
+        path.startsWith(base) &&
+        f.mismatch !== undefined &&
+        path.endsWith(f.mismatch) &&
+        (f.transient !== true || misses++ === 0);
+      return {
+        dev: bad && f.otherDevice === true ? 33n : 1n,
+        ino: bad ? 999n : 1n,
+        uid: 1000,
+        mode: f.privateDir === true ? 0o700 : 0o755,
+      };
+    },
+    uid: 1000,
+    privatePath: () => f.privateDir === true,
+  };
+  const row = candidate(await inspect({}, { ownership: "none", processes: () => linuxPaths(fs) }));
+  if (f.churn === true) assert.ok(reads >= 4);
+  if (f.transient === true) assert.ok(misses >= 2);
+  return row;
+}
+const bind = (source: string, point = "/app") =>
+  "61 10 8:1 " + source + " " + point + " rw - ext4 disk rw\n";
+const cases: [string, DesignFixture, string][] = [
+  ["01 root cwd", { cwd: topic }, used],
+  ["02 nested cwd", { cwd: sub }, used],
+  ["03 fd only", { fds: [sub + "/file"] }, used],
+  ["04 O_PATH directory", { fds: [sub] }, used],
+  ["05 running binary", { exe: topic + "/bin" }, used],
+  ["05 deleted binary", { exe: topic + "/bin (deleted)" }, used],
+  ["06 process root", { root: sub, shared: true }, used],
+  ["07 mapped library", { maps: "7f0-7ff r-xp 00000000 08:01 100   " + topic + "/lib.so\n" }, used],
+  ["08 private thread cwd", { worker: sub }, used],
+  ["09 dead leader", { dead: true, worker: sub, fds: [sub + "/file"] }, used],
+  ["10 deleted fd", { fds: [sub + "/x (deleted)"] }, used],
+  ["11 full bind", { mount: bind(topic, "/mnt/work"), cwd: "/mnt/work/sub" }, used],
+  ["12 subdirectory cwd", { mount: bindSub, cwd: "/app" }, used],
+  ["12 subdirectory fd", { mount: bindSub, fds: ["/app/f"] }, used],
+  ["13 shared namespace", { shared: true, mount: bindSub, cwd: "/app" }, used],
+  ...[
+    "lowerdir=" + topic,
+    "upperdir=" + sub,
+    "workdir=" + sub,
+    "lowerdir+=" + topic,
+    "datadir+=" + sub,
+    "lowerdir=/base::" + topic,
+    "lowerdir=" + sub + "/a\\134:b",
+    "lowerdir=" + sub + "/a\\134\\054b",
+  ].map((o, index): [string, DesignFixture, string] => [
+    "14 overlay " + o.split("=")[0] + " " + index,
+    { mount: overlay(o), cwd: "/app" },
+    used,
+  ]),
+  ["15 relative layer", { mount: overlay("lowerdir=relative"), cwd: "/app/sub" }, uncertain],
+  ["15 unknown layer", { mount: overlay("newdir=/example"), cwd: "/app" }, uncertain],
+  [
+    "16 nested bind",
+    {
+      mount: bind(topic, "/outer") + "63 61 8:1 " + sub + " /inner rw - ext4 disk rw\n",
+      cwd: "/inner",
+    },
+    used,
+  ],
+  ["17 idmapped", { mount: bindSub.replace(" - ", " idmapped - "), cwd: "/app" }, used],
+  [
+    "18 chroot shared namespace",
+    { shared: true, root: "/jail", mount: bind(sub, "/jail/work"), cwd: "/jail/work" },
+    used,
+  ],
+  [
+    "19 inherited fd after pivot",
+    { foreign: "51 0 0:10 / / rw - tmpfs tmpfs rw\n", fds: [sub + "/file"] },
+    used,
+  ],
+  ["20 detached cwd", { mismatch: "/cwd" }, uncertain],
+  ["21 detached fd", { fds: ["/file"], mismatch: "/fd/0" }, uncertain],
+  [
+    "22 NFS same device",
+    {
+      own: nfs,
+      foreign: ordinary + "32 10 0:43 / /shared rw - nfs4 other:/other rw\n",
+      cwd: "/shared",
+    },
+    uncertain,
+  ],
+  [
+    "22 NFS same export without references",
+    { own: nfs, foreign: ordinary + "32 10 0:44 / /shared rw - nfs server:/export rw\n" },
+    uncertain,
+  ],
+  [
+    "23 btrfs subvolume",
+    {
+      own: "11 1 8:1 /@home / rw - btrfs disk rw,subvolid=9\n",
+      mount: "61 10 8:1 / /mnt/top rw - btrfs disk rw,subvolid=5\n",
+      cwd: "/mnt/top/@home" + sub,
+    },
+    used,
+  ],
+  ["24 mount change after retry", { churn: true }, uncertain],
+  ["25 mount table unreadable", { nsFault: true }, uncertain],
+  ["26 malformed table", { mount: "bad\n" }, uncertain],
+  ["27 idle", {}, idle],
+  ["28 sibling", { cwd: topic + "2" }, idle],
+  [
+    "29 pseudo files",
+    {
+      fds: [
+        ...pseudoFiles,
+        "/SYSV00000000 (deleted)",
+        "/dev/zero (deleted)",
+        "/drm mm object (deleted)",
+        "anon_inode:[pidfd]",
+        "mnt:[5]",
+      ],
+    },
+    idle,
+  ],
+  ["30 vanished ENOENT", { taskError: "ENOENT" }, idle],
+  ["30 vanished ESRCH", { taskError: "ESRCH" }, idle],
+  ["30 vanished task", { vanished: true }, idle],
+  [
+    "31 procfs identity",
+    { cwd: "/proc/123/fdinfo", fds: ["/proc/123/stat"], mismatch: "/cwd", otherDevice: true },
+    idle,
+  ],
+  ["32 chroot with external exe", { root: "/jail", exe: "/usr/bin/daemon" }, idle],
+  ["33 unrelated overlay", { mount: overlay("lowerdir=/elsewhere"), cwd: "/app/sub" }, idle],
+  ["34 root bind", { mount: bind("/", "/sandbox"), cwd: "/sandbox/tmp" }, idle],
+  ["35 transient identity mismatch", { mismatch: "/cwd", transient: true }, idle],
+  ["36 unreferenced dedicated mount", { mount: bindSub }, idle],
+  ["37 unreferenced parent bind", { mount: bind(root) }, idle],
+  ["checkout vanishes during identity check", { fault: "target", mismatch: "/cwd" }, uncertain],
+  ["shifted chroot bind", { root: "/jail", mount: bindSub, cwd: "/jail/app" }, used],
+  ["NFS shared at same point", { own: nfs, foreign: nfs }, uncertain],
+  [
+    "unreadable maps on shared path",
+    { fault: "maps", user: process.getuid?.() === 2000 ? "2001" : "2000", name: "ssh-agent" },
+    uncertain,
+  ],
+  [
+    "unreadable maps with alternate bind",
+    {
+      fault: "maps",
+      user: process.getuid?.() === 2000 ? "2001" : "2000",
+      privateDir: true,
+      mount: bindSub,
+    },
+    uncertain,
+  ],
+  [
+    "unreadable maps with similar name",
+    { fault: "maps", user: String(process.getuid?.()), name: "ssh-agent-evil" },
+    uncertain,
+  ],
+  ["unreadable maps", { fault: "maps", user: String(process.getuid?.()) }, uncertain],
+  [
+    "allowlisted unreadable maps",
+    { fault: "maps", name: "ssh-agent", user: String(process.getuid?.()) },
+    idle,
+  ],
+  [
+    "private path unreadable maps",
+    {
+      fault: "maps",
+      user: process.getuid?.() === 2000 ? "2001" : "2000",
+      privateDir: true,
+      shared: true,
+    },
+    idle,
+  ],
+];
+for (const [name, fixture, reason] of cases)
+  void test(busy + "design " + name, async () => {
+    const row = await design(fixture);
+    assert.equal(row.reason, reason);
+    if (name.startsWith("22")) assert.match(row.next, /\/shared/u);
+  });
