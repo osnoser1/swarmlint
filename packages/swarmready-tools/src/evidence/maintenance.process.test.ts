@@ -520,6 +520,7 @@ void test("hung callback leaves uncached runs intact and uses cached activity", 
 
 for (const scenario of [
   "unlinked",
+  "unrelated cache",
   "moved pin",
   "unknown",
   "open",
@@ -570,6 +571,7 @@ for (const scenario of [
       created +
       {
         unlinked: 14,
+        "unrelated cache": 14,
         "moved pin": 14,
         unknown: 21,
         open: 24,
@@ -621,6 +623,10 @@ for (const scenario of [
       const preserved = (await store.prune({ apply: false })).issues;
       assert.deepEqual(preserved.map((i) => i.path).sort(), [dest, bad + ".invalid"].sort());
       for (const i of preserved) assert.match(i.message, /preserved/iu);
+    }
+    if (scenario === "unrelated cache") {
+      await store.withDurableRun({ producer: "test", pr: 7 }, async () => {});
+      writeFileSync(crPath(base, "pr-7"), "{");
     }
     const result = await store.verifyRef({
       version: 1,

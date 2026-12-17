@@ -728,7 +728,7 @@ Set `command` to the canonical invocation name, such as `swarmready evidence put
 | 1    | `EVIDENCE_IN_PROGRESS`            | An attempt already owns the key or a conflicting pending record.                        |
 | 1    | `EVIDENCE_RECOVERY_REQUIRED`      | A matching pending receipt belongs to a dead owner and requires a store reconciliation. |
 | 1    | `EVIDENCE_LOCK_TIMEOUT`           | A required lock could not be acquired within the operation's wait budget.               |
-| 1    | `EVIDENCE_RESOLVER_FAILED`        | An explicitly requested resolver cannot run and the operation cannot use its fallback.  |
+| 0    | `EVIDENCE_RESOLVER_FAILED`        | Report an issue and set `hasMore`. Defer affected runs without usable cache.            |
 | 1    | `EVIDENCE_DISK_HEADROOM`          | Physical admission test still fails after emergency reclaim.                            |
 | 1    | `EVIDENCE_CANCELLED`              | Caller aborted the operation.                                                           |
 | 1    | `EVIDENCE_PRODUCER_FAILED`        | Producer callback failed, optionally after diagnostics were committed.                  |

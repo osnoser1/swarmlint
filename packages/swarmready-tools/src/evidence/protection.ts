@@ -314,14 +314,13 @@ export function retention(ctx: Context, m: EvidenceManifestV2): Retention {
   for (const cr of entries(directory(base, "links", "change-request")).sort()) {
     const dir = directory(base, "links", "change-request", cr);
     if (dir === undefined) continue;
-    let c;
     try {
-      c = readCache(join(dir, ".cr-state.json"));
+      if (!readPointer(join(dir, m.runId + ".json"), m.runId, true)) continue;
+      const c = readCache(join(dir, ".cr-state.json"));
+      states.push(c ?? { state: "unknown", checkedAt: m.createdAt });
     } catch (e) {
       unreadable(e);
     }
-    if (!readPointer(join(dir, m.runId + ".json"), m.runId, true)) continue;
-    states.push(c ?? { state: "unknown", checkedAt: m.createdAt });
   }
   try {
     const { changeRequest, expiry } = schedule(base, m, config, Date.now(), states, false, active);
