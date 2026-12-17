@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { dirname, join, resolve } from "node:path";
 
 import { runCommand } from "../../tools/git.ts";
+import type { CommittedRun } from "./src/evidence/index.ts";
 
 export function evidenceSmoke(bin: string, project: string): void {
   const root = join(project, "evidence with % & '");
@@ -14,6 +15,7 @@ export function evidenceSmoke(bin: string, project: string): void {
     status = 0,
     alias = false,
     storeEnv = evidenceEnv,
+    cwd = project,
   ) {
     const result = runCommand(
       "env",
@@ -25,7 +27,7 @@ export function evidenceSmoke(bin: string, project: string): void {
         ...args,
         "--json",
       ],
-      project,
+      cwd,
     );
     assert.equal(result.status, status, command + " " + result.stdout + result.stderr);
     assert.equal(result.stderr, "");
@@ -227,4 +229,48 @@ export function evidenceSmoke(bin: string, project: string): void {
   const invalid = check("verify", [...scope, id], 1);
   assert.equal(invalid.error?.code, "EVIDENCE_INVALID_RUN");
   assert.equal(invalid.data?.valid, false);
+
+  const checkout = join(project, "checkout");
+  const nestedDir = join(checkout, "pkg");
+  mkdirSync(nestedDir, { recursive: true });
+  for (const args of [
+    ["init", "-q", "-b", "main"],
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "-q",
+      "--no-gpg-sign",
+      "--allow-empty",
+      "-m",
+      "Initial commit",
+    ],
+  ]) {
+    const git = runCommand("git", args, checkout);
+    assert.equal(git.status, 0, git.stderr);
+  }
+  writeFileSync(join(checkout, file), "root decoy");
+  writeFileSync(join(nestedDir, file), "subdirectory result");
+  const nested = check<CommittedRun>(
+    "put",
+    [file, "--producer", "test"],
+    0,
+    false,
+    evidenceEnv,
+    nestedDir,
+  ).data;
+  assert.ok(nested);
+  const storedPath = "pkg/" + file;
+  assert.deepEqual(
+    nested.manifest.files.map(({ path }) => path),
+    [storedPath],
+  );
+  assert.equal(
+    readFileSync(join(nested.directory, "files", storedPath), "utf8"),
+    "subdirectory result",
+  );
 }

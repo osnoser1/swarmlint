@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+
 import { parse, schema, usage } from "../evidence/cli-args.ts";
 import { openMetrics, schedule, snippet } from "../evidence/cli-print.ts";
 import type { MaintenanceIssue, PruneOptions, PutOptions, SizeOptions } from "../evidence/index.ts";
@@ -165,7 +167,8 @@ export async function run(args: string[]): Promise<unknown> {
           usage("Supply a JSON object for --extensions.");
         options.extensions = value as Record<string, unknown>;
       }
-      const data = await repo.putFiles(options, paths);
+      const inputs = has("base") || has("worktree") ? paths : paths.map((path) => resolve(path));
+      const data = await repo.putFiles(options, inputs);
       return new ToolResult(
         data,
         data.runId + " " + data.directory,

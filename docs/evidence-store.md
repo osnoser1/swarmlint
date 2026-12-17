@@ -652,6 +652,8 @@ schema
 
 Until configuration loading ships, the CLI supplies the core sensitivity policy and uses the store defaults with `AGENT_EVIDENCE_ROOT`. `swarmready evidence schema` returns the evidence tool schema. Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. `prune --print-schedule` prints a schedule without installing it. For example, `--resolver-cmd '["resolve-change-requests","--batch"]'` passes an argv array without shell interpretation. Run `prune` and `reconcile` in report-only mode unless `--apply` is present.
 
+When `put` runs from a checkout with neither `--base` nor `--worktree`, it resolves relative inputs from the current directory and records their paths relative to the checkout root. With `--worktree`, relative inputs resolve from that checkout's root by default. Use `--base <path>` to set both the input base and the root for recorded paths.
+
 List results by descending run ID. Default to 50 results, with integer limits from 1 to 500. The cursor is the last run ID returned if another page exists, or `null` at the end. Resume strictly below the cursor. Accept an ISO 8601 UTC timestamp or a positive integer with suffix `m`, `h`, or `d` for `--since`. Include runs at or after that instant.
 
 ### Results and errors
