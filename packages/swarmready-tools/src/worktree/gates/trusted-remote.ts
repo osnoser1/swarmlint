@@ -1,7 +1,10 @@
+import { resolve } from "node:path";
+
 import { shellQuote } from "../../shared/output.ts";
 import { advertisedRefs } from "../forge.ts";
 import type { Context, Failure, Gate } from "../gate.ts";
-import { inspectRemote, transportConfig } from "../git.ts";
+import { inspectRemote, transportConfig, remoteCommand } from "../git.ts";
+import { hasUserinfo } from "../remote-url.ts";
 
 function lines(bytes: Buffer) {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes).split("\n").filter(Boolean);
@@ -38,7 +41,7 @@ function commits({ entry, git }: Context) {
 
 function contains({ git, options }: Context, sha: string, tip: string) {
   try {
-    git(options.repo, ["merge-base", "--is-ancestor", sha, tip]);
+    git(options.repo, ["-c", "core.commitGraph=false", "merge-base", "--is-ancestor", sha, tip]);
     return true;
   } catch {
     return false;
@@ -65,6 +68,8 @@ async function verify(contexts: Context[]) {
             sha,
             lines(
               git(repo, [
+                "-c",
+                "core.commitGraph=false",
                 "for-each-ref",
                 "--contains=" + sha,
                 "--format=%(refname)%09%(objectname)",
@@ -83,7 +88,7 @@ async function verify(contexts: Context[]) {
   }
   const retries = new Map<string, Set<string>>();
   for (const [remote, url] of trustedRemotes ?? []) {
-    if (!needed.size || !/^[\w][\w.-]*$/u.test(remote)) continue;
+    if (hasUserinfo(url) || !needed.size || !/^[\w][\w.-]*$/u.test(remote)) continue;
     try {
       const names = transportConfig(repo, ["config", "--null", "--name-only", "--list"])
         .toString()
@@ -120,23 +125,26 @@ async function verify(contexts: Context[]) {
       // Protocol v2 can send the heads prefix (--heads is the portable
       // spelling of --branches). Git matches the exact patterns locally.
       const heads = patterns.every((p) => p.startsWith("refs/heads/"));
+      // Resolve local paths before leaving the repository. Transport URLs
+      // and host:path addresses already identify their own destination.
+      const target = /^[^/]+:/u.test(url) ? url : resolve(repo, url);
       const args = [
         "ls-remote",
         "--refs",
         ...(heads ? ["--heads"] : []),
         "--upload-pack=git-upload-pack",
         "--",
-        url,
+        target,
         ...patterns,
       ];
-      const next = gitRepo + " " + args.map(shellQuote).join(" ");
+      const next = remoteCommand(args);
       for (const { sha } of candidates) {
         const commands = retries.get(sha) ?? new Set<string>();
         commands.add(next);
         retries.set(sha, commands);
       }
       const advertised = advertisedRefs(
-        await (first.options.remoteLookup ?? inspectRemote)(repo, args, lookupTimeoutMs),
+        await (first.options.remoteLookup ?? inspectRemote)("/", args, lookupTimeoutMs),
       );
       for (const { sha, ref, tip } of candidates) {
         const current = advertised.get(ref);

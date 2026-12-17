@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   mkdtempSync,
   realpathSync,
@@ -11,13 +12,14 @@ import {
   statSync,
   readFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import type { Observation, Pull } from "./forge.ts";
 import type { Options } from "./gate.ts";
-import { inspectGit } from "./git.ts";
+import { inspectGit, remoteCommand } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
 const pending = "inspection-incomplete";
@@ -268,6 +270,8 @@ void test("WL-detached-trusted-remote", async (t) => {
   );
   assert.equal(f.commands.filter((a) => a.includes("ls-remote")).length, 1);
   const next = lookup(f);
+  assert.match(next, /git -C \/ .*ls-remote --refs --heads --upload-pack=git-upload-pack -- /u);
+  assert.ok(next.includes("credential.helper="));
   f.server("update-ref", "-d", "refs/heads/topic");
   assert.equal((await f.row()).next, next);
   assert.equal(f.main("rev-parse", "origin/topic"), f.head);
@@ -423,14 +427,15 @@ void test("WL-detached-trusted-remote custom and overlapping fetch destinations"
 });
 
 function lookup(f: ReturnType<typeof fixture>, branch = "topic") {
-  return (
-    "git -C " +
-    f.repo +
-    " ls-remote --refs --heads --upload-pack=git-upload-pack -- " +
-    f.remote +
-    " refs/heads/" +
-    branch
-  );
+  return remoteCommand([
+    "ls-remote",
+    "--refs",
+    "--heads",
+    "--upload-pack=git-upload-pack",
+    "--",
+    f.remote,
+    "refs/heads/" + branch,
+  ]);
 }
 for (const kind of ["grafts", "replace"]) {
   void test("WL-local-only-commit ignores " + kind, async (t) => {
@@ -525,6 +530,20 @@ void test("WL-incomplete-forge-response GitHub private refs, capped labels and d
     if (upstream === null)
       assert.equal(queries[2]?.includes("repos/org/project/git/ref/pull/7/head"), true);
   }
+  for (const response of ["{", "null", "{}", '[{"ref":"refs/heads/topic"}]', "[]"]) {
+    f.options.forge = github(
+      repository,
+      500,
+      10,
+      () => 100,
+      async (args) => {
+        if (args[0] === "pr") return JSON.stringify([row]);
+        if (args[3]?.includes("matching-refs") === true) return response;
+        return JSON.stringify({ ref: "refs/pull/8/head", object: target });
+      },
+    );
+    assert.equal(await f.reason(), "unknown-pr");
+  }
   f.options.forge = github(
     repository,
     500,
@@ -539,6 +558,12 @@ void test("WL-incomplete-forge-response GitHub private refs, capped labels and d
     (await f.row()).next,
     "gh api --hostname github.com repos/org/project/git/matching-refs/heads/topic",
   );
+  f.options.forge.lookup = () => ({
+    ...f.observation,
+    upstream: "unknown",
+    next: "git ls-remote https://" + "fixture:dummy" + "@example.org/project",
+  });
+  assert.doesNotMatch((await f.row()).next, /fixture:dummy/u);
 });
 void test("WL-clean-idle bounds concurrent forge queries", async (t) => {
   const f = fixture(t);
@@ -613,8 +638,14 @@ exit 1
       "#!/bin/sh\necho " + name + ' >> "' + marker + '"\nexit 1\n',
       { mode: 0o755 },
     );
-  f.main("config", "credential.helper", join(f.root, "helper"));
-  f.main("config", "core.askPass", join(f.root, "askpass"));
+  writeFileSync(
+    join(f.root, ".gitconfig"),
+    "[credential]\n helper = " +
+      join(f.root, "helper") +
+      "\n[core]\n askPass = " +
+      join(f.root, "askpass") +
+      "\n",
+  );
   f.main("remote", "set-url", "origin", "fixture::repo");
   f.options.trustedRemotes = new Map([["origin", "fixture::repo"]]);
   assert.equal(await f.reason(), "unpublished-commit");
@@ -652,4 +683,226 @@ wait
   }
   if (!state.startsWith("Z")) process.kill(pid, "SIGKILL");
   assert.match(state, /^Z/u);
+});
+
+void test("WL-detached-untrusted-remote ignores a remote named after the allowed URL", async (t) => {
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  f.checkoutGit("commit", "--allow-empty", "-m", "unpublished");
+  const x = f.checkoutGit("rev-parse", "HEAD");
+  const url = "file://" + f.remote;
+  f.main("remote", "set-url", "origin", url);
+  f.main("branch", "forged", x);
+  f.main("update-ref", "refs/remotes/origin/forged", x);
+  f.main("config", "remote." + url + ".url", f.repo);
+  f.options.trustedRemotes = new Map([["origin", url]]);
+  assert.throws(() => f.server("cat-file", "-e", x));
+  assert.equal(await f.reason(), "unpublished-commit");
+  assert.equal(f.commands.filter((a) => a.includes("ls-remote")).length, 1);
+});
+for (const status of [200, 401]) {
+  void test("WL-detached-trusted-remote get-only helper HTTP " + status, async (t) => {
+    const f = fixture(t);
+    f.checkoutGit("switch", "--detach");
+    let authenticated = false;
+    const server = createServer((req, res) => {
+      if (req.headers.authorization !== undefined) authenticated = true;
+      if (!authenticated || status === 401) {
+        res.writeHead(401, { "WWW-Authenticate": 'Basic realm="fixture"' });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end(f.head + "\trefs/heads/topic\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => {
+      server.close();
+    });
+    const address = server.address();
+    assert.ok(address !== null && typeof address !== "string");
+    const host = "127.0.0.1:" + address.port,
+      url = "http://" + host + "/repo";
+    process.env.NO_PROXY = "127.0.0.1";
+    process.env.no_proxy = "127.0.0.1";
+    const file = join(f.root, ".git-credentials"),
+      log = join(f.root, "actions");
+    writeFileSync(file, "http://" + "fixture:dummy" + "@" + host + "\n", { mode: 0o600 });
+    const helper = join(f.root, "record");
+    writeFileSync(helper, '#!/bin/sh\necho "$1" >> "' + log + '"\n', { mode: 0o755 });
+    writeFileSync(
+      join(f.root, ".gitconfig"),
+      "[credential]\n helper = " + helper + "\n helper = store\n",
+    );
+    const before = readFileSync(file),
+      stat = statSync(file, { bigint: true });
+    f.main("remote", "set-url", "origin", url);
+    f.options.trustedRemotes = new Map([["origin", url]]);
+    const result = await f.reason();
+    assert.equal(authenticated, true);
+    assert.deepEqual(readFileSync(file), before);
+    assert.equal(statSync(file, { bigint: true }).ino, stat.ino);
+    assert.equal(statSync(file, { bigint: true }).mtimeNs, stat.mtimeNs);
+    assert.equal(readFileSync(log, "utf8"), "get\n");
+    assert.equal(result, status === 200 ? pending : "unpublished-commit");
+  });
+}
+
+void test("WL-detached-trusted-remote deadline with an escaped stdout writer", async (t) => {
+  const f = fixture(t);
+  const { inspectRemote } = await import("./git.ts");
+  const marker = join(f.root, "writer");
+  process.env.PATH = f.root + ":" + process.env.PATH;
+  writeFileSync(
+    join(f.root, "git"),
+    `#!${process.execPath}
+const {spawn}=require("node:child_process");
+const child=spawn("sleep",["5"],{detached:true,stdio:["ignore","inherit","ignore"]});
+require("node:fs").writeFileSync(${JSON.stringify(marker)},String(child.pid));
+`,
+    { mode: 0o755 },
+  );
+  try {
+    await assert.rejects(
+      () => inspectRemote("/", ["ls-remote", "--refs", f.remote], 600),
+      /timeout/u,
+    );
+    // The escaped writer must still be alive when the transport rejects.
+    const writer = readFileSync(marker, "utf8");
+    assert.doesNotMatch(
+      execFileSync("ps", ["-o", "stat=", "-p", writer], { encoding: "utf8" }).trim(),
+      /^Z/u,
+    );
+  } finally {
+    const pid = Number(readFileSync(marker, "utf8"));
+    assert.ok(pid > 1);
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+});
+void test("publication rejects URL userinfo without echoing it", async (t) => {
+  const { parseOptions } = await import("../tools/worktree.ts");
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  for (const user of ["fixture", "fixture:dummy", ":dummy", "fixture%40name:dummy"]) {
+    const url = "https://" + user + "@example.org/project";
+    assert.throws(
+      () => parseOptions(["--trusted-remote", "mirror=" + url]),
+      (err: unknown) => {
+        const message = String(err) + " " + JSON.stringify(err);
+        assert.match(message, /mirror/u);
+        assert.match(message, /credential helper/u);
+        assert.ok(!message.includes(user + "@"));
+        assert.ok(!message.includes("example.org"));
+        return true;
+      },
+    );
+    f.main("remote", "set-url", "origin", url);
+    f.options.trustedRemotes = new Map([["origin", url]]);
+    let called = false;
+    f.options.remoteLookup = async () => {
+      called = true;
+      throw new Error("unavailable");
+    };
+    assert.ok(!JSON.stringify(await f.row()).includes(url));
+    assert.equal(called, false);
+  }
+});
+void test("WL-detached-trusted-remote disables commit graphs on both ancestry checks", async (t) => {
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  f.server("update-ref", "refs/heads/topic", f.base);
+  assert.equal(await f.reason(), "unpublished-commit");
+  for (const command of ["for-each-ref", "merge-base"]) {
+    const args = f.commands.find(
+      (a) =>
+        a.includes(command) &&
+        (command === "merge-base" || a.some((x) => x.startsWith("--contains="))),
+    );
+    assert.deepEqual(args?.slice(0, 2), ["-c", "core.commitGraph=false"]);
+  }
+});
+void test("WL-incomplete-forge-response GitHub keeps the caller configuration and disables prompts", async (t) => {
+  const f = fixture(t);
+  const { inspectGithub } = await import("./git.ts");
+  writeFileSync(join(f.root, ".gitconfig"), "[fixture]\n value = ambient\n");
+  assert.throws(() => inspectGit(f.repo, ["config", "--get", "fixture.value"]));
+  process.env.XDG_CONFIG_HOME = join(f.root, "xdg");
+  process.env.PATH = f.root + ":" + process.env.PATH;
+  writeFileSync(
+    join(f.root, "gh"),
+    '#!/bin/sh\necho "$HOME:$XDG_CONFIG_HOME:$GH_PROMPT_DISABLED"\n',
+    { mode: 0o755 },
+  );
+  assert.equal(
+    (await inspectGithub(["version"], 2000)).trim(),
+    f.root + ":" + join(f.root, "xdg") + ":1",
+  );
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  void test("WL-incomplete-forge-response CLI stops transports on " + signal, async (t) => {
+    const f = fixture(t);
+    const marker = join(f.root, "group");
+    writeFileSync(
+      join(f.root, "gh"),
+      `#!/bin/sh
+echo $$ > "${marker}"
+kill -${signal.slice(3)} "$PPID"
+exec sleep 60
+`,
+      { mode: 0o755 },
+    );
+    const cli = spawn(
+      process.execPath,
+      [
+        join(import.meta.dirname, "../cli.ts"),
+        "worktree",
+        "inventory",
+        "--default-branch",
+        "main",
+        "--github-repo",
+        repository,
+      ],
+      {
+        cwd: f.repo,
+        env: { ...process.env, PATH: f.root + ":" + process.env.PATH },
+        stdio: "ignore",
+        timeout: 5000,
+      },
+    );
+    await once(cli, "exit");
+    const pid = Number(readFileSync(marker, "utf8"));
+    assert.ok(pid > 1);
+    assert.equal(cli.signalCode, signal);
+    let state = "";
+    try {
+      state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+    } catch {
+      return;
+    }
+    if (!state.startsWith("Z")) process.kill(pid, "SIGKILL");
+    assert.match(state, /^Z/u);
+  });
+}
+void test("WL-incomplete-forge-response rejects excess output and failed commands", async (t) => {
+  const f = fixture(t);
+  const { inspectGithub } = await import("./git.ts");
+  process.env.PATH = f.root + ":" + process.env.PATH;
+  const path = join(f.root, "gh");
+  writeFileSync(path, "#!/bin/sh\necho '[]'\nexit 1\n", { mode: 0o755 });
+  await assert.rejects(() => inspectGithub(["version"], 2000), /failed/u);
+  writeFileSync(path, "#!/bin/sh\nexec head -c 16777217 /dev/zero\n");
+  await assert.rejects(() => inspectGithub(["version"], 5000), /output limit/u);
+});
+void test("WL-detached-trusted-remote keeps relative URLs anchored to the original repository", async (t) => {
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  f.main("remote", "set-url", "origin", "../server");
+  f.options.trustedRemotes = new Map([["origin", "../server"]]);
+  assert.equal(await f.reason(), pending);
+  assert.equal(f.commands.find((args) => args.includes("ls-remote"))?.includes(f.remote), true);
 });
