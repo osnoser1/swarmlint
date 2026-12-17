@@ -11,6 +11,7 @@ function decode(raw: string) {
   return { valid, value: valid ? value : "bytes:" + bytes.toString("hex") };
 }
 
+// Decode the listing and inspect its checkout pointers for shared administration.
 export function registrations(bytes: Buffer): Registration[] {
   const names = new Map<string, number>();
   const entries = bytes

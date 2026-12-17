@@ -77,7 +77,7 @@ function fixture(t: TestContext, gitConfig: string[] = []) {
   return { repo, root, topic, git, cli, list, rows, reason };
 }
 
-function snapshot(...dirs: string[]) {
+function metadataSnapshot(...dirs: string[]) {
   return dirs.flatMap((dir) =>
     [dir, ...readdirSync(dir, { recursive: true, encoding: "utf8" }).map((p) => join(dir, p))]
       .sort()
@@ -125,20 +125,29 @@ void test("WL-protected-checkout", (t) => {
 void test("WL-worktree-lock", (t) => {
   const { repo, topic, git, rows } = fixture(t);
 
-  const unlocked = snapshot(repo, topic);
+  const snapshot = () =>
+    [repo, topic].flatMap((dir) =>
+      [dir, ...readdirSync(dir, { recursive: true, encoding: "utf8" }).map((p) => join(dir, p))]
+        .sort()
+        .map((path) => {
+          const { mtimeNs, ctimeNs, ino } = lstatSync(path, { bigint: true });
+          return [path, mtimeNs, ctimeNs, ino];
+        }),
+    );
+  const unlocked = snapshot();
   assert.equal(rows()[1]?.reason, "inspection-incomplete");
-  assert.deepEqual(snapshot(repo, topic), unlocked);
+  assert.deepEqual(snapshot(), unlocked);
   git("worktree", "lock", topic);
-  const plain = snapshot(repo, topic);
+  const plain = snapshot();
   assert.equal(rows()[1]?.reason, "worktree-lock");
-  assert.deepEqual(snapshot(repo, topic), plain);
+  assert.deepEqual(snapshot(), plain);
   git("worktree", "unlock", topic);
   git("worktree", "lock", "--reason", "still busy", topic);
-  const before = snapshot(repo, topic);
+  const before = snapshot();
   const locked = rows()[1];
   assert.equal(locked?.reason, "worktree-lock");
   assert.match(locked.next, /worktree list --porcelain/u);
-  assert.deepEqual(snapshot(repo, topic), before);
+  assert.deepEqual(snapshot(), before);
   assert.match(git("worktree", "list", "--porcelain"), /locked still busy/u);
 });
 
@@ -187,17 +196,29 @@ void test("WL-unreadable-git-identity", async (t) => {
   const other = join(root, "other");
   git("worktree", "add", "--detach", other);
   writeFileSync(pointer, readFileSync(join(other, ".git")));
-  const before = snapshot(repo, topic, other);
+  const before = metadataSnapshot(repo, topic, other);
   const swapped = rows();
   assert.equal(swapped.find((row) => row.path === topic)?.reason, "unreadable-git-identity");
   assert.equal(swapped.find((row) => row.path === other)?.reason, "unreadable-git-identity");
-  assert.deepEqual(snapshot(repo, topic, other), before);
+  assert.deepEqual(metadataSnapshot(repo, topic, other), before);
   git("worktree", "lock", topic);
   const locked = rows();
   assert.equal(locked.find((row) => row.path === topic)?.reason, "worktree-lock");
   assert.equal(locked.find((row) => row.path === other)?.reason, "unreadable-git-identity");
   git("worktree", "unlock", topic);
   renameSync(saved, pointer);
+
+  const otherPointer = join(other, ".git");
+  const originalOther = readFileSync(otherPointer);
+  writeFileSync(otherPointer, readFileSync(pointer));
+  const reverseSwap = rows().filter((row) => row.path !== repo);
+  assert.deepEqual(
+    reverseSwap.map((row) => row.path),
+    [topic, other],
+  );
+  for (const row of reverseSwap) assert.equal(row.reason, "unreadable-git-identity");
+  writeFileSync(otherPointer, originalOther);
+
   const { inventory } = await import("./inventory.ts");
   const { inspectGit } = await import("./git.ts");
   for (const fault of ["timeout", "head"]) {
@@ -216,6 +237,52 @@ void test("WL-unreadable-git-identity", async (t) => {
   }
   assert.ok(existsSync(pointer) && existsSync(other));
   assert.equal(git("worktree", "list").split("\n").length, 3);
+});
+
+for (const form of ["symlink to gitfile", "symlink to admin", "CRLF", "multiple newlines"]) {
+  void test("WL-unreadable-git-identity detects a shared admin through " + form, (t) => {
+    const { repo, root, topic, git, rows } = fixture(t);
+    const other = join(root, "other");
+    git("worktree", "add", "--detach", other);
+    const admin = git("-C", other, "rev-parse", "--absolute-git-dir");
+    const pointer = join(topic, ".git");
+    rmSync(pointer);
+    if (form === "symlink to gitfile") symlinkSync(join(other, ".git"), pointer);
+    else if (form === "symlink to admin") symlinkSync(admin, pointer);
+    else writeFileSync(pointer, "gitdir: " + admin + (form === "CRLF" ? "\r\n" : "\n\n"));
+
+    assert.equal(git("-C", topic, "rev-parse", "--absolute-git-dir"), admin);
+    const linked = rows().filter((row) => row.path !== repo);
+    assert.equal(linked.length, 2);
+    for (const row of linked) assert.equal(row.reason, "unreadable-git-identity");
+  });
+}
+
+void test("WL-unreadable-git-identity detects a shared admin from a non-UTF-8 checkout", (t) => {
+  // capability: This fixture needs a filesystem that preserves non-UTF-8 filenames.
+  if (process.platform !== "linux") {
+    t.skip("This fixture requires Linux support for non-UTF-8 filenames");
+    return;
+  }
+  const { repo, root, topic, git, rows } = fixture(t);
+  const other = join(root, "other");
+  git("worktree", "add", "--detach", other);
+  const path = Buffer.concat([Buffer.from(join(root, "bytes")), Buffer.from([255, 10])]);
+  const pointer = Buffer.concat([path, Buffer.from("/.git")]);
+  renameSync(topic, path);
+  writeFileSync(
+    join(repo, ".git", "worktrees", "child", "gitdir"),
+    Buffer.concat([pointer, Buffer.from("\n")]),
+  );
+  writeFileSync(pointer, "gitdir: ../repo/.git/worktrees/other\n");
+
+  const linked = rows().filter((row) => row.path !== repo);
+  assert.equal(linked.length, 2);
+  assert.equal(
+    linked.find((row) => row.path === "bytes:" + path.toString("hex"))?.reason,
+    "non-utf8-registration",
+  );
+  assert.equal(linked.find((row) => row.path === other)?.reason, "unreadable-git-identity");
 });
 
 void test("WL-non-utf8-registration", (t) => {
@@ -320,7 +387,7 @@ for (const variant of ["swap", "alias"]) {
         const entry = registrations(listed).find((row) => row.path === topic);
         assert.ok(entry);
         const common = join(repo, ".git");
-        assert.equal(verified(entry, topic, common, inspectGit), true);
+        assert.ok(verified(entry, topic, common, inspectGit));
         writeFileSync(join(topic, ".git"), readFileSync(join(other, ".git")));
         // Check the back-pointer independently of the inventory's shared-admin guard.
         assert.equal(verified(entry, topic, common, inspectGit), false);
