@@ -7,6 +7,7 @@ import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { inspectGit } from "./git.ts";
 import { canonicalCheckout } from "./identity.ts";
 import { registrations, type Registration } from "./registrations.ts";
+import { hasUserinfo } from "./remote-url.ts";
 
 export function contract(): {
   version: number;
@@ -113,6 +114,7 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
   return contexts.map((context) => {
     const { id, path, head, branch } = context.entry;
     const failure = failures.get(context);
+    const next = failure?.next ?? "swarmready worktree contract --json";
     return {
       id,
       path,
@@ -120,7 +122,7 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
       branch,
       verdict: "keep",
       reason: failure?.reason ?? "inspection-incomplete",
-      next: failure?.next ?? "swarmready worktree contract --json",
+      next: hasUserinfo(next) ? "swarmready help worktree" : next,
     };
   });
 }

@@ -3,7 +3,9 @@ import { resolve } from "node:path";
 import { ToolError } from "../shared/output.ts";
 import { github } from "../worktree/forge.ts";
 import type { Options } from "../worktree/gate.ts";
+import { protectTransports } from "../worktree/git.ts";
 import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
+import { hasUserinfo } from "../worktree/remote-url.ts";
 
 export const schema = {
   name: "worktree",
@@ -42,6 +44,7 @@ export function parseOptions(args: string[]): Options {
     const flag = args[i],
       value = args[i + 1];
     if (value === undefined || value === "" || value.startsWith("--")) usage();
+    if (flag !== "--trusted-remote" && hasUserinfo(value)) usage();
     if (flag === "--repo-dir") options.repo = resolve(cwd, value);
     else if (flag === "--default-branch") options.defaultBranch = value;
     else if (flag === "--protected-ref") options.refs.push(value);
@@ -62,6 +65,12 @@ export function parseOptions(args: string[]): Options {
         options.trustedRemotes.has(name)
       )
         usage();
+      if (hasUserinfo(url))
+        throw new ToolError(
+          "WORKTREE_USAGE",
+          "Remote " + name + " contains user information.",
+          "Pass a URL without user information and configure a credential helper.",
+        );
       options.trustedRemotes.set(name, url);
     } else if (flag === "--forge-max-age-ms" || flag === "--lookup-timeout-ms") {
       if (!/^[1-9]\d*$/u.test(value) || Number(value) > 2147483647) usage();
@@ -81,7 +90,12 @@ export async function run([command, ...args]: string[], json = true): Promise<un
   checkIndex();
   if (command === "contract" && !args.length) return contract();
   if (command !== "inventory") usage();
-  const rows = await inventory(parseOptions(args));
-  if (json) return rows;
-  return rows.map((row) => [row.verdict, row.id, row.reason, row.next].join(" "));
+  const cleanup = protectTransports();
+  try {
+    const rows = await inventory(parseOptions(args));
+    if (json) return rows;
+    return rows.map((row) => [row.verdict, row.id, row.reason, row.next].join(" "));
+  } finally {
+    cleanup();
+  }
 }
