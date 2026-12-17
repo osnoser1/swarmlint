@@ -27,7 +27,7 @@ import {
 } from "../test/worktree-process.ts";
 import type { Observation, Pull } from "./forge.ts";
 import type { Options } from "./gate.ts";
-import { gitProgram, requireProgram } from "./git-program.ts";
+import { gitProgram, programPath, requireProgram, type ResolvedProgram } from "./git-program.ts";
 import { inspectGit as readWithProgram, remoteCommand } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
@@ -190,7 +190,7 @@ void test("WL-unreadable-git-identity keeps the selected Git for sparse index an
       "#!/bin/sh\nprintf '%s\\n' \"$*\" >>" +
         shellQuote(join(bin, "calls")) +
         "\nexec " +
-        shellQuote(real) +
+        shellQuote(programPath(real)) +
         ' "$@"\n',
       { mode: 0o755 },
     );
@@ -1461,4 +1461,39 @@ void test("WL-incomplete-forge-response keeps a terminal PR without both identit
     );
     assert.equal(await f.reason(), "unknown-pr");
   }
+});
+
+void test("WL-untracked-files inventory ignores a second Git on PATH after selection", async (t) => {
+  const f = fixture(t);
+  const original = process.env.PATH ?? "";
+  const marker = join(f.root, "called");
+  writeFileSync(join(f.topic, "untracked"), "keep");
+  writeFileSync(join(f.root, "git"), "#!/bin/sh\n: > " + shellQuote(marker) + "\nexit 1\n", {
+    mode: 0o755,
+  });
+  try {
+    const rows = await inventory({
+      ...f.options,
+      get repo() {
+        process.env.PATH = f.root + ":" + original;
+        return f.repo;
+      },
+    });
+    assert.equal(rows.find(({ path }) => path === f.topic)?.reason, "untracked-files");
+    assert.throws(() => readFileSync(marker), { code: "ENOENT" });
+  } finally {
+    process.env.PATH = original;
+  }
+});
+
+void test("a cast cannot issue a Git program", () => {
+  assert.throws(
+    () => readWithProgram("git" as unknown as ResolvedProgram, "/", ["--version"]),
+    /resolver-issued/u,
+  );
+});
+
+void test("copying a resolved program does not copy its registration", () => {
+  const copy = { ...requireProgram(gitProgram()) };
+  assert.throws(() => readWithProgram(copy, "/", ["--version"]), /resolver-issued/u);
 });

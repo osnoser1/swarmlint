@@ -8,7 +8,7 @@ import {
 import { dirname, isAbsolute } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
-import { inspectionPath, shellProgram, type ResolvedProgram } from "./git-program.ts";
+import { inspectionPath, programPath, shellProgram, type ResolvedProgram } from "./git-program.ts";
 
 const settings = [
   "--no-optional-locks",
@@ -118,7 +118,18 @@ export function discoverGit(
   if (program !== undefined) return inspectGit(program, repo, args);
   // Enumerate registrations with the caller's Git when the selection could
   // not be confirmed. Start lookup in the caller's cwd, even with --repo-dir.
-  return readGit(undefined, caller, ["-C", repo, ...args], "", false);
+  return discoverUnconfirmed(caller, repo, args);
+}
+
+function discoverUnconfirmed(caller: string, repo: string, args: string[]): Buffer {
+  return execFileSync("git", [...settings, ...checkoutSettings, "-C", repo, ...args], {
+    cwd: caller,
+    timeout: 2000,
+    maxBuffer: limit,
+    input: "",
+    stdio: ["pipe", "pipe", "pipe"],
+    env: environment(false),
+  });
 }
 
 // The parent of a physical checkout. Git splits the variable on colons.
@@ -151,14 +162,18 @@ export function superviseNode(
   data: string[],
   timeout = 2000,
 ): Supervised {
-  return spawnSync(shellProgram(), ["-c", supervisor, "sr1", node, "-e", source, "--", ...data], {
-    cwd: "/",
-    env: { LC_ALL: "C" },
-    timeout,
-    killSignal: "SIGTERM",
-    maxBuffer: limit,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  return spawnSync(
+    programPath(shellProgram()),
+    ["-c", supervisor, "sr1", programPath(node), "-e", source, "--", ...data],
+    {
+      cwd: "/",
+      env: { LC_ALL: "C" },
+      timeout,
+      killSignal: "SIGTERM",
+      maxBuffer: limit,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
 }
 
 export function superviseIdentity(
@@ -167,7 +182,7 @@ export function superviseIdentity(
   source: string,
   data: string[],
 ): Supervised {
-  return superviseNode(node, source, [Buffer.from(git).toString("hex"), ...data]);
+  return superviseNode(node, source, [Buffer.from(programPath(git)).toString("hex"), ...data]);
 }
 
 // This prelude runs in the supervised worker. Its caller decodes and checks
@@ -184,14 +199,14 @@ export function transportConfig(program: ResolvedProgram, cwd: string, args: str
 }
 
 function readGit(
-  program: ResolvedProgram | undefined,
+  program: ResolvedProgram,
   cwd: string,
   args: string[],
   input: string,
   transport: boolean,
   ceiling?: string,
 ) {
-  return execFileSync(program ?? "git", [...settings, ...checkoutSettings, ...args], {
+  return execFileSync(programPath(program), [...settings, ...checkoutSettings, ...args], {
     cwd,
     timeout: 2000,
     maxBuffer: limit,
@@ -245,7 +260,7 @@ function transport(
   env: NodeJS.ProcessEnv,
 ): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(programPath(command), args, {
       cwd,
       env,
       detached: true,
@@ -330,12 +345,18 @@ export function inspectRemote(
   args: string[],
   timeout: number,
 ): Promise<Buffer> {
-  return transport(program, [...settings, ...remoteSettings(program), ...args], cwd, timeout, {
-    ...callerEnvironment(),
-    GIT_OPTIONAL_LOCKS: "0",
-    GIT_NO_LAZY_FETCH: "1",
-    ...transportSettings,
-  });
+  return transport(
+    program,
+    [...settings, ...remoteSettings(programPath(program)), ...args],
+    cwd,
+    timeout,
+    {
+      ...callerEnvironment(),
+      GIT_OPTIONAL_LOCKS: "0",
+      GIT_NO_LAZY_FETCH: "1",
+      ...transportSettings,
+    },
+  );
 }
 export async function inspectGithub(
   program: ResolvedProgram,
@@ -359,7 +380,7 @@ export function observe(
   args: string[],
   timeout: number,
 ): { pid: number; output: string } {
-  const result = spawnSync(exe, args, {
+  const result = spawnSync(programPath(exe), args, {
     killSignal: "SIGKILL",
     timeout,
     stdio: ["ignore", "pipe", "ignore"],
@@ -382,6 +403,14 @@ export function launchObserver(
 ): ChildProcess {
   const env = { LC_ALL: "C", PATH: inspectionPath };
   if (output === "pipe")
-    return spawn(executable, args, { cwd: "/", env, stdio: ["ignore", "pipe", "ignore"] });
-  return spawn(executable, args, { cwd: "/", env, stdio: ["ignore", output, "ignore"] });
+    return spawn(programPath(executable), args, {
+      cwd: "/",
+      env,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  return spawn(programPath(executable), args, {
+    cwd: "/",
+    env,
+    stdio: ["ignore", output, "ignore"],
+  });
 }

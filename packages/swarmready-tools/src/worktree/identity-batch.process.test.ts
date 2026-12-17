@@ -13,7 +13,7 @@ import {
   type SpawnSyncOptions,
   type SpawnSyncReturns,
 } from "../test/worktree-process.ts";
-import { nodeProgram, requireProgram } from "./git-program.ts";
+import { nodeProgram, programPath, requireProgram } from "./git-program.ts";
 import { inspectGit, superviseNode } from "./git.ts";
 import {
   classifyAll,
@@ -30,7 +30,7 @@ import type { Registration } from "./registrations.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const hex = (path: string | Buffer) => Buffer.from(path).toString("hex");
-const program = gitProgram() ?? "";
+const program = programPath(requireProgram(gitProgram()));
 
 // Checkout a reaches checkout b's admin through a .git symlink to b's gitfile.
 function fixture(t: TestContext) {

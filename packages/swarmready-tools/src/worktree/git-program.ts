@@ -1,14 +1,27 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 
-declare const resolved: unique symbol;
-export type ResolvedProgram = string & { readonly [resolved]: true };
+const resolved = Symbol("resolved");
+export type ResolvedProgram = { readonly [resolved]: true };
+const programs = new WeakMap<ResolvedProgram, string>();
+
+function issue(path: string): ResolvedProgram {
+  const handle = Object.freeze({ [resolved]: true } as const);
+  programs.set(handle, path);
+  return handle;
+}
+
+export function programPath(program: ResolvedProgram): string {
+  const path = programs.get(program);
+  if (path === undefined) throw new Error("Use a resolver-issued program.");
+  return path;
+}
 
 function absoluteProgram(path: string): ResolvedProgram | undefined {
   if (!isAbsolute(path)) return undefined;
   try {
     accessSync(path, constants.X_OK);
-    return statSync(path).isFile() ? (path as ResolvedProgram) : undefined;
+    return statSync(path).isFile() ? issue(path) : undefined;
   } catch {
     return undefined;
   }
@@ -40,7 +53,7 @@ export const inspectionPath = "/usr/bin:/bin";
 // search PATH for the runtime or add a filesystem probe before supervision.
 export function runtimeProgram(): ResolvedProgram {
   if (!isAbsolute(process.execPath)) throw new Error("Use an absolute runtime path.");
-  return process.execPath as ResolvedProgram;
+  return issue(process.execPath);
 }
 
 export function nodeProgram(): ResolvedProgram | undefined {

@@ -1,33 +1,136 @@
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { parseSync, Visitor, type Node } from "oxc-parser";
 
 import { repositoryRoot, runCommand } from "../git.ts";
 
-const test = "packages/swarmready-tools/src/worktree/git-program.types.test.ts";
-const tsrs = fileURLToPath(new URL("../../node_modules/tsrs/bin/tsrs", import.meta.url));
-const result = runCommand(
-  process.execPath,
-  [
-    tsrs,
-    "--ignoreConfig",
-    "--noEmit",
-    "--strict",
-    "--skipLibCheck",
-    "--target",
-    "ESNext",
-    "--module",
-    "NodeNext",
-    "--allowImportingTsExtensions",
-    "--types",
-    "node",
-    test,
-  ],
-  repositoryRoot(),
-);
-if (result.status !== 0) {
-  for (const problem of (result.stdout + result.stderr).trim().split("\n")) {
-    console.error(
-      `${test}:1: swarmready-lint(worktree-program): ${problem} Use resolver-issued programs for worktree process launches.`,
+const src = "packages/swarmready-tools/src";
+const launcher = "worktree/git.ts";
+const loaders = new Set(["createRequire", "getBuiltinModule", "binding", "Bun"]);
+
+// Follow local imports, including barrels outside worktree/. The parser links
+// named imports exported under a different name back to their source module.
+export function checkProgramImports(files: ReadonlyMap<string, string>): string[] {
+  const problems = new Set<string>();
+  const reachable = new Set<string>();
+  const dependencies = new Map<string, Set<string>>();
+  const reports = new Map<string, Set<number>>();
+  for (const [file, source] of files) {
+    if (file.endsWith(".test.ts") || file.startsWith("test/")) continue;
+    if (file.startsWith("worktree/") || file === "tools/worktree.ts") reachable.add(file);
+    const parsed = parseSync(file, source);
+    const offsets = new Set<number>();
+    reports.set(file, offsets);
+    const imports = new Set<string>();
+    dependencies.set(file, imports);
+    const launchers = new Set<string>();
+    function dependency(name: string, start: number, exported: boolean) {
+      const target = name.startsWith(".")
+        ? fileURLToPath(new URL(name, "file:///" + file)).slice(1)
+        : name;
+      const child = target === "child_process" || target === "node:child_process";
+      const spawn = child || target === launcher;
+      if (exported && spawn) report(file, source, start);
+      else if (
+        (child && file !== launcher) ||
+        target.startsWith("test/") ||
+        target.endsWith(".test.ts") ||
+        target === "shared/process.ts" ||
+        target === "shared/git.ts"
+      )
+        offsets.add(start);
+      else if (files.has(target)) imports.add(target);
+      return spawn;
+    }
+    for (const { moduleRequest, entries } of parsed.module.staticImports)
+      if (dependency(moduleRequest.value, moduleRequest.start, false))
+        for (const entry of entries) launchers.add(entry.localName.value);
+    for (const { entries } of parsed.module.staticExports)
+      for (const { moduleRequest, localName, start } of entries)
+        if (moduleRequest) dependency(moduleRequest.value, moduleRequest.start, true);
+        else if (localName.name !== null && launchers.has(localName.name))
+          report(file, source, start);
+    function checkKey(key: Node) {
+      const name =
+        key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : undefined;
+      if (typeof name === "string" && loaders.has(name)) offsets.add(key.start);
+    }
+    new Visitor({
+      ImportExpression({ source }) {
+        if (source.type === "Literal" && typeof source.value === "string")
+          dependency(source.value, source.start, false);
+        else offsets.add(source.start);
+      },
+      ImportSpecifier({ imported }) {
+        checkKey(imported);
+      },
+      MemberExpression({ property }) {
+        checkKey(property);
+      },
+      Property({ key }) {
+        checkKey(key);
+      },
+      TSAsExpression({ typeAnnotation: type }) {
+        if (
+          type.type === "TSTypeReference" &&
+          type.typeName.type === "Identifier" &&
+          type.typeName.name === "ResolvedProgram"
+        )
+          offsets.add(type.start);
+      },
+    }).visit(parsed.program);
+  }
+  for (const file of reachable) {
+    for (const target of dependencies.get(file) ?? []) reachable.add(target);
+    for (const start of reports.get(file) ?? []) report(file, files.get(file) ?? "", start);
+  }
+  function report(file: string, source: string, start: number) {
+    const line = source.slice(0, start).split("\n").length;
+    problems.add(
+      `${src}/${file}:${line}: swarmready-lint(worktree-program): Import launchers directly from worktree/git.ts and pass resolver-issued programs.`,
     );
   }
-  process.exitCode = 1;
+  return [...problems].sort();
+}
+
+if (import.meta.main) {
+  const files = new Map(
+    globSync("**/*.ts", { cwd: src })
+      .filter((file) => !file.endsWith(".test.ts") && !file.startsWith("test/"))
+      .map((file) => [file, readFileSync(join(src, file), "utf8")]),
+  );
+  const problems = checkProgramImports(files);
+  for (const problem of problems) console.error(problem);
+  if (problems.length) process.exitCode = 1;
+  const test = "packages/swarmready-tools/src/worktree/git-program.types.test.ts";
+  const tsrs = fileURLToPath(new URL("../../node_modules/tsrs/bin/tsrs", import.meta.url));
+  const result = runCommand(
+    process.execPath,
+    [
+      tsrs,
+      "--ignoreConfig",
+      "--noEmit",
+      "--strict",
+      "--skipLibCheck",
+      "--target",
+      "ESNext",
+      "--module",
+      "NodeNext",
+      "--allowImportingTsExtensions",
+      "--types",
+      "node",
+      test,
+    ],
+    repositoryRoot(),
+  );
+  if (result.status !== 0) {
+    for (const problem of (result.stdout + result.stderr).trim().split("\n")) {
+      console.error(
+        `${test}:1: swarmready-lint(worktree-program): ${problem} Use resolver-issued programs for worktree process launches.`,
+      );
+    }
+    process.exitCode = 1;
+  }
 }
