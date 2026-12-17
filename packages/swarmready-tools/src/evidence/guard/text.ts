@@ -47,11 +47,10 @@ function bulkStatement(text: string, tokens: RegExp, head: string): boolean {
 }
 
 function isCredential(value: string, complete: boolean, canRecheck = false): boolean {
-  // A window can end inside a placeholder. Recheck the token in the overlap.
-  if (!complete && value.startsWith("<") && !value.includes(">")) return false;
+  // Defer an unfinished placeholder only while the URI start survives in the overlap.
+  if (!complete && value.startsWith("<") && !value.includes(">")) return !canRecheck;
   if (value.startsWith("$")) {
     if (complete) return !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u.test(value);
-    // Defer only while the URI start will survive in the next window.
     return !canRecheck || !/^\$(?:\{(?:[A-Za-z_][A-Za-z0-9_]*\}?)?)?$/u.test(value);
   }
   return value.length > 0 && !/^<[^<>\s]+>$/u.test(value);
@@ -103,6 +102,7 @@ function databaseCredential(text: string, _offset: number, final: boolean): bool
     if (hasParameters && start >= checkedUntil) {
       const uri = /^[^\t\n\v\f\r #]*/u.exec(text.slice(start))?.[0] ?? "";
       checkedUntil = start + uri.length;
+      // createCoreSensitivityPolicy installs textRules with DEFAULT_PATTERN_BYTES as carryBytes.
       const canRecheck = text.length - scheme.index <= DEFAULT_PATTERN_BYTES;
       if (parameterCredential(uri, final || checkedUntil < text.length, canRecheck)) return true;
     }
