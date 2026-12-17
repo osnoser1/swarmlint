@@ -89,11 +89,7 @@ export function inventory(options: Options, git = inspectGit): Verdict[] {
       gitRepo + " worktree list --porcelain",
     );
   }
-  const ownership = ownershipPass(
-    options,
-    entries.find((entry) => entry.head)?.head.length ?? 0,
-    git,
-  );
+  const ownership = ownershipPass(options, entries.find((entry) => entry.head)?.head.length ?? 0);
   const processes = processObservation(options.processes);
   const effective = { ...options, cwd: realpathSync(options.cwd) };
   if (!validPolicy(effective, git)) delete effective.defaultBranch;

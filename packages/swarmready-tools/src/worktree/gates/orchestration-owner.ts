@@ -1,7 +1,7 @@
 import type { Gate } from "../gate.ts";
 
 export const gate: Gate = {
-  order: 80,
+  order: 90,
   reasons: ["active-orchestration-owner", "unknown-orchestration-owner"],
   check(context) {
     const state = context.ownership.check(context);

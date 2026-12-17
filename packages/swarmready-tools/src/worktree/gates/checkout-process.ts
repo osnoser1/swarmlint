@@ -2,7 +2,7 @@ import { shellQuote } from "../../shared/output.ts";
 import type { Gate } from "../gate.ts";
 
 export const gate: Gate = {
-  order: 81,
+  order: 91,
   reasons: ["checkout-process", "unknown-checkout-process"],
   check({ entry, target, processes }) {
     const { paths, complete } = processes();

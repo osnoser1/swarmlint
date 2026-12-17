@@ -14,7 +14,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, after } from "node:test";
 
+import { Ajv2020 } from "ajv/dist/2020.js";
+
 import { shellQuote } from "../shared/output.ts";
+import { inspectGit } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "ownership-")));
@@ -342,3 +345,137 @@ void test(unknown + "CLI reports explicit none in text and JSON", () => {
   assert.match(cli(), /ownership=none/u);
   assert.match(cli("--json"), /"ownership":"none"/u);
 });
+void test(owned + "thread cwd inside checkout", () =>
+  assert.equal(
+    candidate(inspect({ claims: [{ ...active, path: sub }] })).reason,
+    "active-orchestration-owner",
+  ),
+);
+void test(owned + "case-insensitive PR repository", () =>
+  assert.equal(
+    candidate(inspect({ claims: [{ ...active, pr: { ...pr, repo: "Org/Project" } }] }), detached)
+      .reason,
+    "active-orchestration-owner",
+  ),
+);
+void test(busy + "cwd at checkout root", () =>
+  assert.equal(candidate(inspect({}, { processes: () => [topic] })).reason, "checkout-process"),
+);
+void test(
+  busy + "real child holds an open file from outside",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        "console.log(require('node:fs').openSync(process.argv[1],'r')); process.stdin.resume()",
+        join(topic, ".git"),
+      ],
+      { cwd: repo },
+    );
+    t.after(() => {
+      child.kill();
+    });
+    await once(child.stdout, "data");
+    assert.equal(candidate(inspect({}, { processes: undefined })).reason, "checkout-process");
+  },
+);
+void test(owned + "200 branch claims use no Git subprocess", () => {
+  const claims = Array.from({ length: 200 }, (_, i) => ({
+    ...active,
+    branch: "refs/heads/other-" + i,
+  }));
+  writeFileSync(config, JSON.stringify(policy));
+  writeFileSync(file, JSON.stringify({ ...snapshot, claims }));
+  let lookups = 0;
+  const rows = inventory(options, (cwd, args) => {
+    if (args[0] === "check-ref-format" && args[1]?.startsWith("refs/heads/other-") === true)
+      lookups++;
+    return inspectGit(cwd, args);
+  });
+  assert.equal(lookups, 0);
+  assert.equal(candidate(rows).reason, "inspection-incomplete");
+});
+for (const kind of ["ignores SIGTERM", "grandchild holds stdout"])
+  void test(unknown + "timeout when producer " + kind, () => {
+    const marker = join(root, kind);
+    const child =
+      "const fs=require('node:fs');process.on('SIGTERM',()=>{});fs.writeFileSync(process.argv[1],'started');setTimeout(()=>fs.writeFileSync(process.argv[1],'finished'),3000)";
+    const script =
+      kind === "ignores SIGTERM"
+        ? child
+        : "require('node:child_process').spawn(process.execPath,['-e',process.argv[2],process.argv[1]],{stdio:'inherit'}).unref()";
+    const command = [process.execPath, "-e", script, marker, child];
+    const row = candidate(inspect({}, {}, { command, timeoutMs: 1000, file: undefined }));
+    assert.equal(row.reason, "unknown-orchestration-owner");
+    assert.equal(readFileSync(marker, "utf8"), "started");
+  });
+const schema = JSON.parse(
+  readFileSync(join(import.meta.dirname, "ownership.v1.schema.json"), "utf8"),
+) as object;
+const validateShape = new Ajv2020({ strict: false, validateFormats: false }).compile(schema);
+const goodSource = { id: "plan-store", status: "ok" };
+for (const [name, valid, change] of [
+  ["valid envelope", true, {}],
+  [
+    "leap day",
+    true,
+    { observed_at: "2024-02-29T12:00:00.000Z", valid_until: "2024-02-29T12:00:01.000Z" },
+  ],
+  [
+    "duplicate with extra field",
+    false,
+    { sources: [...sources, { ...goodSource, detail: "other" }] },
+  ],
+  [
+    "extra source field",
+    false,
+    { sources: [...sources.slice(1), { ...goodSource, detail: "other" }] },
+  ],
+  ["BOM-only source", false, { sources: [...sources, { id: "\uFEFF", status: "ok" }] }],
+  ["February 30", false, { observed_at: "2026-02-30T12:00:00.000Z" }],
+  ["nonleap century", false, { observed_at: "1900-02-29T12:00:00.000Z" }],
+  ["newline timestamp", false, { observed_at: stamp(0) + "\n" }],
+  ["leap second", false, { observed_at: "2016-12-31T23:59:60.000Z" }],
+  ["canonical path", true, { claims: [{ ...active, path: topic }] }],
+  ["newline path", false, { claims: [{ ...active, path: topic + "\n" }] }],
+  ["newline branch", false, { claims: [{ ...active, branch: branch + "\n" }] }],
+  ["nested branch", true, { claims: [{ ...active, branch: "refs/heads/team/task" }] }],
+  ["valid PR", true, { claims: [{ ...active, pr }] }],
+  ["missing forge", false, { claims: [{ ...active, pr: { ...pr, forge: undefined } }] }],
+  ["newline SHA", false, { claims: [{ ...active, pr: { ...pr, head_sha: head + "\n" } }] }],
+  ["unsafe integer", false, { claims: [{ ...active, pr: { ...pr, id: 2 ** 60 } }] }],
+  ...[
+    "/bad",
+    "bad/",
+    "a//b",
+    "a..b",
+    "bad.",
+    "x/.hidden",
+    "x.lock/y",
+    "a@{b",
+    "a b",
+    "a:b",
+    "a?b",
+    "a[b",
+    "a*b",
+    "a^b",
+    "a~b",
+    "a\\b",
+    "a\u007fb",
+  ].map(
+    (name) =>
+      [
+        "invalid ref " + JSON.stringify(name),
+        false,
+        { claims: [{ ...active, branch: "refs/heads/" + name }] },
+      ] as const,
+  ),
+] as const)
+  void test(unknown + "schema parity " + name, () => {
+    const envelope = JSON.parse(JSON.stringify({ ...snapshot, ...change })) as typeof snapshot;
+    const row = candidate(inspect(envelope, { now: () => Date.parse(envelope.observed_at) }));
+    assert.equal(validateShape(envelope), valid, "schema");
+    assert.equal(row.ownership === "snapshot", valid, "consumer");
+  });

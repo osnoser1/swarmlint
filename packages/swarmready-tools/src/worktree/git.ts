@@ -1,10 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 // Keep registration bytes intact and ignore any repository inherited from a hook.
-export function inspectGit(cwd: string, args: string[]): Buffer {
+function cleanEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env))
     if (!key.startsWith("GIT_")) env[key] = value;
+  return env;
+}
+export function inspectGit(cwd: string, args: string[]): Buffer {
   return execFileSync(
     "git",
     [
@@ -21,7 +24,7 @@ export function inspectGit(cwd: string, args: string[]): Buffer {
       maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
-        ...env,
+        ...cleanEnv(),
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_OPTIONAL_LOCKS: "0",
@@ -33,14 +36,20 @@ export function inspectGit(cwd: string, args: string[]): Buffer {
 }
 
 // Run read-only inspection adapters without a shell. Discard stderr and bound output and runtime.
-export function observe(command: string[], timeout: number): string {
+export function observe(command: string[], timeout: number): { pid: number; output: string } {
   const [exe, ...args] = command;
   if (exe === undefined) throw new Error("Missing executable");
-  const bytes = execFileSync(exe, args, {
+  const result = spawnSync(exe, args, {
+    killSignal: "SIGKILL",
     timeout,
     stdio: ["ignore", "pipe", "ignore"],
     maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    env: { ...cleanEnv(), GIT_OPTIONAL_LOCKS: "0" },
   });
-  return new TextDecoder("utf8", { fatal: true }).decode(bytes);
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error("Inspection command failed");
+  return {
+    pid: result.pid,
+    output: new TextDecoder("utf8", { fatal: true }).decode(result.stdout),
+  };
 }
