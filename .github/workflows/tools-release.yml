@@ -4,13 +4,6 @@ on:
     tags: ["tools-v*"]
   merge_group:
   pull_request:
-    paths:
-      - .nvmrc
-      - pnpm-lock.yaml
-      - pnpm-workspace.yaml
-      - package.json
-      - packages/swarmready-tools/**
-      - .github/workflows/tools-release.yml
   workflow_dispatch:
     inputs:
       mode:
@@ -24,11 +17,42 @@ permissions:
 env:
   SHARED_SHA: 11a1d73ec8e653dfdeaf5bad15893f536b968642
   TOOLS: packages/swarmready-tools/npm
+  TOOLS_VALIDATION: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'true' || 'false' }}
 
 jobs:
+  changes:
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      tools: ${{ steps.paths.outputs.tools }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check tools paths against the event base
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          status=0
+          git diff --quiet --no-ext-diff --no-renames "$BASE_SHA" HEAD -- \
+            .nvmrc pnpm-lock.yaml pnpm-workspace.yaml package.json \
+            packages/swarmready-tools/ .github/workflows/tools-release.yml || status=$?
+          case "$status" in
+            0) echo 'tools=false' >> "$GITHUB_OUTPUT" ;;
+            1) echo 'tools=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
   build:
     timeout-minutes: 30
-    if: inputs.mode != 'reserved'
+    needs: changes
+    if: |
+      !cancelled() && inputs.mode != 'reserved' &&
+      ((github.event_name != 'pull_request' && github.event_name != 'merge_group') ||
+       (needs.changes.result == 'success' && needs.changes.outputs.tools == 'true'))
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.tag.outputs.version }}
@@ -51,22 +75,39 @@ jobs:
           mv shared "$RUNNER_TEMP/shared"
           echo "SHARED=$RUNNER_TEMP/shared" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
+        id: build-node
+        continue-on-error: ${{ env.TOOLS_VALIDATION == 'true' }}
+        with: &build-node
           node-version-file: .nvmrc
           package-manager-cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        name: Retry Node setup
+        if: steps.build-node.outcome == 'failure'
+        with: *build-node
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        id: build-pnpm
+        continue-on-error: ${{ env.TOOLS_VALIDATION == 'true' }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        name: Retry pnpm setup
+        if: steps.build-pnpm.outcome == 'failure'
       - name: Test launcher layouts and static shells
         run: |
           if ! file -L /usr/bin/busybox | grep -Eq 'statically linked|static-pie linked'; then
-            sudo apt-get update -qq
-            sudo apt-get install -y busybox-static
+            apt_options=()
+            if [[ $TOOLS_VALIDATION == true ]]; then apt_options=(-o Acquire::Retries=1); fi
+            sudo apt-get "${apt_options[@]}" update -qq
+            sudo apt-get "${apt_options[@]}" install -y busybox-static
           fi
           bash "$TOOLS/test-launcher.sh"
       - name: Build six native targets
         run: |
           python3 -m venv "$RUNNER_TEMP/native"
           source "$RUNNER_TEMP/native/bin/activate"
-          pip install ziglang==0.16.0
+          if [[ $TOOLS_VALIDATION == true ]]; then
+            pip install --retries 0 ziglang==0.16.0 || pip install --retries 0 ziglang==0.16.0
+          else
+            pip install ziglang==0.16.0
+          fi
           ln -s "$(python -c 'import pathlib,ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')" "$VIRTUAL_ENV/bin/zig"
           bash "$TOOLS/build.sh"
       - name: Rehearse and compare packed executables
@@ -100,18 +141,41 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
+        id: matrix-artifact
+        continue-on-error: ${{ env.TOOLS_VALIDATION == 'true' }}
+        with: &matrix-artifact
           name: tools
           path: assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        name: Retry tools artifact download
+        if: steps.matrix-artifact.outcome == 'failure'
+        with: *matrix-artifact
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
+        id: matrix-node
+        continue-on-error: ${{ env.TOOLS_VALIDATION == 'true' }}
+        with: &matrix-node
           node-version: ${{ matrix.node == 'bun' && '26.15.0' || matrix.node }}
           package-manager-cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        name: Retry Node setup
+        if: steps.matrix-node.outcome == 'failure'
+        with: *matrix-node
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        id: matrix-bun
         if: matrix.node == 'bun'
-        with:
+        continue-on-error: ${{ env.TOOLS_VALIDATION == 'true' }}
+        with: &matrix-bun
           bun-version: 1.4.3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        name: Retry Bun setup
+        if: steps.matrix-bun.outcome == 'failure'
+        with: *matrix-bun
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        id: matrix-pnpm
+        continue-on-error: ${{ env.TOOLS_VALIDATION == 'true' }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        name: Retry pnpm setup
+        if: steps.matrix-pnpm.outcome == 'failure'
       - name: Run both bins natively and without optional packages
         env:
           RUNTIME: ${{ matrix.node == 'bun' && 'bun' || 'node' }}
@@ -124,6 +188,28 @@ jobs:
             chmod +x "$exe"
             "$exe" evidence schema
           fi
+
+  tools-gate:
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    needs: [changes, build, matrix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require build and matrix for tools changes
+        env:
+          TOOLS_CHANGED: ${{ needs.changes.outputs.tools }}
+          DETECTION_RESULT: ${{ needs.changes.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          MATRIX_RESULT: ${{ needs.matrix.result }}
+        run: |
+          if [[ $DETECTION_RESULT != success ]]; then
+            echo "::error::Tools path detection reported $DETECTION_RESULT. Inspect the changes job and rerun tools-gate."
+            exit 1
+          fi
+          if [[ $TOOLS_CHANGED == false ]]; then exit 0; fi
+          if [[ $TOOLS_CHANGED == true && $BUILD_RESULT == success && $MATRIX_RESULT == success ]]; then exit 0; fi
+          echo "::error::Tools validation reported paths=$TOOLS_CHANGED, build=$BUILD_RESULT, matrix=$MATRIX_RESULT. Inspect the changes, build, and matrix jobs and rerun tools-gate."
+          exit 1
 
   release:
     timeout-minutes: 10
