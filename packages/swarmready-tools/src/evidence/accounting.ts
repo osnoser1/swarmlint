@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { opendirSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { writeRecord, isTimestamp, ToolError, uuidv7 } from "../shared/index.ts";
+import { detached } from "../shared/process.ts";
 import { flush, present, subdir } from "./layout.ts";
 import { record, invalidRecord } from "./records.ts";
 import { locked, RUN_ID, STAGE } from "./reservation.ts";
@@ -369,7 +370,7 @@ export function fold(
 const PRUNE_INTERVAL_MS = 300000;
 
 /** Claim the next rate-limited prune request without a lock. */
-export function requestPrune(base: string, now = Date.now()): boolean {
+export function requestPrune(base: string, now = Date.now(), repo?: string): boolean {
   const dir = subdir(base, "prune-requests");
   const names = readdirSync(dir)
     .filter((name) => /^\d{12}\.json$/u.test(name))
@@ -382,11 +383,22 @@ export function requestPrune(base: string, now = Date.now()): boolean {
       : read<{ createdAt: string }>(join(dir, latest), (r) => isTimestamp(r.createdAt));
   if (request !== undefined && now - Date.parse(request.createdAt) < PRUNE_INTERVAL_MS)
     return false;
-  return writeRecord(
-    join(dir, String(sequence + 1).padStart(12, "0") + ".json"),
+  const name = String(sequence + 1).padStart(12, "0") + ".json";
+  const won = writeRecord(
+    join(dir, name),
     JSON.stringify({ version: 1, sequence: sequence + 1, createdAt: new Date(now).toISOString() }),
     "create",
   );
+  if (
+    won &&
+    repo !== undefined &&
+    process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE !== "1" &&
+    !readdirSync(dir).some((n) => /^\d{12}\.json$/u.test(n) && n > name)
+  )
+    detached(["swarmready", "evidence", "prune", "--repo", repo, "--apply"], {
+      AGENT_EVIDENCE_ROOT: resolve(base, ...repo.split("/").map(() => ".."), ".."),
+    });
+  return won;
 }
 
 /**
@@ -407,7 +419,7 @@ export async function settle(
     return [];
   } catch (error) {
     try {
-      requestPrune(base);
+      requestPrune(base, Date.now(), repo);
     } catch (problem) {
       return [{ code: "EVIDENCE_IO", message: (problem as Error).message }];
     }
@@ -439,5 +451,46 @@ export function readSnapshot(path: string, repo: string): Snapshot | undefined {
       (s.foldedEvents === undefined ||
         (Array.isArray(s.foldedEvents) && s.foldedEvents.every(isEvent))) &&
       counts(s.counters),
+  );
+}
+
+/** Combine the snapshot with outstanding publications. A replacement during
+ * enumeration invalidates both queues, even if asOf did not change. */
+export function usage(
+  base: string,
+  repo: string,
+  limit = Infinity,
+  events = false,
+): Snapshot & { pending: number } {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const s = snapshot(base, repo);
+    const seen = new Set(s.folded);
+    const deltas = join(base, "status-deltas");
+    let pending = 0;
+    if (present(deltas))
+      for (const name of names(deltas)) {
+        const id = name.slice(0, -5);
+        if (seen.has(id)) continue;
+        if (++pending > limit) invalidRecord(deltas);
+        const d = deltaAt(join(deltas, name), id);
+        if (d && present(join(base, "runs", id, "manifest.json")))
+          addUsage(s, id, { producer: d.producer, logicalBytes: d.logicalBytes });
+      }
+    const diagnostics = join(base, "diagnostics");
+    if (events && present(diagnostics)) {
+      const counted = new Set(s.foldedEvents);
+      for (const name of names(diagnostics)) {
+        const id = name.slice(0, -5);
+        if (counted.has(id)) continue;
+        const e = eventAt(join(diagnostics, name), id);
+        if (e) s.counters[e.name] = (s.counters[e.name] ?? 0) + e.value;
+      }
+    }
+    if (snapshot(base, repo).generation === s.generation) return { ...s, pending };
+  }
+  throw new ToolError(
+    "EVIDENCE_IO",
+    "Accounting changed repeatedly.",
+    "Retry after the maintenance pass completes.",
   );
 }

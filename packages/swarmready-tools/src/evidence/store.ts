@@ -23,6 +23,7 @@ import {
   ToolError,
 } from "../shared/index.ts";
 import { removeDelta, PRODUCER, recordCounters, settle, threshold } from "./accounting.ts";
+import { admit, burst, metrics } from "./capacity.ts";
 import { checkChain, importFiles, ingest, realBase, type Dir, type Hooks } from "./ingest.ts";
 import {
   bindRepo,
@@ -31,7 +32,6 @@ import {
   describe,
   discard,
   flush,
-  preflight,
   present,
   refuse,
   repoDir,
@@ -47,6 +47,7 @@ import { reader, boundary, findRefs } from "./read.ts";
 import { MAX_MANIFEST_BYTES } from "./records.ts";
 import { locked, reserve, type Outcome } from "./reservation.ts";
 import { policy } from "./retention.ts";
+import { settings as effective } from "./settings.ts";
 import { hostSize } from "./size.ts";
 import type {
   CommittedRun,
@@ -200,6 +201,7 @@ function identity(path: string): Dir {
 interface State {
   root: string;
   config: StoreConfig;
+  defaults: StoreConfig;
   hooks: Hooks;
   binding: Binding;
 }
@@ -217,6 +219,7 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
   const root = storeRoot(config, hooks);
   const settings = { ...config };
   return {
+    metrics: async (scope) => metrics(root, settings, hooks, scope),
     size: (options) => boundary(() => hostSize(root, settings, options)),
     findRefs: (filter) => boundary(() => findRefs(root, settings, filter)),
     async prune(options) {
@@ -259,12 +262,21 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
       return { repos };
     },
     openRepo(selector) {
-      const state = { root, config: settings, hooks, binding: bindRepo(selector, settings) };
+      const binding = bindRepo(selector, settings);
+      const state = {
+        root,
+        config: effective(settings, binding.repo),
+        hooks,
+        binding,
+        defaults: settings,
+      };
+      policy(state.config);
       return {
-        ...reader(root, settings, state.binding, hooks),
+        ...reader(root, state.config, state.binding, hooks),
         repo: state.binding.repo,
-        prune: (options) => maintain(root, state.binding.repo, settings, hooks, options, true),
-        reconcile: (options) => maintain(root, state.binding.repo, settings, hooks, options, false),
+        prune: (options) => maintain(root, state.binding.repo, state.config, hooks, options, true),
+        reconcile: (options) =>
+          maintain(root, state.binding.repo, state.config, hooks, options, false),
         withDurableRun: (options, produce) => write(state, options, produce),
         putFiles: async (options, paths) => {
           const run = await write(state, options, async () => undefined, paths);
@@ -273,6 +285,7 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
             directory: run.directory,
             manifest: run.manifest,
             warnings: run.warnings,
+            ...(run.overCap === true ? { overCap: true } : {}),
           };
         },
       };
@@ -385,7 +398,7 @@ async function write<T>(
   let run: CommittedRun & { result: T };
   try {
     await hooks.checkpoint?.("receipt");
-    preflight(base, config, limit, hooks);
+    await admit(root, repo, state.defaults, hooks, limit, warnings);
     const host = hostId(root);
     await hooks.checkpoint?.("preflight");
     mkdirSync(stage, { mode: 0o700 });
@@ -597,6 +610,7 @@ async function write<T>(
     });
   }
   warnings.push(...(await settle(base, repo, config)));
+  if (burst(root, repo, state.defaults, hooks, warnings)) run.overCap = true;
   if (failure) {
     const error = failure.error instanceof Error ? failure.error : new Error(String(failure.error));
     try {

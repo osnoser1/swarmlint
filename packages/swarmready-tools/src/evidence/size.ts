@@ -9,23 +9,12 @@ import type { Context } from "./protection.ts";
 import { directory, entries, live, pins, select, readPointer } from "./query.ts";
 import { invalidRecord, record } from "./records.ts";
 import { locked } from "./reservation.ts";
+import { high, settings } from "./settings.ts";
 import type { HostSizeReport, SizeOptions, StoreConfig, StoreSizeReport } from "./types.ts";
 
-function high(root: string, config: StoreConfig, physical: number) {
+function watermarks(root: string, config: StoreConfig, physical: number) {
   const { blocks, bsize, bavail } = statfsSync(root);
-  const gb = 1e9;
-  const host =
-    config.quotas?.hostHighBytes ??
-    Math.min(
-      25,
-      Math.max(4, Math.round((blocks * bsize * 0.015) / gb)),
-      Math.max(4, Math.round(((bavail * bsize + physical) * 0.25) / gb)),
-    ) * gb;
-  return {
-    host,
-    repo:
-      config.quotas?.repoHighBytes ?? Math.min(10, Math.max(2, Math.round((host * 0.4) / gb))) * gb,
-  };
+  return high(config, blocks * bsize, bavail * bsize, physical);
 }
 function refresh(ctx: Context, path: string) {
   const { base, repo, config } = ctx;
@@ -127,7 +116,7 @@ export async function size(ctx: Context, o: SizeOptions = {}): Promise<StoreSize
       physicalBytes,
       incomingBytes: Number(s?.incomingBytes ?? 0),
       pinnedBytes: Number(s?.pinnedBytes ?? 0),
-      overCap: logicalBytes > high(root, config, physicalBytes).repo,
+      overCap: logicalBytes > watermarks(root, config, physicalBytes).repoHigh,
       ...(o.byProducer === true ? { byProducer: { ...byProducer } } : {}),
       ...(o.byAgent === true ? { byAgent: { ...byAgent } } : {}),
     };
@@ -155,7 +144,10 @@ export async function hostSize(
     const r = record(marker);
     if (r) {
       if (r.repo !== repo || !repo) invalidRecord(marker);
-      const result = await size({ base, repo, root, config, worktree: null }, o);
+      const result = await size(
+        { base, repo, root, config: settings(config, repo), worktree: null },
+        o,
+      );
       repos.push(result);
       for (const key of [
         "runs",
@@ -177,6 +169,6 @@ export async function hostSize(
   const v2 = directory(root, "v2");
   if (v2 !== undefined) await visit(v2, "");
   repos.sort((a, b) => (a.repo < b.repo ? -1 : 1));
-  totals.overCap = totals.logicalBytes > high(root, config, totals.physicalBytes).host;
+  totals.overCap = totals.logicalBytes > watermarks(root, config, totals.physicalBytes).hostHigh;
   return { repos, totals };
 }

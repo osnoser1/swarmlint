@@ -33,6 +33,7 @@ import {
   retention,
   stamp,
 } from "./retention.ts";
+import { settings as effective } from "./settings.ts";
 import type {
   EvidenceManifestV2,
   PinRecord,
@@ -100,7 +101,7 @@ export async function maintainAll(
   const reports = [];
   for (const key of repositories(root)) {
     try {
-      reports.push(await maintain(root, key, config, hooks, options, prune));
+      reports.push(await maintain(root, key, effective(config, key), hooks, options, prune));
     } catch (error) {
       const r = emptyReport(key, options.apply ?? false);
       r.issues.push(issueFor(join(root, "v2", key), error));
@@ -491,7 +492,22 @@ export async function maintain(
         rebuilt.invalid = (rebuilt.invalid ?? 0) + 1;
       }
     }
+    if (applied && rebuilt.invalid !== 0) save(base, { ...s, invalid: rebuilt.invalid ?? 0 });
     if (applied && rebuilt.invalid === 0) {
+      // A stage can disappear during enumeration. Count only observed files
+      // and never follow a producer symlink into another directory.
+      function incomingSize(dir: string): number {
+        const info = lstatSync(dir, { throwIfNoEntry: false });
+        if (info?.isFile() === true) return info.blocks * 512;
+        if (info?.isDirectory() !== true) return 0;
+        return list(dir).reduce((n, name) => n + incomingSize(join(dir, name)), 0);
+      }
+      try {
+        rebuilt.incomingBytes = incomingSize(incoming);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") issue(incoming, error);
+      }
+
       rebuilt.physicalBytes = physical;
       if (JSON.stringify(s) !== JSON.stringify(rebuilt)) save(base, rebuilt);
       r.refreshedStatus = true;
@@ -532,9 +548,25 @@ export async function maintain(
       }
       progress.last = id;
     }
+    if (applied && prune) {
+      const requests = join(base, "prune-requests");
+      const names = list(requests).filter((name) => /^\d{12}\.json$/u.test(name));
+      for (const name of names.slice(0, -1)) {
+        const path = join(requests, name);
+        try {
+          if (isTimestamp(record(path)?.createdAt)) rmSync(path, { force: true });
+        } catch (error) {
+          issue(path, error);
+        }
+      }
+    }
     if (!eviction && !r.hasMore) {
       delete progress.last;
-      if (!unsafe && (!prune || now - Number(progress.sweep ?? 0) >= DAY)) {
+      if (
+        !unsafe &&
+        rebuilt.invalid === 0 &&
+        (!prune || now - Number(progress.sweep ?? 0) >= DAY)
+      ) {
         const dir = join(base, "blobs/sha256");
         outer: for (const prefix of list(dir))
           for (const digest of list(join(dir, prefix))) {

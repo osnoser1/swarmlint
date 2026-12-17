@@ -24,6 +24,7 @@ import { makeStore } from "./store.ts";
 import type { ChangeRequestState, DurableRunOptions } from "./types.ts";
 
 delete process.env.AGENT_EVIDENCE_ROOT;
+process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE = "1";
 function setup(t: TestContext, repo = "github.com/test/store") {
   const root = mkdtempSync(join(tmpdir(), "maint-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -808,4 +809,154 @@ void test("a writer reports a reclaimed stage with a retry action", async (t) =>
       nextAction: "Retry the write; maintenance reclaimed a stage it considered abandoned.",
     },
   );
+});
+
+void test("a pinned burst stays visible to metrics, then physical pressure refuses the next write", async (t) => {
+  const { repo, config } = setup(t);
+  const host = makeStore({ ...config, quotas: { diskHeadroomBytes: 0, repoHighBytes: 2 } });
+  const store = host.openRepo(repo);
+  const run = await store.withDurableRun(
+    { producer: "test", pin: { ref: "r", reason: "test", days: null } },
+    async ({ dir }) => {
+      writeFileSync(join(dir, "a"), "data");
+    },
+  );
+  assert.equal(run.overCap, true);
+  assert.ok(run.warnings.some((w) => w.code === "EVIDENCE_OVER_CAP"));
+  const { samples } = await host.metrics({ all: true });
+  assert.equal(samples.find((s) => s.name === "agent_evidence_over_cap")?.value, 1);
+  assert.equal(samples.find((s) => s.name === "agent_evidence_logical_bytes")?.value, 4);
+  assert.equal(samples.find((s) => s.name === "agent_evidence_pending_markers")?.value, 1);
+  const full = makeStore(config, {
+    statfs: () => ({ type: 0, bsize: 1, blocks: 1e9, bavail: 0 }),
+  }).openRepo(repo);
+  await assert.rejects(
+    full.withDurableRun({ producer: "test" }, async () => assert.fail()),
+    { code: "EVIDENCE_DISK_HEADROOM" },
+  );
+  assert.ok(existsSync(run.directory));
+});
+
+void test("repo pressure evicts cached merged runs before the TTL, keeping open runs", async (t) => {
+  const { config, repo, put, store } = setup(t);
+  const open = await put({ pr: 1 });
+  const merged = await put({ pr: 2 });
+  await store.prune({
+    apply: true,
+    resolver: async (refs) =>
+      new Map(
+        refs.map(({ repo: key, id }) => [
+          JSON.stringify([key, id]),
+          { state: id === "pr-1" ? "open" : "merged" },
+        ]),
+      ),
+  });
+  const host = makeStore({
+    ...config,
+    repos: { [repo]: { quotas: { repoHighBytes: 6, repoLowBytes: 4 } } },
+  });
+  await host.openRepo(repo).withDurableRun({ producer: "test" }, async () => 0);
+  assert.ok(existsSync(open.directory));
+  assert.equal(existsSync(merged.directory), false);
+  const { samples } = await host.metrics({ repo });
+  assert.equal(
+    samples.find((s) => "reason" in s.labels && s.labels.reason === "repo_high")?.value,
+    1,
+  );
+  assert.equal(samples.find((s) => s.name === "agent_evidence_logical_bytes")?.value, 4);
+});
+
+void test("explicit quotas require all limits", async (t) => {
+  const { config, repo } = setup(t);
+  const store = makeStore({ ...config, quotas: { strategy: "explicit" } }).openRepo(repo);
+  await assert.rejects(
+    store.withDurableRun({ producer: "test" }, async () => 0),
+    { code: "EVIDENCE_CONFIG" },
+  );
+});
+
+void test("emergency admission measures free bytes again after reclaiming a known orphan", async (t) => {
+  const { base, config, repo, put, store } = setup(t);
+  const old = await put({ pr: 2 });
+  await store.prune({
+    apply: true,
+    resolver: async (refs) =>
+      new Map(refs.map(({ repo: key, id }) => [JSON.stringify([key, id]), { state: "merged" }])),
+  });
+  const digest = old.manifest.files[0]?.sha256 ?? "";
+  const blob = join(base, "blobs/sha256", digest.slice(0, 2), digest);
+  assert.ok(existsSync(blob));
+  const host = makeStore(config, {
+    statfs: () => ({ type: 0, bsize: 1, blocks: 1e9, bavail: existsSync(blob) ? 0 : 1e9 }),
+  });
+  await host.openRepo(repo).withDurableRun({ producer: "test" }, async () => 0);
+  assert.equal(existsSync(blob), false);
+  assert.equal(
+    (await host.metrics({ all: true })).samples.find(
+      (s) => "reason" in s.labels && s.labels.reason === "disk_headroom",
+    )?.value,
+    1,
+  );
+});
+
+void test("host admission reclaims another repo under the host lock", async (t) => {
+  const { config, put, store } = setup(t);
+  const old = await put({ pr: 1 });
+  await store.prune({
+    apply: true,
+    resolver: async (refs) =>
+      new Map(refs.map(({ repo, id }) => [JSON.stringify([repo, id]), { state: "closed" }])),
+  });
+  const host = makeStore({ ...config, quotas: { hostHighBytes: 2, diskHeadroomBytes: 0 } });
+  await host.openRepo("test/second").withDurableRun({ producer: "test" }, async () => 0);
+  assert.equal(existsSync(old.directory), false);
+  assert.equal(
+    (await host.metrics({ all: true })).samples
+      .filter((s) => "reason" in s.labels && s.labels.reason === "host_high")
+      .reduce((sum, s) => sum + s.value, 0),
+    1,
+  );
+});
+
+void test("an unexplained pin after the move rolls GC back before pointer removal", async (t) => {
+  const { base, repo, config, put } = setup(t);
+  const run = await put();
+  const store = makeStore(config, {
+    checkpoint(step) {
+      if (step !== "gc-moved") return;
+      mkdirSync(join(base, "pins"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(base, "pins/bad.json"), "{");
+    },
+  }).openRepo(repo);
+  const report = await store.prune({ apply: true, now: new Date(Date.now() + 60 * DAY) });
+  assert.ok(report.issues.length);
+  assert.equal(report.removedRuns, 0);
+  assert.ok(existsSync(run.directory));
+  assert.ok(existsSync(join(base, "links/producer/test", run.runId + ".json")));
+});
+
+void test("host size and prune honor the same repo overrides as metrics and verifyRef", async (t) => {
+  const { config, repo, put } = setup(t);
+  const { runId, manifest } = await put();
+  const host = makeStore({
+    ...config,
+    repos: { [repo]: { quotas: { repoHighBytes: 2 }, retention: { unlinkedDays: 20 } } },
+  });
+  assert.equal((await host.size({ all: true })).repos[0]?.overCap, true);
+  const { samples } = await host.metrics({ repo });
+  assert.equal(samples.find((s) => s.name === "agent_evidence_over_cap")?.value, 1);
+  const result = await host.openRepo(repo).verifyRef({
+    version: 1,
+    repo,
+    runId,
+    path: "a",
+    sha256: fingerprint("data"),
+  });
+  assert.ok(result.ok);
+  const expiry = Date.parse(manifest.createdAt) + 20 * DAY;
+  assert.equal(result.retention.earliestPruneAt, new Date(expiry).toISOString());
+  for (const offset of [-1, 0]) {
+    const report = await host.prune({ all: true, apply: true, now: new Date(expiry + offset) });
+    assert.equal(report.repos[0]?.removedRuns, offset === 0 ? 1 : 0);
+  }
 });

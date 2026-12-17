@@ -33,7 +33,9 @@ type Entry = {
 );
 export function shard(base: string, digest: string): string {
   if (!/^[a-f0-9]{64}$/u.test(digest)) invalidRecord(base);
-  return join(base, "blobs/sha256", digest.slice(0, 2), digest);
+  const dir = join(base, "blobs/sha256", digest.slice(0, 2));
+  if (present(dir) && !lstatSync(dir).isDirectory()) invalidRecord(dir);
+  return join(dir, digest);
 }
 export function protections(base: string, id: string): string {
   return JSON.stringify([
@@ -97,6 +99,7 @@ export function collector(
     e.phase = "moved";
     persist(e);
   }
+  const estimated = new Map<string, number>();
   function blob(digest: string, known?: Stamp) {
     const path = shard(base, digest);
     const info = lstatSync(path, { throwIfNoEntry: false });
@@ -122,6 +125,11 @@ export function collector(
     }
     report.removedBlobs++;
     report.reclaimedPhysicalBytes += info.blocks * 512;
+    if (report.applied) {
+      const status = snapshot(base, report.repo);
+      status.physicalBytes = Math.max(0, (status.physicalBytes ?? 0) - info.blocks * 512);
+      save(base, status);
+    }
   }
   function finishBlob(e: Entry) {
     if (!same(e.trash, e.stamp)) invalidRecord(e.trash);
@@ -223,6 +231,20 @@ export function collector(
     if (!report.applied) {
       report.removedRuns++;
       report.reclaimedLogicalBytes += logicalBytes;
+      for (const file of m.files) {
+        if (!file.bytes) continue;
+        const path = shard(base, file.sha256);
+        if (!present(path)) continue;
+        const info = lstatSync(path, { bigint: true });
+        const payload = lstatSync(join(base, "runs", runId, "files", file.path), { bigint: true });
+        if (info.ino !== payload.ino) continue;
+        const n = (estimated.get(path) ?? 0) + 1;
+        estimated.set(path, n);
+        if (BigInt(n + 1) === info.nlink) {
+          report.removedBlobs++;
+          report.reclaimedPhysicalBytes += Number(info.blocks) * 512;
+        }
+      }
       return;
     }
     if (present(join(base, "status-deltas", runId + ".json"))) invalidRecord(runId);

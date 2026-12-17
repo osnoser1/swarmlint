@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import { isTimestamp } from "./files.ts";
@@ -74,4 +74,16 @@ export function runCommand(argv: string[], input: string, timeout: number): Prom
     child.stdin?.on("error", reject);
     child.stdin?.end(input);
   });
+}
+
+export function detached(argv: string[], env: Record<string, string>): void {
+  const child = spawn(argv[0] ?? "", argv.slice(1), {
+    detached: true,
+    stdio: "ignore",
+    env: { ...process.env, ...env },
+  });
+  child.on("error", () => {
+    /* Scheduled maintenance can retry a missed request. */
+  });
+  child.unref();
 }
