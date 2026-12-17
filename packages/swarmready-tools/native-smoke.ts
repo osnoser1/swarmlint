@@ -3,6 +3,7 @@ import {
   openSync,
   closeSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -40,6 +41,10 @@ async function holderPid(path: string, held: Promise<{ stderr: string }>) {
 }
 
 try {
+  process.env.AGENT_EVIDENCE_ROOT = join(dir, "store");
+  process.env.AGENT_EVIDENCE_ROOT_WITHIN = dir;
+  process.env.XDG_STATE_HOME = join(dir, "state");
+  process.env.XDG_CONFIG_HOME = join(dir, "config");
   const bin = join(dir, "swarmready");
   const probe = join(dir, "probe");
   const native = ["--node-islands", "off"];
@@ -142,6 +147,31 @@ try {
     run(bin + "-evidence", ["--help", "--json"]).stdout,
     run(process.execPath, ["src/cli.ts", "evidence", "--help", "--json"]).stdout,
   );
+  // The native entry must reject paths that are inside only by spelling.
+  const boundary = join(dir, "boundary");
+  const outside = join(dir, "outside");
+  mkdirSync(boundary);
+  symlinkSync(dir, join(boundary, "link"));
+  for (const args of [
+    [bin, "evidence", "list", "--repo", "sample/project"],
+    [bin + "-evidence", "put", "--repo", "sample/project", "result.txt", "--producer", "test"],
+  ] as const) {
+    const result = run(
+      "env",
+      [
+        "AGENT_EVIDENCE_ROOT_WITHIN=" + boundary,
+        "AGENT_EVIDENCE_ROOT=" + join(boundary, "link", "outside"),
+        ...args,
+        "--json",
+      ],
+      1,
+    );
+    const error = (JSON.parse(result.stdout) as { error: { code: string; nextAction: string } })
+      .error;
+    assert.equal(error.code, "EVIDENCE_ROOT_OUTSIDE_BOUNDARY");
+    assert.match(error.nextAction, /AGENT_EVIDENCE_ROOT=/u);
+    assert.equal(existsSync(outside), false);
+  }
   evidenceSmoke(bin, dir);
   // Each runtime must report the other's live lock holder.
   const lock = join(dir, "lock.sqlite");

@@ -8,7 +8,6 @@ import {
   readFileSync,
   realpathSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { shellQuote, ToolError } from "../shared/index.ts";
@@ -464,17 +463,22 @@ function nonempty(value: string | undefined) {
 
 export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
   const explicit = nonempty(process.env.AGENT_EVIDENCE_CONFIG);
-  const fallback = resolve(
-    nonempty(process.env.XDG_CONFIG_HOME) ?? join(homedir(), ".config"),
-    "agent-evidence/config.json",
-  );
-  const base = explicit === undefined ? fallback : resolve(explicit);
+  const home = nonempty(process.env.HOME);
+  const configHome =
+    nonempty(process.env.XDG_CONFIG_HOME) ??
+    (home === undefined ? undefined : join(home, ".config"));
+  const base =
+    explicit !== undefined
+      ? resolve(explicit)
+      : configHome === undefined
+        ? undefined
+        : resolve(configHome, "agent-evidence/config.json");
   const { policy, sensitivityPolicy, changeRequestResolver } = options;
   const fields = Object.assign({}, options) as Fields;
   delete fields.policy;
   delete fields.sensitivityPolicy;
   if (typeof changeRequestResolver === "function") delete fields.changeRequestResolver;
-  const inputs = load(base, explicit !== undefined);
+  const inputs = base === undefined ? [] : load(base, explicit !== undefined);
   inputs.push([OPTIONS, fields]);
   // Repo keys expand shorthand with the final defaultHost, as openRepo does.
   let host = "github.com";

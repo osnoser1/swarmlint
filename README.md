@@ -78,7 +78,7 @@ Use Node and pnpm at the versions pinned in `package.json`, then run `pnpm insta
 
 - `pnpm format:check` checks formatting. Run `pnpm format` to apply it.
 - `pnpm lint` runs type-aware lint, reports TypeScript compiler diagnostics, and checks the JavaScript allowlist.
-- `pnpm test` runs the Node tests.
+- `pnpm test` runs the Node tests with an isolation preload. It sets `AGENT_EVIDENCE_ROOT_WITHIN` to a private temporary directory for the test process and every process that inherits its environment. Pass a fixture boundary explicitly when spawning with a fresh environment.
 - `pnpm check` validates the rule schema, checks generated presets, and scans tracked files for private data. Run `pnpm presets:generate` after editing preset configuration. Set `SWARMREADY_PRIVATE_TERMS_FILE` to a newline-separated terms file to enable the private-term scan. CI reads its `SWARMREADY_PRIVATE_TERMS` secret. It scans tracked paths as well as file contents; diagnostics redact matching path segments. Same-repository pull requests fail if the secret is missing. Fork pull requests do not receive repository secrets, so a maintainer must run `pnpm check` and `node tools/check.ts --pr-body <file>` with the private terms configured before merging.
 - `pnpm test:pack` packs and installs the npm tarball in a temporary consumer and tests both presets.
 - `node tools/check.ts --pr-body <file>` also scans a pull request draft.

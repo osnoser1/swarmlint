@@ -26,6 +26,10 @@ Resolve the root from `AGENT_EVIDENCE_ROOT`, then the configured `root`, then th
 | Linux | `${XDG_STATE_HOME:-$HOME/.local/state}/agent-evidence`                |
 | macOS | `${XDG_STATE_HOME:-$HOME/Library/Application Support}/agent-evidence` |
 
+Set `AGENT_EVIDENCE_ROOT_WITHIN` to an existing directory to restrict the library and CLI to store roots beneath it. The check compares directory identities after resolving symlinks and can validate a root that still needs to be created. It rejects an outside or unresolvable root with `EVIDENCE_ROOT_OUTSIDE_BOUNDARY` before any write, including when opening the store for a read. Set `AGENT_EVIDENCE_ROOT` to a path inside the boundary or adjust the configured root.
+
+When both `HOME` and `XDG_STATE_HOME` are absent, supply an explicit store root in the environment or config. When both `HOME` and `XDG_CONFIG_HOME` are absent, use `AGENT_EVIDENCE_CONFIG` to load a config file. A fresh environment such as `env -i` drops the boundary. Pass it explicitly, including in scheduler environments. With only `HOME` set, the store can open its default root under that home.
+
 Use `git rev-parse --show-toplevel`, `git rev-parse --git-common-dir`, and `git worktree list` to discover the checkout root, common directory, and worktrees. By default, derive the repository key from `remote.origin.url`. Accept HTTPS, HTTP, SSH URLs and SCP-style SSH remotes. Drop user info, port, URL query and fragment, leading and trailing path slashes, and a trailing `.git` suffix. Normalize the host and every path segment to lowercase. The canonical key is `<host>/<path...>`. Preserve all remote path segments, including subgroup and `_git` segments. Each nonempty segment matches `[a-z0-9._-]+` and differs from `.` and `..`. Reject unrepresentable remote URLs and direct callers to pass an explicit key. When the origin is absent, use `local-<sha12>`, with the first 12 lowercase hex digits of SHA-256 of `realpath(git-common-dir)`.
 
 Normalize explicit repo keys using the same case and segment rules. Take `local-<sha12>` and canonical keys of three or more segments literally. For a two-segment explicit repo key, treat the first segment as a host if it contains a dot. Otherwise expand `owner/repo` using the configured default host (`github.com` by default). Resolve shorthand without consulting store contents. A dotless, two-segment remote key such as `gitserver/repo` from `git@gitserver:repo` is ambiguous in shorthand, so derive it from the worktree. A dotted owner on a custom `defaultHost` would be read as a host in shorthand. Pass the full `<host>/<owner>/<repo>` key for that owner. Remote-derived keys always retain their own host and full path. `--repo` can be omitted when a checkout supplies the key. For host-wide operations, discover repo roots by `.repo.json` at any canonical key depth and require its key to match its path. Confine each repo to its designated subtree and keep repo metadata paths separate from nested repo roots.
@@ -684,7 +688,7 @@ Pass the arguments after the command prefix, such as `["put", "report.txt", "--p
 
 Pass either `{ config: StoreConfig }` or `{ store: EvidenceStore }`. The config option goes through `createEvidenceStore`, so programmatic sensitivity rules compose with the core and file-configured rules. An existing store is used as supplied, with policy owned by its caller. Build it with `createEvidenceStore` to retain the core policy.
 
-Set `commandName` to the invocation the wrapper exposes, including any prefix words. It replaces the schema name, the envelope's command prefix, and references to the built-in invocation in the init snippet and the envelope's error recovery action. Support `--help` on that invocation to serve the same discovery schema as `schema`. The schedule templates still target the built-in executable and default store root.
+Set `commandName` to the invocation the wrapper exposes, including any prefix words. It replaces the schema name, the envelope's command prefix, and references to the built-in invocation in the init snippet and the envelope's error recovery action. Support `--help` on that invocation to serve the same discovery schema as `schema`. The schedule templates target the built-in executable. They use the default store root or the explicit `AGENT_EVIDENCE_ROOT`. With `AGENT_EVIDENCE_ROOT_WITHIN` set, they also consider the configured root and verify containment before printing.
 
 ### Results and errors
 
@@ -696,6 +700,7 @@ export type EvidenceErrorCode =
   | "EVIDENCE_CONFIG"
   | "EVIDENCE_UNSUPPORTED_OS"
   | "EVIDENCE_UNSAFE_ROOT"
+  | "EVIDENCE_ROOT_OUTSIDE_BOUNDARY"
   | "EVIDENCE_DEVICE_MISMATCH"
   | "EVIDENCE_UNSUPPORTED_FILESYSTEM"
   | "EVIDENCE_RESTRICTED"
@@ -753,6 +758,7 @@ Set `command` to the canonical invocation name, such as `swarmready evidence put
 | 2    | `EVIDENCE_CONFIG`                 | Invalid config contents or incompatible configuration.                                  |
 | 1    | `EVIDENCE_UNSUPPORTED_OS`         | Platform outside Linux and macOS.                                                       |
 | 1    | `EVIDENCE_UNSAFE_ROOT`            | Unsafe ownership, mode, location, or path escape in the store.                          |
+| 1    | `EVIDENCE_ROOT_OUTSIDE_BOUNDARY`  | Store root outside the boundary or containment could not be verified.                   |
 | 1    | `EVIDENCE_DEVICE_MISMATCH`        | Store siblings are on different devices.                                                |
 | 1    | `EVIDENCE_UNSUPPORTED_FILESYSTEM` | Network filesystem or unavailable required local filesystem primitive.                  |
 | 1    | `EVIDENCE_RESTRICTED`             | Core or consumer guard refused a file.                                                  |

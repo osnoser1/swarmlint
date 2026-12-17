@@ -21,10 +21,15 @@ const url = (path: string) => new URL(path, import.meta.url).href;
 const preload = fileURLToPath(url("test-isolation.ts"));
 const cli = fileURLToPath(url("../packages/swarmready-tools/src/cli.ts"));
 const put = ["evidence", "put", "--repo", "sample/project", "result.txt", "--producer", "test"];
-const runWithEnv = (env: Record<string, string>, args: string[], cwd: string) =>
+const runWithEnv = (boundary: string, env: Record<string, string>, args: string[], cwd: string) =>
   runCommandAsync(
     "env",
-    ["-i", ...Object.entries(env).map(([key, value]) => key + "=" + value), ...args],
+    [
+      "-i",
+      ...Object.entries(env).map(([key, value]) => key + "=" + value),
+      "AGENT_EVIDENCE_ROOT_WITHIN=" + boundary,
+      ...args,
+    ],
     cwd,
     60000,
   );
@@ -35,8 +40,10 @@ void test(preloadTest, () => {
   // Only the preload module sets this; environment variables cannot fake it.
   const signal = (globalThis as Record<symbol, unknown>)[Symbol.for("swarmready.testIsolation")];
   assert.ok(signal !== undefined, "The isolation preload did not run. " + hint);
-  const { home } = signal as { home: string };
-  assertInside(home, tmpdir());
+  const { home, temp } = signal as { home: string; temp: string };
+  assertInside(home, temp);
+  assert.equal(tmpdir(), home);
+  assert.equal(process.env.AGENT_EVIDENCE_ROOT_WITHIN, home, hint);
   for (const name of ["AGENT_EVIDENCE_ROOT", "AGENT_EVIDENCE_CONFIG"])
     assert.equal(process.env[name], undefined, name + " is set. " + hint);
   for (const name of ["XDG_STATE_HOME", "XDG_CONFIG_HOME"]) {
@@ -57,10 +64,16 @@ void test("the preload check fails when only the environment is isolated", async
   );
   const only = ["--test", "--test-isolation=none", "--test-name-pattern=^" + preloadTest + "$"];
   const file = fileURLToPath(import.meta.url);
-  const withoutPreload = await runWithEnv(env, [process.execPath, ...only, file], tmpdir());
+  const withoutPreload = await runWithEnv(
+    tmpdir(),
+    env,
+    [process.execPath, ...only, file],
+    tmpdir(),
+  );
   assert.notEqual(withoutPreload.status, 0, withoutPreload.stdout + withoutPreload.stderr);
   assert.match(withoutPreload.stdout, /The isolation preload did not run/u);
   const withPreload = await runWithEnv(
+    tmpdir(),
     env,
     [process.execPath, "--import", preload, ...only, file],
     tmpdir(),
@@ -213,13 +226,13 @@ try {
               [process.execPath, "--import", preload, "--input-type=module", "--eval", viaPreload],
               [process.execPath, "--input-type=module", "--eval", smoke],
             ]) {
-              const result = await runWithEnv(env, args, project);
+              const result = await runWithEnv(root, env, args, project);
               assert.equal(result.status, 0, result.stdout + result.stderr);
             }
             assert.deepEqual([snapshot(fallback), snapshot(s.decoy)], before);
             // Control: without the preload the same put reaches the guarded
             // store, so the snapshots above can see a leak.
-            const control = await runWithEnv(env, [process.execPath, cli, ...put], project);
+            const control = await runWithEnv(root, env, [process.execPath, cli, ...put], project);
             assert.equal(control.status, 0, control.stdout + control.stderr);
             const [guarded, unchanged] =
               row.config === undefined ? [fallback, before[0]] : [s.decoy, before[1]];

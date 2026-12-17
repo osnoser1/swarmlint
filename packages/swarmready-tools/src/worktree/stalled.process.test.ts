@@ -196,6 +196,7 @@ for (const shape of [
           env: {
             SWARMREADY_TEST_PROCESS_PROBE: process.env.SWARMREADY_TEST_PROCESS_PROBE,
             PATH: "/usr/bin:/bin",
+            AGENT_EVIDENCE_ROOT_WITHIN: cwd,
             GIT_CONFIG_NOSYSTEM: "1",
             GIT_CONFIG_GLOBAL: "/dev/null",
           },
