@@ -6,9 +6,80 @@ After publication, install with `npm install -g @swarm-ax/swarmready-tools`.
 Run `swarmready schema` to discover tools or `swarmready help evidence --json`
 for machine-readable help. The alias `swarmready-evidence --help` opens the same help.
 
-Evidence storage is pending [#400](https://github.com/swarm-ax/swarmready/issues/400).
+## Durable evidence
+
+Import `createEvidenceStore` from `@swarm-ax/swarmready-tools/evidence` and pass a
+sensitivity `policy`. Bind a repo with `store.openRepo(key)` or
+`store.openRepo({ worktree })`, which derives the key from the origin remote.
+An explicit key is canonical (`<host>/<path...>`), `local-<sha12>`, or a
+two-segment shorthand: `owner/repo` expands with `defaultHost`, and a dotted
+first segment is a host (`git.example.com/repo`). Keys keep every remote path
+segment. A repo bound by key records no source checkout unless a write passes
+`worktree`, and that worktree must derive the same key.
+
+Use a private local filesystem outside Git worktrees and a single PID namespace;
+known network filesystems are refused. Close every writer before the
+`withDurableRun` producer resolves. `putFiles` copies inputs relative to `base`,
+which defaults to the selected worktree or the current directory, and refuses
+inputs outside it. The copy walks the real path of `base` and refuses a source
+directory that changes while it runs. Directories recurse and overlapping paths
+are refused. The policy sees each stored path and, for a put, each real source
+path.
+
+Failures throw a `ToolError` with an `EVIDENCE_*` code and a `nextAction`.
+Policy refusals use `EVIDENCE_RESTRICTED` and name the policy's
+alternative. Only a put that names one regular file also gets the reviewed
+`--allow-sensitive` command.
+
+Use a fresh idempotency key for each distinct request. A retry matches the
+operation, resolved source and actor, producer, pin, limits, error handling,
+extensions, approval and input paths. A keyed producer must return a result
+that survives JSON unchanged, free of sensitive data. A keyed `commitOnError`
+failure is recorded with its run, and a retry replays it as
+`EVIDENCE_PRODUCER_FAILED`. A live reservation returns `EVIDENCE_IN_PROGRESS`.
+A retry after a crash, or after a failure that followed publication, finishes
+the recorded pointers and pin before it replays the run. If that recovery
+fails, or the deletion journal may still restore the run, the retry returns
+`EVIDENCE_RECOVERY_REQUIRED` and keeps the receipt for
+`swarmready evidence reconcile --apply`. If another process recovers the key
+while a write runs, the write returns `EVIDENCE_IN_PROGRESS` and publishes
+nothing more. The error carries `runId` when the run had already published.
+Rerun the same command to replay the recovered outcome.
+
+Each run writes a status delta and its day pointer before the publish rename.
+When a write probes more than `pendingMarkerThreshold` deltas (256 by default),
+it folds at most that many deltas and diagnostics fragments when the repo lock
+is free, or else claims a rate-limited `prune-requests/` marker. Each operation
+writes at most one `diagnostics/<event-id>.json` fragment per counter, with its
+increments summed. A change-request link or pin is withdrawn if its run
+disappears before the link is checked. An unkeyed write that stops after
+publication leaves its stage and `.intent.json`; reconciliation in
+[#401](https://github.com/swarm-ax/swarmready/issues/401) completes it.
+
+## Worktree inventory
+
+Run `swarmready worktree inventory --repo-dir . --default-branch main --json`
+with the trusted default branch name. Repeat `--protected-ref refs/heads/stable`
+and `--protected-pattern 'refs/heads/release/*'` for additional protections.
+A star matches across slashes. The default branch must exist locally.
+Without a verified policy the tool keeps the checkout. Both modes are
+report-only. Inspection runs Git with global and system config disabled,
+so repositories that rely on a global `safe.directory` exception can fail
+discovery. Run as the repository owner. Each Git invocation has a two-second
+timeout. Filesystem calls and the full inventory have no overall deadline.
+
+Use `swarmready worktree contract --json` to read the version, capabilities,
+reason codes and invalid UTF-8 encoding. Inventory returns one row per Git
+registration in `data`. Each row has `id`, `path`, `branch` (null when detached),
+`head`, `verdict`, `reason` and an inspection or retry command in `next`.
+Invalid path or branch bytes appear as `bytes:<hex>` for display only.
+Every verdict is `keep`, including `inspection-incomplete`.
 
 ## Development
+
+Add one lowercase module per gate in `src/worktree/gates/` exporting a
+`gate` with its order, reason codes and check. Run `node registry.ts` from
+this package before running source files directly after adding a gate.
 
 Add one lowercase module per tool in `src/tools/` with `schema` and `run` exports.
 Build, test, lint and `pnpm check:native` generate the sorted static registry.

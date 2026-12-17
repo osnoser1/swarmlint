@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 import { ToolError } from "../shared/output.ts";
 import type { Options } from "../worktree/gate.ts";
-import { inventory } from "../worktree/inventory.ts";
+import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
 
 export const schema = {
   name: "worktree",
@@ -29,7 +29,8 @@ function usage(): never {
   );
 }
 export function run([command, ...args]: string[], json = true): unknown {
-  if (command === "contract" && !args.length) return { version: 1, capabilities: ["inventory"] };
+  checkIndex();
+  if (command === "contract" && !args.length) return contract();
   if (command !== "inventory") usage();
   const cwd = process.cwd();
   const options: Options = { repo: cwd, cwd, refs: [], patterns: [] };

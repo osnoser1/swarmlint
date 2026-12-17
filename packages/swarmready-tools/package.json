@@ -25,6 +25,7 @@
   ],
   "type": "module",
   "exports": {
+    "./evidence": "./dist/evidence/index.js",
     "./package.json": "./package.json"
   },
   "publishConfig": {

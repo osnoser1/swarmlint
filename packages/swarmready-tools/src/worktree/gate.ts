@@ -1,4 +1,4 @@
-import type { inspectGit } from "../shared/git.ts";
+import type { inspectGit } from "./git.ts";
 import type { Registration } from "./registrations.ts";
 
 export interface Options {
@@ -13,10 +13,13 @@ export interface Context {
   options: Options;
   common: string;
   git: typeof inspectGit;
-  target: () => string;
-  next: string;
+  target: string | undefined;
+  sharedTarget: boolean;
+  gitRepo: string;
+  retry: string;
 }
 export interface Gate {
   order: number;
+  reasons: string[];
   check(context: Context): { reason: string; next: string } | undefined;
 }

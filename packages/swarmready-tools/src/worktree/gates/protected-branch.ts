@@ -1,3 +1,4 @@
+import { shellQuote } from "../../shared/output.ts";
 import type { Gate, Options, Context } from "../gate.ts";
 
 // Match full refs. A star spans slashes as well as branch name characters.
@@ -35,22 +36,52 @@ export function validPolicy(options: Options, git: Context["git"]): boolean {
       if (!name.startsWith("refs/heads/")) return false;
       git(repo, ["check-ref-format", name]);
     }
+    git(repo, ["show-ref", "--verify", "--quiet", "refs/heads/" + defaultBranch]);
     return true;
   } catch {
     return false;
   }
 }
 
+// A retry must neither drop protections nor replay malformed input.
+export function policyRetry(options: Options): string {
+  const { repo, defaultBranch, refs, patterns } = options;
+  function argument(value: string | undefined, name: string): string {
+    if (defaultBranch !== undefined && value !== undefined) return shellQuote(value);
+    return '"${' + name + ":?Set " + name + ' from trusted branch policy}"';
+  }
+  return [
+    "swarmready worktree inventory --repo-dir",
+    shellQuote(repo),
+    "--default-branch",
+    argument(defaultBranch, "DEFAULT_BRANCH"),
+    ...refs.map((ref, i) => "--protected-ref " + argument(ref, "PROTECTED_REF_" + (i + 1))),
+    ...patterns.map(
+      (pattern, i) => "--protected-pattern " + argument(pattern, "PROTECTED_PATTERN_" + (i + 1)),
+    ),
+    "--json",
+  ].join(" ");
+}
+
 export const gate: Gate = {
   order: 50,
-  check({ entry, options, next }) {
+  reasons: ["unverified-policy", "default-branch", "protected-branch"],
+  check({ entry, options, gitRepo, retry }) {
     const { defaultBranch, refs, patterns } = options;
-    if (defaultBranch === undefined) return { reason: "unverified-policy", next };
+    if (defaultBranch === undefined)
+      return {
+        reason: "unverified-policy",
+        next: retry,
+      };
     if (entry.branch === null) return undefined;
-    if (entry.branch === defaultBranch) return { reason: "default-branch", next };
     const ref = "refs/heads/" + entry.branch;
+    if (entry.branch === defaultBranch)
+      return { reason: "default-branch", next: gitRepo + " log -1 " + shellQuote(ref) + " --" };
     if (refs.includes(ref) || patterns.some((pattern) => matches(pattern, ref)))
-      return { reason: "protected-branch", next };
+      return {
+        reason: "protected-branch",
+        next: gitRepo + " show-ref --verify " + shellQuote(ref),
+      };
     return undefined;
   },
 };

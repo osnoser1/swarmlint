@@ -1,8 +1,8 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { readOptional } from "../shared/files.ts";
-import type { inspectGit } from "../shared/git.ts";
+import type { inspectGit } from "./git.ts";
 import type { Registration } from "./registrations.ts";
 
 export function canonicalCheckout(path: string): string {
@@ -23,8 +23,10 @@ export function verified(
   const admin = realpathSync(resolve(target, link.slice(8).replace(/\n$/u, "")));
   if (dirname(admin) !== join(common, "worktrees")) return false;
   const back = readOptional(join(admin, "gitdir"))?.replace(/\n$/u, "");
-  if (back === undefined || back === "" || realpathSync(resolve(admin, back)) !== pointer)
-    return false;
+  if (back === undefined || back === "") return false;
+  // Absolute admin records retain the registered spelling, even for a valid alias.
+  if (isAbsolute(back) && back !== join(entry.path, ".git")) return false;
+  if (realpathSync(resolve(admin, back)) !== pointer) return false;
   const actual = git(target, [
     "rev-parse",
     "--path-format=absolute",

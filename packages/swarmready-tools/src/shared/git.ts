@@ -22,34 +22,25 @@ export function gitContext(cwd: string): {
   };
 }
 
-// Keep registration bytes intact and ignore any repository inherited from a hook.
-export function inspectGit(cwd: string, args: string[]): Buffer {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env))
-    if (!key.startsWith("GIT_")) env[key] = value;
-  return execFileSync(
-    "git",
-    [
-      "--no-optional-locks",
-      "-c",
-      "core.fsmonitor=false",
-      "-c",
-      "status.showUntrackedFiles=normal",
-      ...args,
-    ],
-    {
+export function originUrl(cwd: string): string | undefined {
+  try {
+    return execFileSync("git", ["remote", "get-url", "origin"], {
       cwd,
-      timeout: 2000,
-      maxBuffer: 16 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...env,
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_OPTIONAL_LOCKS: "0",
-        GIT_NO_LAZY_FETCH: "1",
-        GIT_TERMINAL_PROMPT: "0",
-      },
-    },
-  );
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+export function worktreePaths(cwd: string): string[] {
+  return execFileSync("git", ["worktree", "list", "--porcelain", "-z"], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+    .split("\0")
+    .filter((field) => field.startsWith("worktree "))
+    .map((field) => field.slice(9));
 }

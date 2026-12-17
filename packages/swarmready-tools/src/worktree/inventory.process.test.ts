@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -99,9 +100,15 @@ void test("WL-protected-checkout", (t) => {
   assert.equal(reason(join(topic, "sub")), "invoking-checkout");
   assert.equal(reason(repo, "--protected-ref", "refs/heads/topic"), "protected-branch");
   assert.equal(reason(repo, "--protected-pattern", "refs/heads/top*"), "protected-branch");
+  assert.equal(reason(repo, "--protected-pattern", "release/*"), "unverified-policy");
+  assert.equal(reason(repo, "--protected-ref", "release/next"), "unverified-policy");
+  assert.equal(reason(repo, "--protected-pattern", "refs/heads/bad..*"), "unverified-policy");
+  git("-C", topic, "switch", "-c", "release/1/2");
+  assert.equal(reason(repo, "--protected-pattern", "refs/heads/release/*"), "protected-branch");
   git("switch", "--detach");
   git("-C", topic, "switch", "main");
   assert.equal(reason(), "default-branch");
+  assert.equal(list(repo, "--default-branch", "mian")[1]?.reason, "unverified-policy");
 });
 
 void test("WL-worktree-lock", (t) => {
@@ -119,6 +126,11 @@ void test("WL-worktree-lock", (t) => {
   const unlocked = snapshot();
   assert.equal(rows()[1]?.reason, "inspection-incomplete");
   assert.deepEqual(snapshot(), unlocked);
+  git("worktree", "lock", topic);
+  const plain = snapshot();
+  assert.equal(rows()[1]?.reason, "worktree-lock");
+  assert.deepEqual(snapshot(), plain);
+  git("worktree", "unlock", topic);
   git("worktree", "lock", "--reason", "still busy", topic);
   const before = snapshot();
   const locked = rows()[1];
@@ -157,6 +169,7 @@ void test("WL-registered-path-symlink", async (t) => {
 
 void test("WL-unreadable-git-identity", async (t) => {
   const { repo, topic, root, git, reason } = fixture(t);
+  git("-C", topic, "switch", "--detach");
   const pointer = join(topic, ".git");
   const saved = join(root, "saved");
   chmodSync(pointer, 0);
@@ -175,7 +188,7 @@ void test("WL-unreadable-git-identity", async (t) => {
   assert.equal(reason(), "unreadable-git-identity");
   renameSync(saved, pointer);
   const { inventory } = await import("./inventory.ts");
-  const { inspectGit } = await import("../shared/git.ts");
+  const { inspectGit } = await import("./git.ts");
   for (const fault of ["timeout", "head"]) {
     const results = inventory(
       { repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] },
@@ -208,6 +221,7 @@ void test("WL-non-utf8-registration", (t) => {
   const paths = rows(repo);
   assert.deepEqual(paths.slice(0, 2), before);
   assert.equal(paths[2]?.reason, "non-utf8-registration");
+  assert.equal(paths[2].path, "bytes:" + badPath.toString("hex"));
   if (process.platform === "linux") {
     assert.ok(existsSync(badPath));
     renameSync(badPath, bad);
@@ -220,6 +234,7 @@ void test("WL-non-utf8-registration", (t) => {
   const branches = rows();
   assert.deepEqual(branches.slice(0, 2), before);
   assert.equal(branches[2]?.reason, "non-utf8-registration");
+  assert.equal(branches[2].branch, "bytes:626164ff");
   assert.ok(!JSON.stringify([paths, branches]).includes("\uFFFD"));
 });
 
@@ -235,8 +250,84 @@ void test("inventory text, duplicate IDs and contract", (t) => {
   const lines = cli(repo, "inventory", "--mode", "advise").trimEnd().split("\n");
   assert.equal(lines.length, 3);
   for (const line of lines) assert.match(line, /^keep /u);
-  assert.deepEqual((JSON.parse(cli(root, "contract", "--json")) as { data: unknown }).data, {
-    version: 1,
-    capabilities: ["inventory"],
-  });
+  const contract = (
+    JSON.parse(cli(root, "contract", "--json")) as {
+      data: { version: number; capabilities: string[]; reasons: string[]; invalidUtf8: string };
+    }
+  ).data;
+  assert.equal(contract.version, 1);
+  assert.deepEqual(contract.capabilities, ["inventory"]);
+  assert.equal(contract.invalidUtf8, "bytes:<hex>");
+  for (const row of entries) assert.ok(contract.reasons.includes(row.reason));
+});
+
+void test("WL-unreadable-git-identity rejects both registrations sharing a detached checkout", (t) => {
+  const { root, repo, topic, git, rows } = fixture(t);
+  git("-C", topic, "switch", "--detach");
+  const other = join(root, "other");
+  git("worktree", "add", "--detach", other);
+  renameSync(topic, join(root, "saved"));
+  symlinkSync(other, topic);
+  const entries = rows();
+  assert.equal(entries.length, 3);
+  for (const entry of entries.filter((row) => row.path !== repo)) {
+    assert.equal(entry.reason, "unreadable-git-identity");
+    assert.match(entry.next, /rev-parse --absolute-git-dir/u);
+  }
+  assert.ok(existsSync(join(other, ".git")));
+});
+
+void test("WL-unreadable-git-identity checks pointer type and admin location before Git", async (t) => {
+  const { repo, topic, root, git } = fixture(t);
+  const { verified } = await import("./identity.ts");
+  const { registrations } = await import("./registrations.ts");
+  const entry = registrations(Buffer.from(git("worktree", "list", "--porcelain", "-z")))[1];
+  assert.ok(entry);
+  const pointer = join(topic, ".git");
+  const common = join(repo, ".git");
+  const saved = join(root, "saved");
+  const unexpected = (): never => assert.fail("invalid pointers must fail before running Git");
+  renameSync(pointer, saved);
+  symlinkSync(saved, pointer);
+  assert.equal(verified(entry, topic, common, unexpected), false);
+  rmSync(pointer);
+  const outside = join(root, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "gitdir"), pointer + "\n");
+  writeFileSync(pointer, "gitdir: " + outside + "\n");
+  assert.equal(verified(entry, topic, common, unexpected), false);
+});
+
+void test("worktree next commands identify the inspection or policy retry", (t) => {
+  const { repo, topic, list, rows } = fixture(t);
+  assert.match(list()[1]?.next ?? "", /--default-branch/u);
+  assert.match(
+    rows(repo, "--protected-pattern", "release/*")[1]?.next ?? "",
+    /PROTECTED_PATTERN_1/u,
+  );
+  assert.match(rows(topic)[1]?.next ?? "", /cd .*&& swarmready worktree inventory/u);
+  assert.match(
+    rows(repo, "--protected-ref", "refs/heads/topic")[1]?.next ?? "",
+    /show-ref --verify refs\/heads\/topic/u,
+  );
+  assert.match(rows()[0]?.next ?? "", /rev-parse --git-common-dir/u);
+  assert.match(rows()[1]?.next ?? "", /worktree contract --json/u);
+});
+
+void test("inventory fails closed when a gate was added after generation", (t) => {
+  const { root, repo } = fixture(t);
+  const src = join(root, "src");
+  cpSync(join(import.meta.dirname, ".."), src, { recursive: true });
+  writeFileSync(join(src, "worktree/gates/extra.ts"), "export const gate = {};");
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, [join(src, "cli.ts"), "worktree", "inventory", "--json"], {
+        cwd: repo,
+        env,
+      }),
+    (error: unknown) => {
+      assert.match(String((error as { stdout: Buffer }).stdout), /WORKTREE_GATE_INDEX/u);
+      return true;
+    },
+  );
 });

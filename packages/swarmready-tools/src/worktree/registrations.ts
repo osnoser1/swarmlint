@@ -32,6 +32,7 @@ export function registrations(bytes: Buffer): Registration[] {
         branch: branch.value || null,
         head: fields.find((f) => f.startsWith("HEAD "))?.slice(5) ?? "",
         primary: index === 0,
+        pathValid: path.valid,
         valid: path.valid && branch.valid,
         locked: fields.some((f) => f === "locked" || f.startsWith("locked ")),
         prunable: fields.some((f) => f === "prunable" || f.startsWith("prunable ")),
@@ -54,6 +55,7 @@ export interface Registration {
   branch: string | null;
   head: string;
   primary: boolean;
+  pathValid: boolean;
   valid: boolean;
   locked: boolean;
   prunable: boolean;
