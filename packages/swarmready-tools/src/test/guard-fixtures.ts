@@ -444,3 +444,35 @@ export const databaseUris: readonly (readonly ["refuse" | "accept", string])[] =
   ["refuse", "postgres://host/db?user=u&password=.+&sslmode=require"],
   ["refuse", "jdbc:sqlserver://db;password=.+;user=u"],
 ];
+
+const databaseUriBoundaryCases = [
+  ["ASCII", 8192, "<" + "x".repeat(2000), "yyy\n", "refuse"],
+  ["Latin-1 A0", 8192, "<x\xa0" + "x".repeat(2000), "yyy\n", "refuse"],
+  ["UTF-8 é", 8192, "<x\xc3\xa9" + "x".repeat(2000), "yyy\n", "refuse"],
+  ["angle with suffix", 4097, "<x", ">post\n", "refuse"],
+  ["unclosed angle", 4097, "<x", "yyy\n", "refuse"],
+  ["whole angle in overlap", 4096, "<x", ">\n", "accept"],
+  ["closed angle with suffix in overlap", 4096, "<pw>", "post\n", "refuse"],
+  ["closed angle with suffix outside overlap", 4097, "<pw>", "post\n", "refuse"],
+  ["empty value in overlap", 4096, "", "hunter2\n", "refuse"],
+  ["empty value outside overlap", 4097, "", "hunter2\n", "refuse"],
+  ["whole angle outside overlap", 4097, "<x", ">\n", "refuse"],
+  ["whole variable in overlap", 4096, "${X", "}\n", "accept"],
+  ["whole variable outside overlap", 4097, "${X", "}\n", "refuse"],
+  ["variable with suffix in overlap", 4096, "${X", "}post\n", "refuse"],
+  ["variable with suffix outside overlap", 4097, "${X", "}post\n", "refuse"],
+] as const;
+
+export function databaseUriWindows(): [string, Buffer[], "accept" | "refuse"][] {
+  const rows: [string, Buffer[], "accept" | "refuse"][] = [];
+  for (const end of [16 * 1024, 32 * 1024, 48 * 1024]) {
+    for (const [name, gap, partial, tail, expected] of databaseUriBoundaryCases) {
+      const start = "postgres://host/db?options=";
+      const value = "&password=" + partial;
+      const uri = start + "x".repeat(gap - start.length - value.length) + value;
+      const chunks = [Buffer.alloc(end - gap, 32), Buffer.from(uri, "latin1"), Buffer.from(tail)];
+      rows.push([`${name} at ${end / 1024} KiB`, chunks, expected]);
+    }
+  }
+  return rows;
+}

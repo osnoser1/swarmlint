@@ -21,7 +21,13 @@ import {
   ToolError,
   withMaintenanceLock,
 } from "./src/shared/index.ts";
-import { allowedMedia, databaseUris, paths, signatures } from "./src/test/guard-fixtures.ts";
+import {
+  allowedMedia,
+  databaseUris,
+  databaseUriWindows,
+  paths,
+  signatures,
+} from "./src/test/guard-fixtures.ts";
 
 // Check the sensitivity guard with the same tables as the Node tests.
 function probeGuard(): void {
@@ -63,6 +69,14 @@ function probeGuard(): void {
     const result = inspector.finish();
     if (expected === "accept" ? !result.ok : result.ok || result.ruleId !== "content.database-uri")
       throw new Error("Check native database URI decision for " + JSON.stringify(uri) + ".");
+  }
+
+  for (const [name, chunks, expected] of databaseUriWindows()) {
+    const inspector = guard.inspector("uri.log");
+    for (const chunk of chunks) inspector.update(chunk);
+    const result = inspector.finish();
+    if (expected === "accept" ? !result.ok : result.ok || result.ruleId !== "content.database-uri")
+      throw new Error("Check native database URI window decision for " + name + ".");
   }
 
   for (const [extension, header] of allowedMedia) {

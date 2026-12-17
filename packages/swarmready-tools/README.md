@@ -41,9 +41,11 @@ alternative. Only a put that names one regular file also gets the reviewed
 The core sensitivity guard exempts database URI passwords whose entire value
 is a `<...>` documentation placeholder or a `${NAME}` reference, with `NAME`
 matching `[A-Za-z_][A-Za-z0-9_]*`. This applies to userinfo passwords and
-`?password=`, `&password=`, and `;password=` parameters. For parameters
-cut off at a scan window boundary, the guard can recheck a possible
-`${NAME}` reference when the URI start fits in the 4 KiB overlap.
+`?password=`, `&password=`, and `;password=` parameters. When a scan window
+ends inside a parameter value, including right after `password=`, the guard
+defers only a value that can still become a `<...>` placeholder or `${NAME}`
+reference, and only if the URI start fits in the 4 KiB overlap. Otherwise the
+guard refuses the value.
 
 Use a fresh idempotency key for each distinct request. A retry matches the
 operation, resolved source and actor, producer, pin, limits, error handling,
