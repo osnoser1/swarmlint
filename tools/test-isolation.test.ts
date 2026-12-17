@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { resolveStoreRoot } from "../packages/swarmready-tools/src/evidence/root.ts";
@@ -12,7 +12,7 @@ void test("test runs resolve the default evidence root inside the preload's priv
   const home = dirname(state);
   assert.equal(basename(state), "state");
   assert.ok(basename(home).startsWith("swarmready-test-home-"), home);
-  assert.equal(dirname(home), tmpdir());
+  assert.equal(resolve(dirname(home)), resolve(tmpdir()));
   assert.equal(resolveStoreRoot(), join(state, "agent-evidence"));
   assert.notEqual(resolveStoreRoot(), join(homedir(), ".local", "state", "agent-evidence"));
   assert.equal(process.env.XDG_CONFIG_HOME, join(home, "config"));
