@@ -8,7 +8,7 @@ interface Tool {
     commands: string[];
     flags: string[];
   };
-  run(args: string[]): unknown;
+  run(args: string[], json: boolean): unknown;
   // Maps shared runtime codes to the codes this tool promises its callers.
   codes: ReadonlyMap<string, string>;
 }
@@ -68,7 +68,12 @@ export async function main(argv: string[], invokedAs = ""): Promise<void> {
         "Unknown tool " + target + ".",
         "List the tools with swarmready schema.",
       );
-    } else emit(envelope(command, help ? tool.schema : await tool.run(rest)), json);
+    } else {
+      const data = help ? tool.schema : await tool.run(rest, json);
+      if (!json && Array.isArray(data)) {
+        for (const line of data as unknown[]) emit(envelope(command, line), false);
+      } else emit(envelope(command, data), json);
+    }
   } catch (error) {
     emit(envelope(command, null, toolError(error, tool?.codes ?? new Map())), json);
   }

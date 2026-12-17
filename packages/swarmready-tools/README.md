@@ -56,7 +56,30 @@ disappears before the link is checked. An unkeyed write that stops after
 publication leaves its stage and `.intent.json`; reconciliation in
 [#401](https://github.com/swarm-ax/swarmready/issues/401) completes it.
 
+## Worktree inventory
+
+Run `swarmready worktree inventory --repo-dir . --default-branch main --json`
+with the trusted default branch name. Repeat `--protected-ref refs/heads/stable`
+and `--protected-pattern 'refs/heads/release/*'` for additional protections.
+A star matches across slashes. The default branch must exist locally.
+Without a verified policy the tool keeps the checkout. Both modes are
+report-only. Inspection runs Git with global and system config disabled,
+so repositories that rely on a global `safe.directory` exception can fail
+discovery. Run as the repository owner. Each Git invocation has a two-second
+timeout. Filesystem calls and the full inventory have no overall deadline.
+
+Use `swarmready worktree contract --json` to read the version, capabilities,
+reason codes and invalid UTF-8 encoding. Inventory returns one row per Git
+registration in `data`. Each row has `id`, `path`, `branch` (null when detached),
+`head`, `verdict`, `reason` and an inspection or retry command in `next`.
+Invalid path or branch bytes appear as `bytes:<hex>` for display only.
+Every verdict is `keep`, including `inspection-incomplete`.
+
 ## Development
+
+Add one lowercase module per gate in `src/worktree/gates/` exporting a
+`gate` with its order, reason codes and check. Run `node registry.ts` from
+this package before running source files directly after adding a gate.
 
 Add one lowercase module per tool in `src/tools/` with `schema` and `run` exports.
 Build, test, lint and `pnpm check:native` generate the sorted static registry.

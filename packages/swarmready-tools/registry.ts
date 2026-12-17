@@ -22,3 +22,23 @@ const src = import.meta.dirname + "/src";
 sweepTemporaries(src);
 if (readOptional(src + "/registry.generated.ts") !== content)
   atomicWrite(src + "/registry.generated.ts", content);
+
+const worktree = src + "/worktree";
+const gates = readdirSync(worktree + "/gates")
+  .filter((name) => name.endsWith(".ts"))
+  .sort();
+for (const file of gates)
+  if (!/^[a-z][a-z0-9-]*\.ts$/u.test(file))
+    throw new Error("Rename " + file + " to a lowercase gate module in src/worktree/gates.");
+const index =
+  gates
+    .map((file, i) => "import { gate as gate" + i + ' } from "./gates/' + file + '";')
+    .join("\n") +
+  "\nexport const gateFiles = " +
+  JSON.stringify(gates) +
+  ";\nexport const gates = [" +
+  gates.map((_, i) => "gate" + i).join(", ") +
+  "].sort((a,b)=>a.order-b.order);\n";
+sweepTemporaries(worktree);
+if (readOptional(worktree + "/gates.generated.ts") !== index)
+  atomicWrite(worktree + "/gates.generated.ts", index);
