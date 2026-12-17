@@ -1,11 +1,11 @@
-import { ToolError } from "../shared/output.ts";
+import { resolve } from "node:path";
 
-export const schema = {
-  name: "evidence",
-  description: "Evidence storage is pending #401.",
-  commands: [] as string[],
-  flags: ["--help", "--json"],
-};
+import { parse, schema, usage } from "../evidence/cli-args.ts";
+import { openMetrics, schedule, snippet } from "../evidence/cli-print.ts";
+import type { MaintenanceIssue, PruneOptions, PutOptions, SizeOptions } from "../evidence/index.ts";
+import { ToolError, ToolResult } from "../shared/output.ts";
+
+export { schema };
 
 // The CLI reports these shared runtime codes as the closed evidence codes of
 // docs/evidence-store.md. Evidence codes pass through unchanged.
@@ -19,10 +19,228 @@ export const codes: ReadonlyMap<string, string> = new Map([
   ["UNSUPPORTED_RECORD", "EVIDENCE_IO"],
 ]);
 
-export function run(_args: string[]): unknown {
-  throw new ToolError(
-    "EVIDENCE_NOT_IMPLEMENTED",
-    schema.description,
-    "Track https://github.com/swarm-ax/swarmready/issues/401",
-  );
+export async function run(args: string[]): Promise<unknown> {
+  const { command, has, need, number, json, paths, runs } = parse(args);
+  if (command === "schema") return schema;
+  if (command === "init") return snippet;
+  if (has("print-schedule")) {
+    const text = schedule(need("print-schedule"));
+    return new ToolResult(text, text);
+  }
+  const [{ createEvidenceStore }, { createCoreSensitivityPolicy }] = await Promise.all([
+    import("../evidence/index.ts"),
+    import("../evidence/guard/index.ts"),
+  ]);
+  const store = createEvidenceStore({ policy: createCoreSensitivityPolicy() });
+  const all = has("all");
+  const selector = has("repo")
+    ? need("repo")
+    : { worktree: has("worktree") ? need("worktree") : process.cwd() };
+  if (command === "metrics") {
+    const data = await store.metrics(
+      all ? { all: true } : typeof selector === "string" ? { repo: selector } : selector,
+    );
+    return new ToolResult(data, openMetrics(data));
+  }
+  const key: { idempotencyKey?: string } = has("idempotency-key")
+    ? { idempotencyKey: need("idempotency-key") }
+    : {};
+  const since: { since?: string } = has("since") ? { since: need("since") } : {};
+  const worktree: { worktree?: string } = has("worktree") ? { worktree: need("worktree") } : {};
+  const branch: { branch?: string } = has("branch") ? { branch: need("branch") } : {};
+  const change: { changeRequest?: string } = has("cr") ? { changeRequest: need("cr") } : {};
+  const daysFlag = command === "put" ? "pin-days" : "days";
+  const expiry: { days?: number | null } = has("no-expiry")
+    ? { days: null }
+    : has(daysFlag)
+      ? { days: number(daysFlag) }
+      : {};
+  const maintenance = {
+    apply: has("apply"),
+    ...(has("max-work-ms") ? { maxWorkMs: number("max-work-ms") } : {}),
+  };
+  if (command === "prune" || command === "reconcile") {
+    const options: PruneOptions = { ...maintenance, ...key };
+    if (has("offline")) options.resolver = { mode: "offline" };
+    if (has("resolver-cmd")) {
+      const argv = json("resolver-cmd");
+      if (
+        !Array.isArray(argv) ||
+        !argv.every((arg: unknown) => typeof arg === "string" && !arg.includes("\0")) ||
+        typeof argv[0] !== "string" ||
+        argv[0].trim() === ""
+      )
+        usage("Supply a JSON argv array with an executable for --resolver-cmd.");
+      options.resolver = { mode: "command", command: argv };
+    }
+    const warnings: { code: string; message: string }[] = [];
+    const lines: string[] = [];
+    function report(repo: string, summary: string, hasMore: boolean, issues: MaintenanceIssue[]) {
+      for (const issue of issues) warnings.push({ code: issue.code, message: issue.message });
+      lines.push(
+        [
+          repo,
+          maintenance.apply ? "applied" : "report only",
+          summary,
+          hasMore ? "more work pending" : "complete",
+        ].join(", "),
+      );
+    }
+    if (command === "prune") {
+      const data = all
+        ? await store.prune({ ...options, all: true })
+        : await store.openRepo(selector).prune(options);
+      for (const r of "repos" in data ? data.repos : [data])
+        report(r.repo, r.removedRuns + " runs, " + r.removedBlobs + " blobs", r.hasMore, r.issues);
+      return new ToolResult(data, lines.join(" | ") || "No repositories.", null, warnings);
+    }
+    const data = all
+      ? await store.reconcile({ ...maintenance, all: true })
+      : await store.openRepo(selector).reconcile(maintenance);
+    for (const r of "repos" in data ? data.repos : [data])
+      report(
+        r.repo,
+        r.repairedPointers + " repaired pointers, " + r.removedStages + " stages",
+        r.hasMore,
+        r.issues,
+      );
+    return new ToolResult(data, lines.join(" | ") || "No repositories.", null, warnings);
+  }
+  if (command === "size") {
+    const options: SizeOptions = {
+      byProducer: has("by-producer"),
+      byAgent: has("by-agent"),
+      refresh: has("refresh"),
+      ...since,
+    };
+    const data = all
+      ? await store.size({ ...options, all: true })
+      : await store.openRepo(selector).size(options);
+    const rows: string[] = [];
+    for (const r of "repos" in data ? data.repos : [data]) {
+      rows.push(
+        r.repo +
+          " " +
+          r.runs +
+          " runs, " +
+          r.logicalBytes +
+          " logical bytes, " +
+          r.physicalBytes +
+          " physical bytes, " +
+          r.pinnedBytes +
+          " pinned bytes" +
+          (r.overCap ? ", over cap" : ""),
+      );
+      if (r.byProducer) rows.push("producers " + JSON.stringify(r.byProducer));
+      if (r.byAgent) rows.push("agents " + JSON.stringify(r.byAgent));
+    }
+    return new ToolResult(data, rows.join(" | ") || "No repositories.");
+  }
+  const repo = store.openRepo(selector);
+  const [id = "", dest = ""] = paths;
+  switch (command) {
+    case "put": {
+      const options: PutOptions = {
+        producer: need("producer"),
+        ...key,
+        ...worktree,
+        ...change,
+        actor: {
+          agentRunId: has("agent-run-id") ? need("agent-run-id") : undefined,
+          sessionId: has("session-id") ? need("session-id") : undefined,
+          harness: has("harness") ? need("harness") : undefined,
+          role: has("role") ? need("role") : undefined,
+        },
+      };
+      if (has("pr")) options.pr = number("pr");
+      if (has("max-bytes")) options.maxBytes = number("max-bytes");
+      if (has("base")) options.base = need("base");
+      if (has("pin-ref"))
+        options.pin = { ref: need("pin-ref"), reason: need("pin-reason"), ...expiry };
+      if (has("allow-sensitive")) {
+        options.approveSensitive = true;
+        options.approvalReason = need("reason");
+      }
+      if (has("extensions")) {
+        const value = json("extensions");
+        if (value === null || typeof value !== "object" || Array.isArray(value))
+          usage("Supply a JSON object for --extensions.");
+        options.extensions = value as Record<string, unknown>;
+      }
+      const inputs = has("base") || has("worktree") ? paths : paths.map((path) => resolve(path));
+      const data = await repo.putFiles(options, inputs);
+      return new ToolResult(
+        data,
+        data.runId + " " + data.directory,
+        null,
+        data.warnings.map(({ code, message }) => ({ code, message })),
+      );
+    }
+    case "link": {
+      const state = has("state") ? need("state") : undefined;
+      if (state !== undefined && state !== "open" && state !== "merged" && state !== "closed")
+        usage("Choose open, merged or closed for --state.");
+      const data = await repo.linkChangeRequest({
+        changeRequest: need("cr"),
+        ...branch,
+        ...worktree,
+        ...key,
+        ...(state ? { state } : {}),
+        ...(runs.length ? { runIds: runs } : {}),
+      });
+      return new ToolResult(
+        data,
+        "Linked " + data.linkedRunIds.length + " runs to " + need("cr") + ".",
+      );
+    }
+    case "list": {
+      const data = await repo.query({
+        ...change,
+        ...worktree,
+        ...branch,
+        ...since,
+        ...(has("commit") ? { commit: need("commit") } : {}),
+        ...(has("producer") ? { producer: need("producer") } : {}),
+        ...(has("agent-run-id") ? { agentRunId: need("agent-run-id") } : {}),
+        ...(has("pinned") ? { pinned: true } : {}),
+        ...(has("limit") ? { limit: number("limit") } : {}),
+        ...(has("cursor") ? { cursor: need("cursor") } : {}),
+      });
+      const rows = data.runs.map((r) => [r.runId, r.producer, r.logicalBytes + " bytes"].join(" "));
+      if (data.nextCursor !== null) rows.push("Next page with --cursor " + data.nextCursor);
+      return new ToolResult(data, rows.join(" | ") || "No runs.");
+    }
+    case "verify": {
+      const data = await repo.verify(id);
+      return new ToolResult(
+        data,
+        id + " verified " + data.checkedFiles + " files.",
+        data.valid
+          ? null
+          : new ToolError(
+              "EVIDENCE_INVALID_RUN",
+              "Failed verification for " + id + ".",
+              "Restore the affected files from a trusted backup or regenerate the run.",
+            ),
+      );
+    }
+    case "extract":
+      await repo.extract(id, dest);
+      return new ToolResult(null, "Extracted " + id + " to " + dest + ".");
+    case "pin": {
+      const data = await repo.pin({
+        runIds: paths,
+        ref: need("ref"),
+        reason: need("reason"),
+        ...expiry,
+        ...key,
+        ...(has("created-by") ? { createdBy: need("created-by") } : {}),
+      });
+      return new ToolResult(data, data.pinId);
+    }
+    case "unpin":
+      return new ToolResult(await repo.unpin(id, key), "Removed pin " + id + ".");
+    default:
+      return usage("Expected an evidence command.");
+  }
 }

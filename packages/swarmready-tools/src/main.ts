@@ -1,5 +1,5 @@
 import { registry } from "./registry.generated.ts";
-import { emit, envelope, requirePlatform, ToolError } from "./shared/output.ts";
+import { emit, envelope, requirePlatform, ToolError, ToolResult } from "./shared/output.ts";
 
 interface Tool {
   schema: {
@@ -70,7 +70,13 @@ export async function main(argv: string[], invokedAs = ""): Promise<void> {
       );
     } else {
       const data = help ? tool.schema : await tool.run(rest, json);
-      if (!json && Array.isArray(data)) {
+      if (data instanceof ToolResult) {
+        const output = json || data.error !== null ? data.data : data.human.split("\n");
+        if (Array.isArray(output) && !json) {
+          for (const [i, line] of output.entries())
+            emit(envelope(command, line, null, i === 0 ? data.warnings : []), false);
+        } else emit(envelope(command, output, data.error, data.warnings), json);
+      } else if (!json && Array.isArray(data)) {
         for (const line of data as unknown[]) emit(envelope(command, line), false);
       } else emit(envelope(command, data), json);
     }

@@ -17,6 +17,7 @@ if (process.argv.includes("--clean")) {
     JSON.stringify(stripPackageManifest(manifest), null, 2) + "\n",
   );
   await cp("dist", ".pack/dist", { recursive: true });
+  await cp("skills", ".pack/skills", { recursive: true });
   await cp("../../LICENSE", ".pack/LICENSE");
   await cp("README.md", ".pack/README.md");
 }

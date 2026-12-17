@@ -1,0 +1,276 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import { runCommand } from "../../tools/git.ts";
+import type { CommittedRun } from "./src/evidence/index.ts";
+
+export function evidenceSmoke(bin: string, project: string): void {
+  const root = join(project, "evidence with % & '");
+  const evidenceEnv = ["AGENT_EVIDENCE_ROOT=" + root];
+  const scope = ["--repo", "sample/project"];
+  function check<T = Record<string, unknown>>(
+    command: string,
+    args: string[],
+    status = 0,
+    alias = false,
+    storeEnv = evidenceEnv,
+    cwd = project,
+  ) {
+    const result = runCommand(
+      "env",
+      [
+        ...storeEnv,
+        "AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1",
+        ...(alias ? [bin + "-evidence"] : [bin, "evidence"]),
+        command,
+        ...args,
+        "--json",
+      ],
+      cwd,
+    );
+    assert.equal(result.status, status, command + " " + result.stdout + result.stderr);
+    assert.equal(result.stderr, "");
+    assert.equal(result.stdout.trimEnd().split("\n").length, 1);
+    const output = JSON.parse(result.stdout) as {
+      schema: number;
+      ok: boolean;
+      command: string;
+      warnings: unknown[];
+      error: null | { code: string; message: string; nextAction: string };
+      data: null | T;
+    };
+    assert.deepEqual(Object.keys(output).sort(), [
+      "command",
+      "data",
+      "error",
+      "ok",
+      "schema",
+      "warnings",
+    ]);
+    assert.equal(output.schema, 1);
+    assert.equal(output.ok, status === 0);
+    assert.equal(output.command, "swarmready evidence " + command);
+    assert.ok(Array.isArray(output.warnings));
+    if (status === 0) assert.equal(output.error, null);
+    else {
+      assert.ok(output.error !== null && output.error.message && output.error.nextAction);
+      if (status === 2) assert.equal(output.error.code, "EVIDENCE_USAGE");
+    }
+    return output;
+  }
+  const file = "result.txt";
+  writeFileSync(join(project, file), "verified");
+  writeFileSync(join(project, ".env"), "fixture");
+  assert.equal(
+    check("put", [...scope, ".env", "--producer", "test"], 1).error?.code,
+    "EVIDENCE_RESTRICTED",
+  );
+  const subdir = join(project, "base");
+  mkdirSync(subdir);
+  for (const [path, base] of [
+    ["missing.txt", project],
+    ["missing-parent/result.txt", project],
+  ] as const) {
+    const missing = check("put", [...scope, path, "--base", base, "--producer", "test"], 1);
+    assert.equal(missing.error?.code, "EVIDENCE_INVALID_INPUT");
+    assert.equal(
+      missing.error.nextAction,
+      "Pass existing regular files inside " + resolve(base) + ".",
+    );
+  }
+  const outside = check(
+    "put",
+    [...scope, join(project, file), "--base", subdir, "--producer", "test"],
+    1,
+  );
+  assert.equal(outside.error?.code, "EVIDENCE_INVALID_INPUT");
+  assert.match(outside.error.nextAction, /or set --base to a directory that contains them/u);
+  const approval = check(
+    "put",
+    [...scope, ".env", file, "--producer", "test", "--allow-sensitive", "--reason", "test"],
+    2,
+  );
+  assert.match(approval.error?.nextAction ?? "", /--reason/u);
+
+  function unreadable(path: string) {
+    const result = check("put", [...scope, path, "--producer", "test"], 1);
+    assert.equal(result.error?.code, "EVIDENCE_INVALID_INPUT");
+    assert.match(result.error.message, /^Unreadable input /u);
+  }
+  unreadable("x".repeat(256));
+  if (process.getuid?.() !== 0) {
+    const locked = join(project, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, file), "fixture");
+    chmodSync(locked, 0o000);
+    try {
+      unreadable("locked");
+      unreadable("locked/" + file);
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  }
+  assert.match(
+    check("put", [...scope, file, "--max-bytes", "1", "--producer", "test"], 1).error?.nextAction ??
+      "",
+    /--max-bytes/u,
+  );
+  assert.match(
+    check("list", ["--worktree", join(project, "missing")], 2).error?.nextAction ?? "",
+    /--repo/u,
+  );
+  const put = check(
+    "put",
+    [
+      ...scope,
+      file,
+      "--producer",
+      "test",
+      "--extensions",
+      '{"count":2}',
+      "--agent-run-id",
+      "run-1",
+    ],
+    0,
+    true,
+  );
+  const id = put.data?.runId;
+  const directory = put.data?.directory;
+  assert.ok(typeof id === "string" && typeof directory === "string");
+  assert.ok(put.data);
+  assert.deepEqual((put.data.manifest as { extensions: unknown }).extensions, { count: 2 });
+  assert.deepEqual(
+    check("link", [...scope, "--cr", "pr-42", "--state", "open", "--run", id]).data?.linkedRunIds,
+    [id],
+  );
+  const list = check("list", [
+    ...scope,
+    "--cr",
+    "pr-42",
+    "--since",
+    "1h",
+    "--agent-run-id",
+    "run-1",
+  ]);
+  assert.ok(list.data);
+  assert.equal((list.data.runs as { runId: string }[])[0]?.runId, id);
+  assert.equal(list.data.nextCursor, null);
+  check("list", [...scope, "--limit", "501"], 2);
+  check("list", [...scope, "--since", "0h"], 2);
+  assert.equal(check("verify", [...scope, id]).data?.valid, true);
+  assert.equal(check("extract", [...scope, id, "copy"]).data, null);
+  assert.equal(readFileSync(join(project, "copy", file), "utf8"), "verified");
+  const pin = check("pin", [...scope, id, "--ref", "pr-42", "--reason", "review", "--no-expiry"]);
+  const pinId = pin.data?.pinId;
+  assert.ok(typeof pinId === "string");
+  assert.equal(check("unpin", [...scope, pinId]).data?.pinId, pinId);
+  assert.match(
+    check("unpin", [...scope, pinId], 1).error?.nextAction ?? "",
+    /swarmready evidence verify/u,
+  );
+  assert.equal(check("size", [...scope, "--refresh", "--by-producer"]).data?.runs, 1);
+  assert.ok(Array.isArray(check("metrics", ["--all"]).data?.samples));
+  const failure = check("prune", [...scope, "--resolver-cmd", '["false"]']);
+  assert.equal(failure.data?.hasMore, true);
+  assert.equal((failure.warnings[0] as { code: string }).code, "EVIDENCE_RESOLVER_FAILED");
+  check("prune", ["--all", "--resolver-cmd", "echo state"], 2);
+  check("prune", ["--all", ...scope], 2);
+  for (const command of ["prune", "reconcile"]) {
+    assert.equal(check(command, scope).data?.applied, false);
+    const host = check(command, ["--all", "--apply"]);
+    assert.ok(host.data);
+    assert.equal((host.data.repos as { applied: boolean }[])[0]?.applied, true);
+  }
+  function checkCron(storeEnv: string[]) {
+    const cron = check<string>("prune", ["--print-schedule", "cron"], 0, false, storeEnv).data;
+    assert.ok(typeof cron === "string" && cron.startsWith("17 * * * * AGENT_EVIDENCE_ROOT="));
+    assert.ok(!cron.includes("%"));
+    const scheduled = runCommand(
+      "env",
+      [
+        "-i",
+        "PATH=/usr/bin:/bin",
+        "HOME=" + join(project, "scheduler-home"),
+        "sh",
+        "-c",
+        cron.slice("17 * * * * ".length),
+      ],
+      dirname(project),
+    );
+    assert.equal(scheduled.status, 0, scheduled.stdout + scheduled.stderr);
+    assert.match(scheduled.stdout, /sample\/project, applied/u);
+  }
+  checkCron(evidenceEnv);
+  const xdgEnv = ["-u", "AGENT_EVIDENCE_ROOT", "XDG_STATE_HOME=" + join(project, "xdg-state")];
+  check("put", [...scope, file, "--producer", "test"], 0, false, xdgEnv);
+  checkCron(xdgEnv);
+  assert.match(
+    check<string>("prune", ["--print-schedule", "systemd"]).data ?? "",
+    /Environment="AGENT_EVIDENCE_ROOT=.*evidence with %% & '/u,
+  );
+  assert.match(
+    check<string>("prune", ["--print-schedule", "launchd"]).data ?? "",
+    /<key>EnvironmentVariables<\/key><dict><key>AGENT_EVIDENCE_ROOT<\/key><string>.*evidence with % &amp; '/u,
+  );
+  assert.match(
+    check<string>("init", ["--print-agents-md"]).data ?? "",
+    /node_modules\/@swarm-ax\/swarmready-tools\/skills\/agent-evidence\/SKILL\.md/u,
+  );
+  assert.ok(Array.isArray(check("schema", []).data?.commands));
+  check("put", [...scope, file, "--producer", "test"]);
+  const cursor = check("list", [...scope, "--limit", "1"]).data?.nextCursor;
+  assert.equal(typeof cursor, "string");
+  const page = check("list", [...scope, "--cursor", String(cursor)]);
+  assert.ok(page.data);
+  assert.equal((page.data.runs as { runId: string }[])[0]?.runId, id);
+  assert.equal(page.data.nextCursor, null);
+  rmSync(join(directory, "files", file));
+  const invalid = check("verify", [...scope, id], 1);
+  assert.equal(invalid.error?.code, "EVIDENCE_INVALID_RUN");
+  assert.equal(invalid.data?.valid, false);
+
+  const checkout = join(project, "checkout");
+  const nestedDir = join(checkout, "pkg");
+  mkdirSync(nestedDir, { recursive: true });
+  for (const args of [
+    ["init", "-q", "-b", "main"],
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "-q",
+      "--no-gpg-sign",
+      "--allow-empty",
+      "-m",
+      "Initial commit",
+    ],
+  ]) {
+    const git = runCommand("git", args, checkout);
+    assert.equal(git.status, 0, git.stderr);
+  }
+  writeFileSync(join(checkout, file), "root decoy");
+  writeFileSync(join(nestedDir, file), "subdirectory result");
+  const nested = check<CommittedRun>(
+    "put",
+    [file, "--producer", "test"],
+    0,
+    false,
+    evidenceEnv,
+    nestedDir,
+  ).data;
+  assert.ok(nested);
+  const storedPath = "pkg/" + file;
+  assert.deepEqual(
+    nested.manifest.files.map(({ path }) => path),
+    [storedPath],
+  );
+  assert.equal(
+    readFileSync(join(nested.directory, "files", storedPath), "utf8"),
+    "subdirectory result",
+  );
+}

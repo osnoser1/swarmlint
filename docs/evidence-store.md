@@ -647,9 +647,12 @@ prune [--all] [--apply] [--resolver-cmd <json-argv>|--offline] [--max-work-ms <m
 prune --print-schedule systemd|launchd|cron
 reconcile [--all] [--apply] [--max-work-ms <ms>]
 init --print-agents-md
+schema
 ```
 
-Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. `prune --print-schedule` prints a schedule without installing it. For example, `--resolver-cmd '["resolve-change-requests","--batch"]'` passes an argv array without shell interpretation. Run `prune` and `reconcile` in report-only mode unless `--apply` is present.
+Until configuration loading ships, the CLI supplies the core sensitivity policy and uses the store defaults with `AGENT_EVIDENCE_ROOT`. `swarmready evidence schema` returns the evidence tool schema. Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. `prune --print-schedule` prints a schedule without installing it. For example, `--resolver-cmd '["resolve-change-requests","--batch"]'` passes an argv array without shell interpretation. Run `prune` and `reconcile` in report-only mode unless `--apply` is present.
+
+When `put` runs from a checkout with neither `--base` nor `--worktree`, it resolves relative inputs from the current directory and records their paths relative to the checkout root. With `--worktree`, relative inputs resolve from that checkout's root by default. Use `--base <path>` to set both the input base and the root for recorded paths.
 
 List results by descending run ID. Default to 50 results, with integer limits from 1 to 500. The cursor is the last run ID returned if another page exists, or `null` at the end. Resume strictly below the cursor. Accept an ISO 8601 UTC timestamp or a positive integer with suffix `m`, `h`, or `d` for `--since`. Include runs at or after that instant.
 
@@ -709,7 +712,7 @@ export declare class RestrictedEvidenceError extends EvidenceError {
 }
 ```
 
-At the CLI boundary map `LOCK_BUSY` to `EVIDENCE_LOCK_TIMEOUT`, `UNSUPPORTED_PLATFORM` to `EVIDENCE_UNSUPPORTED_OS`, and `SQLITE_UNAVAILABLE` to `EVIDENCE_UNSUPPORTED_FILESYSTEM`. A lost reservation gives `EVIDENCE_IN_PROGRESS`. Map other unexpected failures, including `UNREADABLE_RECORD`, `UNSUPPORTED_RECORD` and `INVALID_HOST_ID`, to `EVIDENCE_IO`. The CLI stub uses `EVIDENCE_NOT_IMPLEMENTED` temporarily. For generated repo commands pass `--repo <key>` unless a two-segment dotless host makes the key ambiguous. In that case run from the source checkout without `--repo`.
+At the CLI boundary map `LOCK_BUSY` to `EVIDENCE_LOCK_TIMEOUT`, `UNSUPPORTED_PLATFORM` to `EVIDENCE_UNSUPPORTED_OS`, and `SQLITE_UNAVAILABLE` to `EVIDENCE_UNSUPPORTED_FILESYSTEM`. A lost reservation gives `EVIDENCE_IN_PROGRESS`. Map other unexpected failures, including `UNREADABLE_RECORD`, `UNSUPPORTED_RECORD` and `INVALID_HOST_ID`, to `EVIDENCE_IO`. For generated repo commands pass `--repo <key>` unless a two-segment dotless host makes the key ambiguous. In that case run from the source checkout without `--repo`.
 
 Set `command` to the canonical invocation name, such as `swarmready evidence put`, regardless of alias. Set `nextAction` to an exact runnable recovery command where one exists. Otherwise name the admissible alternative, such as running on Linux or macOS for `EVIDENCE_UNSUPPORTED_OS` or rerunning without a cancelled signal for `EVIDENCE_CANCELLED`. Expose a producer failure as the cause of `EVIDENCE_PRODUCER_FAILED`. When `verify` returns an invalid result, use its report as `data` with `EVIDENCE_INVALID_RUN`.
 

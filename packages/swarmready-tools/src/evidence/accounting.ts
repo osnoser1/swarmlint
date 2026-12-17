@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { writeRecord, isTimestamp, ToolError, uuidv7 } from "../shared/index.ts";
 import { detached } from "../shared/process.ts";
 import { flush, present, subdir } from "./layout.ts";
+import { pruneEntry } from "./prune-entry.ts";
 import { record, invalidRecord } from "./records.ts";
 import { locked, RUN_ID, STAGE } from "./reservation.ts";
 import type { EvidenceWarning, StoreConfig } from "./types.ts";
@@ -398,20 +399,9 @@ export function requestPrune(base: string, now = Date.now(), repo?: string): boo
     process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE !== "1" &&
     !readdirSync(dir).some((n) => /^\d{12}\.json$/u.test(n) && n > name)
   )
-    detached(
-      [
-        process.execPath,
-        resolve(import.meta.dirname, "..", "cli.js"),
-        "evidence",
-        "prune",
-        "--repo",
-        repo,
-        "--apply",
-      ],
-      {
-        AGENT_EVIDENCE_ROOT: resolve(base, ...repo.split("/").map(() => ".."), ".."),
-      },
-    );
+    detached([...pruneEntry(), "evidence", "prune", "--repo", repo, "--apply"], {
+      AGENT_EVIDENCE_ROOT: resolve(base, ...repo.split("/").map(() => ".."), ".."),
+    });
   return won;
 }
 

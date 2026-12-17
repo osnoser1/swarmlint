@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { runCommand } from "../../../tools/git.ts";
+import { pruneEntry } from "./evidence/prune-entry.ts";
 import { toolError } from "./main.ts";
 import { gitContext, ToolError } from "./shared/index.ts";
 import { codes } from "./tools/evidence.ts";
@@ -47,15 +48,15 @@ void test("failure is one human line or an actionable JSON envelope", () => {
     /^USAGE Unknown tool unknown tool\. List the tools with swarmready schema\.\n$/u,
   );
   const result = cli("evidence", "put", "--json");
-  assert.equal(result.status, 1);
+  assert.equal(result.status, 2);
   assert.equal(result.stderr, "");
   const { command, error } = JSON.parse(result.stdout) as {
     command: string;
     error: { code: string; nextAction: string };
   };
-  assert.equal(command, "swarmready evidence");
-  assert.equal(error.code, "EVIDENCE_NOT_IMPLEMENTED");
-  assert.match(error.nextAction, /issues\/401/u);
+  assert.equal(command, "swarmready evidence put");
+  assert.equal(error.code, "EVIDENCE_USAGE");
+  assert.match(error.nextAction, /swarmready help evidence/u);
 });
 
 // The closed error codes that docs/evidence-store.md promises.
@@ -111,4 +112,12 @@ void test("aliases run their tool through a dedicated entry or a registered link
     run("cli.ts", "evidence", "--help", "--json"),
   );
   assert.deepEqual(run(join(dir, "swarmready-linux-x64"), "--help"), run("cli.ts", "--help"));
+});
+
+void test("detached maintenance uses the native executable or the package bin", () => {
+  assert.deepEqual(pruneEntry("scriptc", "/bin/swarmready"), ["/bin/swarmready"]);
+  assert.deepEqual(pruneEntry("node", "/bin/node"), [
+    "/bin/node",
+    join(import.meta.dirname, "cli.js"),
+  ]);
 });

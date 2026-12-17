@@ -24,7 +24,15 @@ import {
 } from "../shared/index.ts";
 import { removeDelta, PRODUCER, recordCounters, settle, threshold } from "./accounting.ts";
 import { admit, burst, metrics } from "./capacity.ts";
-import { checkChain, importFiles, ingest, realBase, type Dir, type Hooks } from "./ingest.ts";
+import {
+  checkChain,
+  importFiles,
+  ingest,
+  inputStat,
+  realBase,
+  type Dir,
+  type Hooks,
+} from "./ingest.ts";
 import {
   bindRepo,
   cancelled,
@@ -79,7 +87,7 @@ function validate(state: State, options: PutOptions, paths: string[] | undefined
           reason: input.reason,
           days: input.days === undefined ? (config.retention?.defaultPinDays ?? 180) : input.days,
         };
-  const changeRequest = changeRequestId(options);
+  const changeRequest = changeRequestId({ ...options });
   const metadata = describe(options, binding, config, root, changeRequest);
   // Measure escaped UTF-8 together. Reserve space for the generated IDs,
   // timestamps, field names and receipt reference in the publication intent.
@@ -128,7 +136,10 @@ function validate(state: State, options: PutOptions, paths: string[] | undefined
     limit < 0 ||
     limit > ceiling
   )
-    usage("Invalid run limit.", "Set maxBytes to nonnegative integer bytes within the ceiling.");
+    usage(
+      "Invalid run limit.",
+      "Set --max-bytes (API: maxBytes) to nonnegative integer bytes within the ceiling.",
+    );
   if (paths?.length === 0) usage("No input files.", "Supply at least one regular file.");
   return { limit, changeRequest, metadata, producer, pin, approvalReason };
 }
@@ -184,7 +195,7 @@ function producerFailed(runId: string, failure: { message: string }) {
 }
 
 function named(base: string, path: string | undefined) {
-  return lstatSync(resolve(base, path ?? ""), { throwIfNoEntry: false })?.isFile() === true;
+  return inputStat(resolve(base, path ?? ""))?.isFile() === true;
 }
 
 function identity(path: string): Dir {
@@ -224,7 +235,7 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
     findRefs: (filter) => boundary(() => findRefs(root, settings, filter)),
     async prune(options) {
       const repos: import("./types.ts").PruneReport[] = [];
-      for (const r of await maintainAll(root, settings, hooks, options, true)) {
+      for (const r of await maintainAll(root, settings, hooks, { ...options }, true)) {
         repos.push({
           repo: r.repo,
           applied: r.applied,
@@ -244,7 +255,7 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
     },
     async reconcile(options) {
       const repos: import("./types.ts").ReconcileReport[] = [];
-      for (const r of await maintainAll(root, settings, hooks, options, false)) {
+      for (const r of await maintainAll(root, settings, hooks, { ...options }, false)) {
         repos.push({
           repo: r.repo,
           applied: r.applied,
@@ -274,10 +285,11 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
       return {
         ...reader(root, state.config, state.binding, hooks),
         repo: state.binding.repo,
-        prune: (options) => maintain(root, state.binding.repo, state.config, hooks, options, true),
+        prune: (options) =>
+          maintain(root, state.binding.repo, state.config, hooks, { ...options }, true),
         reconcile: (options) =>
-          maintain(root, state.binding.repo, state.config, hooks, options, false),
-        withDurableRun: (options, produce) => write(state, options, produce),
+          maintain(root, state.binding.repo, state.config, hooks, { ...options }, false),
+        withDurableRun: (options, produce) => write(state, { ...options }, produce),
         putFiles: async (options, paths) => {
           const run = await write(state, options, async () => undefined, paths);
           return {
@@ -323,7 +335,7 @@ async function write<T>(
   )
     usage(
       "Invalid sensitivity approval.",
-      "Supply one explicit file and a nonempty approvalReason.",
+      "Supply one explicit file and a nonempty --reason (API: approvalReason).",
     );
   const base = repoDir(root, repo);
   const stageName = "stage-" + randomUUID();

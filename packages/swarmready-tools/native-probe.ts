@@ -7,6 +7,7 @@ import {
   createCoreSensitivityPolicy,
   createSensitivityPolicy,
 } from "./src/evidence/guard/index.ts";
+import { pruneEntry } from "./src/evidence/prune-entry.ts";
 import {
   atomicWrite,
   fingerprint,
@@ -118,6 +119,9 @@ if (mode === "contend") {
     }
   });
 } else {
+  const entry = pruneEntry();
+  if (entry.length !== 1 || entry[0] !== process.execPath)
+    throw new Error("Resolve background prune through the running native executable.");
   const root = mode;
   if (root === "") throw new Error("Pass an empty temporary directory.");
   const id = hostId(root);

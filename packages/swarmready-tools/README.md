@@ -84,9 +84,9 @@ settings. A timeout or batch size override keeps the shared callback.
 Above a soft watermark or on a busy accounting fold, the store requests
 a detached prune through this package's CLI at most once per repo every
 five minutes. Set `AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1` to suppress spawning.
-The evidence CLI is still a stub. Use `await repo.prune({ apply: true })`
-for scheduled maintenance and `await repo.reconcile({ apply: true })`
-to repair a repo identified by an `EVIDENCE_IO` warning.
+Use `swarmready evidence prune` to preview expiry and `swarmready evidence reconcile`
+to preview repairs. Add `--apply` to perform the operation. See the packaged
+[agent-evidence skill](skills/agent-evidence/SKILL.md) for capture and recovery.
 
 Above a high watermark, a write tries to evict eligible runs down to the low
 watermark without waiting for locks. If protected runs keep usage high,
