@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 
+import { sharedAdmins } from "./identity.ts";
+
 // Split on ASCII delimiters before decoding. Invalid values are display-only.
 function decode(raw: string) {
   const bytes = Buffer.from(raw, "latin1");
@@ -38,15 +40,21 @@ export function registrations(bytes: Buffer): Registration[] {
         prunable: fields.some((f) => f === "prunable" || f.startsWith("prunable ")),
       };
     });
-  return entries.map(({ name, raw, ...entry }) => {
+  const shared = sharedAdmins(entries);
+  const issued = new Set<string>();
+  return entries.map(({ name, raw, ...entry }, index) => {
+    const sharedAdmin = shared.has(index);
+    if (names.get(name) === 1) return { ...entry, id: name, sharedAdmin };
     const suffix =
       "~" + createHash("sha256").update(Buffer.from(raw, "latin1")).digest("hex").slice(0, 12);
-    let id = name;
-    if ((names.get(name) ?? 0) > 1)
-      do {
-        id += suffix;
-      } while (names.has(id));
-    return { ...entry, id };
+    const base = name + suffix;
+    let id = base;
+    // A repeated path produces the same hash. Use its position in this listing
+    // to distinguish display IDs while reserving all unmodified names.
+    for (let ordinal = index + 1; names.has(id) || issued.has(id); ordinal++)
+      id = base + "~" + ordinal;
+    issued.add(id);
+    return { ...entry, id, sharedAdmin };
   });
 }
 export interface Registration {
@@ -59,4 +67,5 @@ export interface Registration {
   valid: boolean;
   locked: boolean;
   prunable: boolean;
+  sharedAdmin: boolean;
 }

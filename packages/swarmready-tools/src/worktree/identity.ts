@@ -9,6 +9,41 @@ export function canonicalCheckout(path: string): string {
   return realpathSync(path);
 }
 
+function checkoutAdmin(target: string): string | undefined {
+  const pointer = join(target, ".git");
+  const stat = lstatSync(pointer);
+  if (!stat.isFile() || !(stat.mode & 0o444)) return undefined;
+  const link = readOptional(pointer);
+  if (link === undefined || !link.startsWith("gitdir: ")) return undefined;
+  return realpathSync(resolve(target, link.slice(8).replace(/\n$/u, "")));
+}
+
+export function sharedAdmins(
+  entries: readonly Pick<Registration, "path" | "pathValid">[],
+): Set<number> {
+  const firstByAdmin = new Map<string, number>();
+  const shared = new Set<number>();
+  // Accepted risk: checkout filesystem reads can block on a stalled mount.
+  // Git's timeout only covers Git processes. Inspect locked paths here too,
+  // since their pointers can make an unlocked checkout share an admin directory.
+  for (const [index, entry] of entries.entries()) {
+    if (!entry.pathValid) continue;
+    try {
+      const admin = checkoutAdmin(canonicalCheckout(entry.path));
+      if (admin === undefined) continue;
+      const first = firstByAdmin.get(admin);
+      if (first === undefined) firstByAdmin.set(admin, index);
+      else {
+        shared.add(first);
+        shared.add(index);
+      }
+    } catch {
+      // The identity gate handles unreadable pointers.
+    }
+  }
+  return shared;
+}
+
 export function verified(
   entry: Registration,
   target: string,
@@ -16,12 +51,8 @@ export function verified(
   git: typeof inspectGit,
 ): boolean {
   const pointer = join(target, ".git");
-  const stat = lstatSync(pointer);
-  if (!stat.isFile() || !(stat.mode & 0o444)) return false;
-  const link = readOptional(pointer);
-  if (link === undefined || !link.startsWith("gitdir: ")) return false;
-  const admin = realpathSync(resolve(target, link.slice(8).replace(/\n$/u, "")));
-  if (dirname(admin) !== join(common, "worktrees")) return false;
+  const admin = checkoutAdmin(target);
+  if (admin === undefined || dirname(admin) !== join(common, "worktrees")) return false;
   const back = readOptional(join(admin, "gitdir"))?.replace(/\n$/u, "");
   if (back === undefined || back === "") return false;
   // Absolute admin records retain the registered spelling, even for a valid alias.

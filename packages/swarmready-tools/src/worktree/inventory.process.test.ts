@@ -16,11 +16,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-function fixture(t: TestContext) {
+function fixture(t: TestContext, gitConfig: string[] = []) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "inventory-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -41,7 +41,7 @@ function fixture(t: TestContext) {
     "-m",
     "Initial",
   );
-  git("worktree", "add", "-b", "topic", topic);
+  git(...gitConfig, "worktree", "add", "-b", "topic", topic);
   const cli = (cwd: string, ...args: string[]) =>
     execFileSync(process.execPath, [join(import.meta.dirname, "../cli.ts"), "worktree", ...args], {
       cwd,
@@ -75,6 +75,17 @@ function fixture(t: TestContext) {
   const reason = (cwd = repo, ...args: string[]) =>
     rows(cwd, ...args).find((row) => row.path === topic)?.reason;
   return { repo, root, topic, git, cli, list, rows, reason };
+}
+
+function snapshot(...dirs: string[]) {
+  return dirs.flatMap((dir) =>
+    [dir, ...readdirSync(dir, { recursive: true, encoding: "utf8" }).map((p) => join(dir, p))]
+      .sort()
+      .map((path) => {
+        const { mtimeNs, ctimeNs, ino } = lstatSync(path, { bigint: true });
+        return [path, mtimeNs, ctimeNs, ino];
+      }),
+  );
 }
 
 void test("WL-unregistered-directory", (t) => {
@@ -114,29 +125,20 @@ void test("WL-protected-checkout", (t) => {
 void test("WL-worktree-lock", (t) => {
   const { repo, topic, git, rows } = fixture(t);
 
-  const snapshot = () =>
-    [repo, topic].flatMap((dir) =>
-      [dir, ...readdirSync(dir, { recursive: true, encoding: "utf8" }).map((p) => join(dir, p))]
-        .sort()
-        .map((path) => {
-          const { mtimeNs, ctimeNs, ino } = lstatSync(path, { bigint: true });
-          return [path, mtimeNs, ctimeNs, ino];
-        }),
-    );
-  const unlocked = snapshot();
+  const unlocked = snapshot(repo, topic);
   assert.equal(rows()[1]?.reason, "inspection-incomplete");
-  assert.deepEqual(snapshot(), unlocked);
+  assert.deepEqual(snapshot(repo, topic), unlocked);
   git("worktree", "lock", topic);
-  const plain = snapshot();
+  const plain = snapshot(repo, topic);
   assert.equal(rows()[1]?.reason, "worktree-lock");
-  assert.deepEqual(snapshot(), plain);
+  assert.deepEqual(snapshot(repo, topic), plain);
   git("worktree", "unlock", topic);
   git("worktree", "lock", "--reason", "still busy", topic);
-  const before = snapshot();
+  const before = snapshot(repo, topic);
   const locked = rows()[1];
   assert.equal(locked?.reason, "worktree-lock");
   assert.match(locked.next, /worktree list --porcelain/u);
-  assert.deepEqual(snapshot(), before);
+  assert.deepEqual(snapshot(repo, topic), before);
   assert.match(git("worktree", "list", "--porcelain"), /locked still busy/u);
 });
 
@@ -168,7 +170,7 @@ void test("WL-registered-path-symlink", async (t) => {
 });
 
 void test("WL-unreadable-git-identity", async (t) => {
-  const { repo, topic, root, git, reason } = fixture(t);
+  const { repo, topic, root, git, reason, rows } = fixture(t);
   git("-C", topic, "switch", "--detach");
   const pointer = join(topic, ".git");
   const saved = join(root, "saved");
@@ -185,7 +187,16 @@ void test("WL-unreadable-git-identity", async (t) => {
   const other = join(root, "other");
   git("worktree", "add", "--detach", other);
   writeFileSync(pointer, readFileSync(join(other, ".git")));
-  assert.equal(reason(), "unreadable-git-identity");
+  const before = snapshot(repo, topic, other);
+  const swapped = rows();
+  assert.equal(swapped.find((row) => row.path === topic)?.reason, "unreadable-git-identity");
+  assert.equal(swapped.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+  assert.deepEqual(snapshot(repo, topic, other), before);
+  git("worktree", "lock", topic);
+  const locked = rows();
+  assert.equal(locked.find((row) => row.path === topic)?.reason, "worktree-lock");
+  assert.equal(locked.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+  git("worktree", "unlock", topic);
   renameSync(saved, pointer);
   const { inventory } = await import("./inventory.ts");
   const { inspectGit } = await import("./git.ts");
@@ -275,7 +286,56 @@ void test("WL-unreadable-git-identity rejects both registrations sharing a detac
     assert.match(entry.next, /rev-parse --absolute-git-dir/u);
   }
   assert.ok(existsSync(join(other, ".git")));
+
+  writeFileSync(join(repo, ".git", "worktrees", "child", "gitdir"), join(other, ".git") + "\n");
+  const samePath = rows().filter((row) => row.path === other);
+  assert.equal(samePath.length, 2);
+  assert.equal(new Set(samePath.map((row) => row.id)).size, 2);
+  for (const entry of samePath) assert.equal(entry.reason, "unreadable-git-identity");
 });
+
+const relativeConfig = ["-c", "worktree.useRelativePaths=true"];
+for (const variant of ["swap", "alias"]) {
+  void test(
+    "WL-unreadable-git-identity keeps both relative registrations after " + variant,
+    async (t) => {
+      const { repo, root, topic, git, rows } = fixture(t, relativeConfig);
+      const admin = join(repo, ".git", "worktrees", "child");
+      const back = readFileSync(join(admin, "gitdir"), "utf8").trimEnd();
+      // capability: Older Git versions ignore worktree.useRelativePaths and write absolute paths.
+      if (isAbsolute(back)) {
+        t.skip("Git does not support worktree.useRelativePaths");
+        return;
+      }
+      git("-C", topic, "switch", "--detach");
+      const other = join(root, "harness", "other");
+      git(...relativeConfig, "worktree", "add", "--detach", other);
+      assert.equal(rows().filter((row) => row.reason === "inspection-incomplete").length, 2);
+
+      if (variant === "swap") {
+        const { verified } = await import("./identity.ts");
+        const { registrations } = await import("./registrations.ts");
+        const { inspectGit } = await import("./git.ts");
+        const listed = inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]);
+        const entry = registrations(listed).find((row) => row.path === topic);
+        assert.ok(entry);
+        const common = join(repo, ".git");
+        assert.equal(verified(entry, topic, common, inspectGit), true);
+        writeFileSync(join(topic, ".git"), readFileSync(join(other, ".git")));
+        // Check the back-pointer independently of the inventory's shared-admin guard.
+        assert.equal(verified(entry, topic, common, inspectGit), false);
+      } else {
+        renameSync(topic, join(root, "saved"));
+        symlinkSync("other", topic);
+      }
+
+      const linked = rows().filter((row) => row.path !== repo);
+      assert.equal(linked.length, 2);
+      for (const row of linked) assert.equal(row.reason, "unreadable-git-identity");
+      assert.equal(new Set(linked.map((row) => row.id)).size, 2);
+    },
+  );
+}
 
 void test("WL-unreadable-git-identity checks pointer type and admin location before Git", async (t) => {
   const { repo, topic, root, git } = fixture(t);
