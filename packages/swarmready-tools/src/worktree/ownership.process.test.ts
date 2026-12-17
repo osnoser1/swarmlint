@@ -19,7 +19,7 @@ import { shellQuote } from "../shared/output.ts";
 import { childProcess, execFileSync, inspectGit, spawn } from "../test/worktree-process.ts";
 import { gates } from "./gates.generated.ts";
 import { gate as processGate } from "./gates/checkout-process.ts";
-import { resolveProgram } from "./git-program.ts";
+import { programPath, requireProgram, resolveProgram } from "./git-program.ts";
 import { inventory } from "./inventory.ts";
 import { linuxPaths, processObservation } from "./observation.ts";
 import { ownershipPass } from "./ownership.ts";
@@ -1069,8 +1069,8 @@ void test(unknown + "producer resolution rejects cwd-dependent commands", () => 
   assert.equal(resolveProgram("./producer", "/bin"), undefined);
   assert.equal(resolveProgram("sh", ":/bin"), undefined);
   assert.equal(resolveProgram("sh", ".:/bin"), undefined);
-  assert.equal(resolveProgram("sh", "/bin:."), "/bin/sh");
-  assert.equal(resolveProgram("/bin/sh", "."), "/bin/sh");
+  assert.equal(programPath(requireProgram(resolveProgram("sh", "/bin:."))), "/bin/sh");
+  assert.equal(programPath(requireProgram(resolveProgram("/bin/sh", "."))), "/bin/sh");
 });
 
 void test(busy + "malformed scan arguments give one usage line", () => {

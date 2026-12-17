@@ -90,18 +90,37 @@
                 "message": "Use the resolved-program launchers in worktree/git.ts."
               },
               {
+                "name": "node:module",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "module",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "node:worker_threads",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "worker_threads",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "node:vm",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "vm",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
                 "name": "bun",
                 "message": "Use the resolved-program launchers in worktree/git.ts."
               }
             ],
             "patterns": [
               {
-                "group": [
-                  "**/shared/git.*",
-                  "**/shared/process.*",
-                  "**/test/worktree-process.*",
-                  "**/tools/git.*"
-                ],
+                "group": ["**/shared/git.*", "**/shared/process.*", "**/test/**", "**/tools/git.*"],
                 "message": "Use the resolved-program launchers in worktree/git.ts."
               }
             ]
@@ -111,6 +130,14 @@
           "error",
           {
             "name": "Bun",
+            "message": "Use the resolved-program launchers in worktree/git.ts."
+          }
+        ],
+        "eslint/no-restricted-properties": [
+          "error",
+          {
+            "object": "process",
+            "property": "getBuiltinModule",
             "message": "Use the resolved-program launchers in worktree/git.ts."
           }
         ],
