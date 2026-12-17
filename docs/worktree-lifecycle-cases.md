@@ -427,7 +427,7 @@ Use a temporary repository and a clean linked checkout. Configure a positive idl
 
 ### WL-non-utf8-registration Non-UTF-8 worktree path or branch
 
-**Keep.** Feed NUL-delimited registrations with a non-UTF-8 path and, separately, a non-UTF-8 branch. A present checkout with a non-UTF-8 path keeps every registration, because its admin directory cannot be compared: assert the other entries are kept with `unreadable-git-identity` unless an earlier gate keeps them. A non-UTF-8 branch keeps only the affected entry: assert the other entries retain their verdicts. Assert no removal uses a replacement-character path.
+**Keep.** Feed NUL-delimited registrations with a non-UTF-8 path and, separately, a non-UTF-8 branch. A non-UTF-8 path keeps every registration, whether or not its checkout is present, because inspection reads no path it cannot report: run it with the checkout absent and as a symlink to a valid checkout, locked and unlocked. Assert the other entries are kept with `unreadable-git-identity` unless an earlier gate keeps them, with `next` naming the byte listing (`worktree list --porcelain -z | od -An -tx1`). A non-UTF-8 branch keeps only the affected entry: assert the other entries retain their verdicts. Assert no removal uses a replacement-character path.
 
 <a name="wl-git-removal-failed"></a>
 

@@ -302,7 +302,13 @@ void test("WL-worktree-lock keeps peers when NODE_OPTIONS preloads a forged answ
 });
 
 for (const locked of [false, true])
-  for (const fault of ["private checkout", "physical path", "pointer value"] as const)
+  for (const fault of [
+    "private checkout",
+    "physical path",
+    "pointer value",
+    "missing path",
+    "symlinked path",
+  ] as const)
     void test(
       "WL-non-utf8-registration keeps peers of a " +
         (locked ? "locked " : "") +
@@ -315,28 +321,41 @@ for (const locked of [false, true])
         if (locked) git("worktree", "lock", topic);
         const raw = Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]);
         let listed = topic;
+        const registered = (path: Buffer) => {
+          writeFileSync(
+            join(repo, ".git", "worktrees", "child", "gitdir"),
+            Buffer.concat([path, Buffer.from("/.git\n")]),
+          );
+          listed = "bytes:" + path.toString("hex");
+        };
         if (fault === "pointer value") {
           symlinkSync(admin, raw);
           writeFileSync(
             join(topic, ".git"),
             Buffer.concat([Buffer.from("gitdir: "), raw, Buffer.from("\n")]),
           );
+        } else if (fault === "missing path" || fault === "symlinked path") {
+          // The checkout keeps its own admin, so only its path is in doubt.
+          const actual = join(root, "actual");
+          renameSync(topic, actual);
+          writeFileSync(
+            join(actual, ".git"),
+            "gitdir: " + join(repo, ".git", "worktrees", "child") + "\n",
+          );
+          if (fault === "symlinked path") symlinkSync(actual, raw);
+          registered(raw);
         } else {
           renameSync(topic, raw);
           if (fault === "physical path") symlinkSync(raw, topic);
           else {
-            writeFileSync(
-              join(repo, ".git", "worktrees", "child", "gitdir"),
-              Buffer.concat([raw, Buffer.from("/.git\n")]),
-            );
-            listed = "bytes:" + raw.toString("hex");
+            registered(raw);
             deny(raw);
           }
         }
         const inventory = rows();
         assert.equal(
           row(inventory, listed).reason,
-          fault === "private checkout"
+          listed !== topic
             ? "non-utf8-registration"
             : locked
               ? "worktree-lock"
@@ -344,7 +363,7 @@ for (const locked of [false, true])
         );
         const peer = row(inventory, other);
         assert.equal(peer.reason, "unreadable-git-identity");
-        if (fault === "private checkout")
+        if (listed !== topic)
           assert.match(peer.next, / worktree list --porcelain -z \| od -An -tx1$/u);
         else assert.ok(peer.next.includes(topic), peer.next);
       },

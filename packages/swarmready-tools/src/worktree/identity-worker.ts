@@ -86,7 +86,9 @@ function classify(value, common) {
   }
   try {
     const raw = bytes(value);
-    check(raw[0] === 47);
+    // Invalid bytes are unknown before any filesystem access, present or not.
+    const registered = text(raw);
+    check(registered[0] === "/");
     const root = lookup(raw, "ROOT");
     if (root.answer) return root.answer;
     const checkout = root.stat.isSymbolicLink() ? fs.statSync(raw, big) : root.stat;

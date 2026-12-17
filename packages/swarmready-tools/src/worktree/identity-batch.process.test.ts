@@ -376,6 +376,17 @@ void test("WL-unreadable-git-identity classifier answers for each pointer shape"
   assert.ok(git("worktree", "list").includes(b));
 });
 
+void test("WL-non-utf8-registration classifier reads no path with invalid bytes", () => {
+  for (const raw of [
+    Buffer.concat([Buffer.from("/missing-"), Buffer.from([255])]),
+    Buffer.from("/with\0nul"),
+  ]) {
+    const { output, calls } = evaluate([hex("/common"), hex(raw)]);
+    assert.equal(output, "SR1 BEGIN 0\nSR1 UNKNOWN 0 -\nSR1 END 1\n");
+    assert.deepEqual(calls, []);
+  }
+});
+
 function transport(stdout: string, overrides: Partial<Transport> = {}): Transport {
   return {
     status: 0,

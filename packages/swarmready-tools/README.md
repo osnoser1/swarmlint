@@ -121,7 +121,7 @@ or checkout with another. The child starts with an empty environment and has
 two seconds per batch. On timeout its supervisor kills it. A child stuck in
 uninterruptible I/O exits when the mount responds. Only a checkout or `.git`
 that is missing (`ENOENT`) or disconnected (`ENOTCONN`) counts as absent. Any
-other failure, a timeout, or invalid UTF-8 in a present path keeps every
+other failure, a timeout, or invalid UTF-8 in any registered path keeps every
 registration, and `next` names the checkout to inspect. A runtime other than
 the `node` executable, including the native build, keeps every registration.
 
