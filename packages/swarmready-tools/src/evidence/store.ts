@@ -18,7 +18,6 @@ import {
   fingerprint,
   currentOwner,
   hostId,
-  pinId,
   requirePlatform,
   runId,
   ToolError,
@@ -47,8 +46,12 @@ import {
   subdir,
   type Binding,
 } from "./layout.ts";
+import { usage, day, summary, pointer, changeRequestId, plan, validPin } from "./links.ts";
+import { installLink } from "./protection.ts";
+import { reader, boundary, findRefs } from "./read.ts";
 import { manifestFor, MAX_MANIFEST_BYTES } from "./records.ts";
 import { locked, reserve, RUN_ID, STAGE, type Effects, type Outcome } from "./reservation.ts";
+import { hostSize } from "./size.ts";
 import type {
   CommittedRun,
   EvidenceManifestV2,
@@ -60,10 +63,6 @@ import type {
   StoreConfig,
 } from "./types.ts";
 
-function usage(reason: string, action: string): never {
-  refuse("EVIDENCE_USAGE", reason, action);
-}
-
 function quietly(work: () => void) {
   try {
     work();
@@ -72,42 +71,12 @@ function quietly(work: () => void) {
   }
 }
 
-function day(id: string) {
-  return id.slice(0, 4) + "-" + id.slice(4, 6) + "-" + id.slice(6, 8);
-}
-
-function summary(m: EvidenceManifestV2) {
-  const { agentRunId } = m.actor;
-  return {
-    version: 1,
-    runId: m.runId,
-    producer: m.producer,
-    ...(agentRunId === undefined ? {} : { agentRunId }),
-    createdAt: m.createdAt,
-    logicalBytes: m.summary.logicalBytes,
-    fileCount: m.summary.fileCount,
-  };
-}
-
-function pointer(base: string, kind: string, key: string, id: string, data: object) {
-  writeRecord(join(subdir(base, "links", kind, key), id + ".json"), JSON.stringify(data), "create");
-}
-
-const PIN_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}-[a-f0-9]{8}$/u;
-
 // A receipt can only restore the initial pin for this one run. Check its
 // identity before creating any paths or pointers during recovery.
 function validatePin(value: unknown, id: string): void {
   if (value === null) return;
   const pin = value as Partial<PinRecord> | undefined;
-  if (
-    pin?.version !== 1 ||
-    typeof pin.pinId !== "string" ||
-    !PIN_ID.test(pin.pinId) ||
-    !Array.isArray(pin.runIds) ||
-    pin.runIds.length !== 1 ||
-    pin.runIds[0] !== id
-  )
+  if (!validPin(pin) || pin.runIds.length !== 1 || pin.runIds[0] !== id)
     throw new ToolError(
       "EVIDENCE_RECOVERY_REQUIRED",
       "Invalid planned pin for " + id + ".",
@@ -142,22 +111,23 @@ function index(base: string, m: EvidenceManifestV2, pin: PinRecord | null, recov
   // either sees the protection after its move or this attempt withdraws it.
   const created: string[] = [];
   const cr = source.initialChangeRequest;
-  if (cr !== null) {
-    const path = join(subdir(base, "links", "change-request", cr), id + ".json");
-    if (writeRecord(path, JSON.stringify({ ...record, linkedAt: m.createdAt }), "create"))
-      created.push(path);
-  }
-  if (pin) {
-    const path = join(subdir(base, "pins"), pin.pinId + ".json");
-    if (writeRecord(path, JSON.stringify(pin), "create")) created.push(path);
-  }
-  if ((cr !== null || pin) && !present(join(base, "runs", id, "manifest.json"))) {
-    for (const path of created) rmSync(path, { force: true });
-    throw new ToolError(
-      "EVIDENCE_RUN_NOT_FOUND",
-      "Run " + id + " was removed while its pin or change-request link was written.",
-      "Rerun the producer with a new idempotency key.",
-    );
+  const intents: string[] = [];
+  try {
+    if (cr !== null) installLink(base, cr, m, m.createdAt, intents, created);
+    if (pin) {
+      const path = join(subdir(base, "pins"), pin.pinId + ".json");
+      if (writeRecord(path, JSON.stringify(pin), "create")) created.push(path);
+    }
+    if ((cr !== null || pin) && !present(join(base, "runs", id, "manifest.json"))) {
+      for (const path of created) rmSync(path, { force: true });
+      throw new ToolError(
+        "EVIDENCE_RUN_NOT_FOUND",
+        "Run " + id + " was removed while its pin or change-request link was written.",
+        "Rerun the producer with a new idempotency key.",
+      );
+    }
+  } finally {
+    for (const path of intents) rmSync(path, { force: true });
   }
 }
 
@@ -196,37 +166,17 @@ function recover(base: string, effects: Effects): Outcome | undefined {
   return undefined;
 }
 
-function changeRequestId(options: PutOptions): string | null {
-  const { pr, changeRequest } = options;
-  if (pr !== undefined && changeRequest !== undefined)
-    usage("Both pr and changeRequest supplied.", "Pass only one of pr or changeRequest.");
-  if (pr !== undefined) {
-    if (!Number.isSafeInteger(pr) || pr <= 0)
-      usage("Invalid pr " + pr + ".", "Pass pr as a positive integer.");
-    return "pr-" + pr;
-  }
-  if (changeRequest === undefined) return null;
-  const match = /^([a-z][a-z0-9]*)-([a-z0-9][a-z0-9._-]*)$/u.exec(changeRequest.toLowerCase());
-  const kind = match?.[1];
-  const suffix = match?.[2];
-  if (kind === undefined || suffix === undefined || changeRequest.length > 255)
-    usage(
-      "Invalid change request " + JSON.stringify(changeRequest) + ".",
-      "Pass <kind>-<id>, such as pr-12 or mr-7.",
-    );
-  if (["pr", "mr", "cr"].includes(kind)) {
-    if (!/^[0-9]+$/u.test(suffix))
-      usage("Change request " + changeRequest + " needs a number.", "Pass " + kind + "-<number>.");
-    return kind + "-" + (suffix.replace(/^0+/u, "") || "0");
-  }
-  return kind + "-" + suffix;
-}
-
 function validate(state: State, options: PutOptions, paths: string[] | undefined) {
   const { config, binding, root } = state;
   const { producer, pin: input, approvalReason } = options;
   const pin =
-    input === undefined ? undefined : { ref: input.ref, reason: input.reason, days: input.days };
+    input === undefined
+      ? undefined
+      : {
+          ref: input.ref,
+          reason: input.reason,
+          days: input.days === undefined ? (config.retention?.defaultPinDays ?? 180) : input.days,
+        };
   const changeRequest = changeRequestId(options);
   const metadata = describe(options, binding, config, root, changeRequest);
   // Measure escaped UTF-8 together. Reserve space for the generated IDs,
@@ -290,26 +240,6 @@ function canonical(value: unknown): unknown {
       .sort()
       .map((key) => [key, canonical(record[key])]),
   );
-}
-
-function plan(
-  pin: { ref: string; reason: string; days: number | null | undefined },
-  host: string,
-  now: number,
-  id: string,
-  actor: EvidenceManifestV2["actor"],
-): PinRecord {
-  const days = pin.days === undefined ? 180 : pin.days;
-  return {
-    version: 1,
-    pinId: pinId(host, now),
-    runIds: [id],
-    ref: pin.ref,
-    reason: pin.reason,
-    createdBy: actor.agentRunId ?? actor.sessionId ?? null,
-    createdAt: new Date(now).toISOString(),
-    expiresAt: days === null ? null : new Date(now + days * 86400000).toISOString(),
-  };
 }
 
 // Never hand a caller-owned object to the receipt serializer. A getter or a
@@ -382,9 +312,12 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
   const root = storeRoot(config, hooks);
   const settings = { ...config };
   return {
+    size: (options) => boundary(() => hostSize(root, settings, options)),
+    findRefs: (filter) => boundary(() => findRefs(root, settings, filter)),
     openRepo(selector) {
       const state = { root, config: settings, hooks, binding: bindRepo(selector, settings) };
       return {
+        ...reader(root, settings, state.binding, hooks),
         repo: state.binding.repo,
         withDurableRun: (options, produce) => write(state, options, produce),
         putFiles: async (options, paths) => {
@@ -453,7 +386,7 @@ async function write<T>(
           ? {
               ref: requestedPin.ref,
               reason: requestedPin.reason,
-              days: requestedPin.days === undefined ? 180 : requestedPin.days,
+              days: requestedPin.days,
             }
           : null,
         limit,
@@ -558,6 +491,14 @@ async function write<T>(
       signal,
       counters,
     });
+    const tree = metadata.source.worktree;
+    if (
+      tree !== null &&
+      putBase !== undefined &&
+      (tree === putBase || putBase.startsWith(tree + "/"))
+    )
+      for (const file of content.files)
+        if (file.sourcePath !== null) file.sourcePath = relative(tree, file.sourcePath);
     const now = Date.now();
     const id = runId(host, now);
     const manifest: EvidenceManifestV2 = {
@@ -574,7 +515,7 @@ async function write<T>(
       ...content,
       extensions,
     };
-    const pin = requestedPin ? plan(requestedPin, host, now, id, metadata.actor) : null;
+    const pin = requestedPin ? plan(requestedPin, host, now, [id], metadata.actor) : null;
     const json = JSON.stringify(manifest);
     if (Buffer.byteLength(json) > MAX_MANIFEST_BYTES)
       refuse(

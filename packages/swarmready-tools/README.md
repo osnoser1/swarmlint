@@ -26,7 +26,14 @@ directory that changes while it runs. Directories recurse and overlapping paths
 are refused. The policy sees each stored path and, for a put, each real source
 path.
 
-Failures throw a `ToolError` with an `EVIDENCE_*` code and a `nextAction`.
+Use `query` to page through indexed summaries and `findRefs` to locate a
+worktree-relative input. Save a ref and call `verifyRef` on the repo handle
+after checkout removal. It returns a reason on failure. Use `pin` to protect
+the run and `extract` for writable copies outside the store.
+
+Read operations report storage failures as `ToolError` with an `EVIDENCE_*`
+code and a `nextAction`. Producer errors can propagate unchanged. Writes can
+surface shared errors such as `UNREADABLE_RECORD` or `UNSUPPORTED_RECORD`.
 Policy refusals use `EVIDENCE_RESTRICTED` and name the policy's
 alternative. Only a put that names one regular file also gets the reviewed
 `--allow-sensitive` command.
