@@ -188,7 +188,8 @@ export function checkWorktreeCaseAnchors(
   document = readMarkdown(contents),
   cases = inspectWorktreeCases(pathname, contents, document),
 ): string[] {
-  const errors = cases.errors.concat(checkWorktreeCaseProse(pathname, document, cases.ids));
+  const linkErrors: string[] = [];
+  const brokenCaseLinks = new Map<number, Set<string>>();
   for (const { value, line } of document.links) {
     const resolved = resolveDocLink(pathname, value);
     if (
@@ -198,12 +199,18 @@ export function checkWorktreeCaseAnchors(
     )
       continue;
     const fix = worktreeCaseLinkFix(resolved.fragment, cases.anchors);
-    if (fix !== undefined)
-      errors.push(
-        worktreeCaseProblem(pathname, line, `unknown anchor ${resolved.fragment}. ${fix}`),
-      );
+    if (fix === undefined) continue;
+    linkErrors.push(
+      worktreeCaseProblem(pathname, line, `unknown anchor ${resolved.fragment}. ${fix}`),
+    );
+    const slugs = brokenCaseLinks.get(line) ?? new Set<string>();
+    slugs.add(resolved.fragment.slice(3).toLowerCase());
+    brokenCaseLinks.set(line, slugs);
   }
-  return errors;
+  return cases.errors.concat(
+    checkWorktreeCaseProse(pathname, document, cases.ids, brokenCaseLinks),
+    linkErrors,
+  );
 }
 
 const semverPattern =

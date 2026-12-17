@@ -58,6 +58,7 @@ export function linkFix(
     isWorktreeCaseFragment(fragment);
   // check.ts owns case links within the catalog. The lint check owns incoming links.
   if (caseLink && file === target) return;
+  if (caseLink) return worktreeCaseLinkFix(fragment, caseAnchors());
   const lineAnchor = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u.exec(fragment);
   if (lineAnchor !== null && lines !== undefined) {
     const start = Number(lineAnchor[1]);
@@ -74,7 +75,7 @@ export function linkFix(
       ? `Use an existing anchor in ${target}, such as #${[...available][0]}.`
       : `Remove the fragment or add its heading to ${target}.`;
   }
-  return caseLink ? worktreeCaseLinkFix(fragment, caseAnchors()) : undefined;
+  return undefined;
 }
 
 interface Manifest {

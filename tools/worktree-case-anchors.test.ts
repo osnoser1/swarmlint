@@ -193,3 +193,44 @@ await test("large catalogs report link findings without exceeding the argument l
   assert.equal(errors.length, 150_000);
   assert.equal(errors.at(-1)?.startsWith(pathname + ":150000: "), true);
 });
+
+await test("closed and unclosed HTML comments cannot hide a duplicate case block", () => {
+  const block = '<a name="wl-foo"></a>\n\n### WL-foo Title\n';
+  for (const [comment, anchorLine] of [
+    ["<!-- Review note\n" + block + "-->\n", 6],
+    ["<!-- Review note\n" + block, 6],
+    ["<!-- Review note\n" + block.trimEnd() + " -->\n", 6],
+    ["<!-- " + block + "-->\n", 5],
+  ] as const) {
+    const errors = checkWorktreeCaseAnchors(pathname, block + "\n" + comment);
+    assert.deepEqual(errors, [
+      `${pathname}:5: swarmready-check(worktree-case): this HTML comment contains case WL-foo at line ${anchorLine}. Move the case out of the comment or close it with '-->' before the anchor.`,
+    ]);
+  }
+});
+
+await test("a case after a closed code fence or HTML comment is visible", () => {
+  const block = '<a name="wl-visible"></a>\n\n### WL-visible Title\n';
+  for (const prefix of ["~~~text\nSample\n~~~\n\n", "<!-- Review note\n-->\n\n"]) {
+    assert.deepEqual(checkWorktreeCaseAnchors(pathname, prefix + block), []);
+  }
+});
+
+await test("comment markers in code do not hide subsequent cases", () => {
+  const block = '<a name="wl-visible"></a>\n\n### WL-visible Title\n';
+  const prefix = "~~~text\n<!--\n~~~\n\n" + "A command prints `<!--`.\n\n";
+  assert.deepEqual(checkWorktreeCaseAnchors(pathname, prefix + block), []);
+});
+
+await test("a linked unknown ID is reported once and indented ATX case headings work", () => {
+  const block = '<a name="wl-indent"></a>\n\n   ### WL-indent Title\n\n';
+  const errors = checkWorktreeCaseAnchors(pathname, block + "See [WL-missing](#wl-missing).\n");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /:5: .*unknown anchor wl-missing/u);
+});
+
+await test("an anchor above a Setext case heading gets a single repair", () => {
+  const errors = checkWorktreeCaseAnchors(pathname, '<a name="wl-foo"></a>\n\nWL-foo Title\n---\n');
+  assert.equal(errors.length, 1);
+  assert.match(errors[0] ?? "", /### WL-foo/u);
+});

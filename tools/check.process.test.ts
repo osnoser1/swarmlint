@@ -133,6 +133,12 @@ await test("CLI reports duplicate case anchors, cross-document targets, and a mo
       env: { ...process.env, SWARMREADY_PRIVATE_TERMS_FILE: terms },
     });
 
+  const lintLinks = () =>
+    spawnSync(process.execPath, ["tools/lint-checks/docs-links.ts"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+
   await t.test("rejects a duplicate anchor through the CLI", async () => {
     await writeFile(path.join(repo, catalog), caseBlock.repeat(2));
     git("add", catalog);
@@ -146,6 +152,18 @@ await test("CLI reports duplicate case anchors, cross-document targets, and a mo
     const single = check();
     assert.equal(single.status, 0, single.stderr);
     assert.equal(single.stdout + single.stderr, "");
+  });
+
+  await t.test("reports a broken internal case link through check only", async () => {
+    await writeFile(path.join(repo, catalog), caseBlock + "[broken](#wl-missing)\n");
+    const repository = check();
+    assert.equal(repository.status, 1, repository.stderr + repository.stdout);
+    assert.match(repository.stderr, /unknown anchor wl-missing/u);
+    assert.equal(repository.stderr.trim().split("\n").length, 1);
+    const lint = lintLinks();
+    assert.equal(lint.status, 0, lint.stderr + lint.stdout);
+    assert.equal(lint.stderr + lint.stdout, "");
+    await writeFile(path.join(repo, catalog), caseBlock);
   });
 
   await t.test(
@@ -172,10 +190,7 @@ await test("CLI reports duplicate case anchors, cross-document targets, and a mo
       const regular = check();
       assert.equal(regular.status, 0, regular.stderr + regular.stdout);
       assert.equal(regular.stderr + regular.stdout, "");
-      const links = spawnSync(process.execPath, ["tools/lint-checks/docs-links.ts"], {
-        cwd: repo,
-        encoding: "utf8",
-      });
+      const links = lintLinks();
       assert.equal(links.status, 1, links.stderr + links.stdout);
       assert.deepEqual(
         (links.stderr + regular.stderr)
@@ -189,6 +204,8 @@ await test("CLI reports duplicate case anchors, cross-document targets, and a mo
         ],
       );
       assert.match(links.stderr, /use (?:the explicit anchor )?#wl-example\b/iu);
+      const missing = links.stderr.split("\n").find((line) => line.startsWith(guide + ":3:"));
+      assert.match(missing ?? "", /<a name="wl-missing"><\/a>/u);
     },
   );
 

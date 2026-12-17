@@ -2,7 +2,7 @@ import type { readMarkdown } from "./markdown.ts";
 
 export const worktreeCaseCatalogPath = "docs/worktree-lifecycle-cases.md";
 
-const caseHeading = /^(#{1,6}) WL-/u;
+const caseHeading = /^ {0,3}(#{1,6}) WL-/u;
 const caseSlug = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 const caseAnchor = /^<a name="(wl-[a-z][a-z0-9]*(?:-[a-z0-9]+)*)"><\/a>$/u;
 const proseCaseId = /(?<![\w-])WL-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?![\w]|-[\da-z])/gu;
@@ -14,7 +14,7 @@ export function worktreeCaseProblem(pathname: string, line: number, problem: str
 
 function parseHeading(line: string) {
   const [, level, slug = "", title = ""] =
-    /^(#{1,6}) WL-([^ \t]*)(?:[ \t]+(.*))?$/u.exec(line) ?? [];
+    /^ {0,3}(#{1,6}) WL-([^ \t]*)(?:[ \t]+(.*))?$/u.exec(line) ?? [];
   if (level === undefined) return undefined;
   const trimmed = title.trim();
   return { level, slug, title: /^#+$/u.test(trimmed) ? "" : trimmed };
@@ -65,10 +65,23 @@ export function inspectWorktreeCases(
   const ids = new Set<string>();
   const errors: string[] = [];
 
-  for (const { line, marker, end } of document.fences) {
-    for (let number = line + 1; number + 2 < (end ?? lines.length + 1); number++) {
-      const anchor = caseAnchor.exec(lines[number - 1] ?? "")?.[1];
-      const heading = parseHeading(lines[number + 1] ?? "");
+  const hiddenBlocks = [
+    ...document.fences.map((fence) => ({ ...fence, openingColumn: undefined, kind: "code block" })),
+    ...document.comments.map((comment) => ({ ...comment, marker: "-->", kind: "HTML comment" })),
+  ];
+  for (const { line, marker, end, openingColumn, kind } of hiddenBlocks) {
+    const first = openingColumn === undefined ? line + 1 : line;
+    const last = end === undefined ? lines.length : kind === "HTML comment" ? end : end - 1;
+    for (let number = first; number + 2 <= last; number++) {
+      const rawAnchor = lines[number - 1] ?? "";
+      const anchorText = number === line ? rawAnchor.slice(openingColumn).trimStart() : rawAnchor;
+      const anchor = caseAnchor.exec(anchorText)?.[1];
+      const rawHeading = lines[number + 1] ?? "";
+      const headingText =
+        kind === "HTML comment" && number + 2 === end
+          ? (rawHeading.split("-->", 1)[0] ?? "")
+          : rawHeading;
+      const heading = parseHeading(headingText);
       if (
         anchor === undefined ||
         lines[number] !== "" ||
@@ -76,11 +89,15 @@ export function inspectWorktreeCases(
         heading.title === ""
       )
         continue;
+      const repair =
+        kind === "HTML comment"
+          ? "Move the case out of the comment or close it with '-->' before the anchor."
+          : `Close it with '${marker}' before line ${number}.`;
       errors.push(
         worktreeCaseProblem(
           pathname,
           line,
-          `this code block contains case WL-${heading.slug} at line ${number}. Close it with '${marker}' before line ${number}.`,
+          `this ${kind} contains case WL-${heading.slug} at line ${number}. ${repair}`,
         ),
       );
       break;
@@ -151,13 +168,21 @@ export function checkWorktreeCaseProse(
   pathname: string,
   document: ReturnType<typeof readMarkdown>,
   ids: ReadonlySet<string>,
+  brokenCaseLinks: ReadonlyMap<number, ReadonlySet<string>>,
 ): string[] {
   const errors: string[] = [];
-  for (const { value, line } of document.prose) {
+  for (const [index, { value, line }] of document.prose.entries()) {
     if (caseHeading.test(value)) continue;
+    const next = document.prose[index + 1];
+    if (
+      /^ {0,3}WL-/u.test(value) &&
+      next?.line === line + 1 &&
+      /^ {0,3}(?:=+|-+)\s*$/u.test(next.value)
+    )
+      continue;
     const text = value.replaceAll(url, "");
     for (const [, slug = ""] of text.matchAll(proseCaseId)) {
-      if (!ids.has(slug))
+      if (!ids.has(slug) && brokenCaseLinks.get(line)?.has(slug) !== true)
         errors.push(
           worktreeCaseProblem(
             pathname,
