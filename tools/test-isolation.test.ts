@@ -29,16 +29,43 @@ const runWithEnv = (env: Record<string, string>, args: string[], cwd: string) =>
     60000,
   );
 
-void test("test processes run with the isolation preload", () => {
+const preloadTest = "test processes run with the isolation preload";
+void test(preloadTest, () => {
   const hint = "Run tests through pnpm test or node --import ./tools/test-isolation.ts --test.";
+  // Only the preload module sets this; environment variables cannot fake it.
+  const signal = (globalThis as Record<symbol, unknown>)[Symbol.for("swarmready.testIsolation")];
+  assert.ok(signal !== undefined, "The isolation preload did not run. " + hint);
+  const { home } = signal as { home: string };
+  assertInside(home, tmpdir());
   for (const name of ["AGENT_EVIDENCE_ROOT", "AGENT_EVIDENCE_CONFIG"])
     assert.equal(process.env[name], undefined, name + " is set. " + hint);
   for (const name of ["XDG_STATE_HOME", "XDG_CONFIG_HOME"]) {
     const value = process.env[name];
     assert.ok(value !== undefined && value !== "", name + " is unset. " + hint);
-    assertInside(value, tmpdir());
+    assertInside(value, home);
   }
   assert.equal(process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE, "1", hint);
+});
+
+void test("the preload check fails when only the environment is isolated", async () => {
+  // This run's environment already has every variable the preload sets.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] =>
+        entry[1] !== undefined && !["NODE_OPTIONS", "NODE_TEST_CONTEXT"].includes(entry[0]),
+    ),
+  );
+  const only = ["--test", "--test-isolation=none", "--test-name-pattern=^" + preloadTest + "$"];
+  const file = fileURLToPath(import.meta.url);
+  const withoutPreload = await runWithEnv(env, [process.execPath, ...only, file], tmpdir());
+  assert.notEqual(withoutPreload.status, 0, withoutPreload.stdout + withoutPreload.stderr);
+  assert.match(withoutPreload.stdout, /The isolation preload did not run/u);
+  const withPreload = await runWithEnv(
+    env,
+    [process.execPath, "--import", preload, ...only, file],
+    tmpdir(),
+  );
+  assert.equal(withPreload.status, 0, withPreload.stdout + withPreload.stderr);
 });
 
 // Every row runs in a sandbox HOME, so the default store it guards is the
@@ -46,7 +73,8 @@ void test("test processes run with the isolation preload", () => {
 type Sandbox = { root: string; home: string; tmp: string; link: string; decoy: string };
 type Row = {
   name: string;
-  tmp: (s: Sandbox) => string;
+  // undefined leaves TMPDIR, TMP and TEMP all unset.
+  tmp: (s: Sandbox) => string | undefined;
   config?: (s: Sandbox) => Record<string, string>;
 };
 
@@ -56,9 +84,22 @@ function writeConfig(file: string, s: Sandbox) {
 }
 const rows: Row[] = [
   { name: "default TMPDIR", tmp: (s) => s.tmp },
+  { name: "TMPDIR, TMP and TEMP unset", tmp: () => undefined },
   { name: "symlinked TMPDIR", tmp: (s) => s.link },
   { name: "symlinked TMPDIR ending in /.", tmp: (s) => s.link + "/." },
   { name: "TMPDIR with a trailing slash", tmp: (s) => s.tmp + "/" },
+  {
+    // The kernel resolves link/.. to physical; join() would collapse it to lexical.
+    name: "TMPDIR through a symlink followed by /..",
+    tmp: (s) => {
+      const physical = join(s.root, "physical");
+      const lexical = join(s.root, "lexical");
+      mkdirSync(join(physical, "sub"), { recursive: true, mode: 0o700 });
+      mkdirSync(lexical, { mode: 0o700 });
+      symlinkSync(join(physical, "sub"), join(lexical, "link"));
+      return lexical + "/link/..";
+    },
+  },
   {
     name: "TMPDIR inside ~/.local/state",
     tmp: (s) => {
@@ -126,15 +167,19 @@ const put = spawnSync(process.execPath, ${JSON.stringify([cli, ...put, "--json"]
 if (put.status !== 0) throw new Error(put.stdout + put.stderr);
 assertInside(JSON.parse(put.stdout).data.directory, tmpdir());`;
     // native-smoke.ts runs the smoke without the preload.
-    const smoke = `import { mkdtempSync, writeFileSync } from "node:fs";
+    const smoke = `import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { evidenceSmokeXdg } from ${JSON.stringify(url("../packages/swarmready-tools/evidence-smoke.ts"))};
 const project = mkdtempSync(join(tmpdir(), "smoke-"));
-const config = join(project, "config.json");
-writeFileSync(config, '{"schemaVersion":1}', { mode: 0o600 });
-writeFileSync(join(project, "result.txt"), "verified");
-evidenceSmokeXdg(${JSON.stringify(bin)}, project, config);`;
+try {
+  const config = join(project, "config.json");
+  writeFileSync(config, '{"schemaVersion":1}', { mode: 0o600 });
+  writeFileSync(join(project, "result.txt"), "verified");
+  evidenceSmokeXdg(${JSON.stringify(bin)}, project, config);
+} finally {
+  rmSync(project, { recursive: true, force: true });
+}`;
     await Promise.all(
       rows.map((row) =>
         t.test(row.name, async () => {
@@ -152,17 +197,17 @@ evidenceSmokeXdg(${JSON.stringify(bin)}, project, config);`;
             const project = join(root, "project");
             mkdirSync(project);
             writeFileSync(join(project, "result.txt"), "verified");
+            const tmp = row.tmp(s);
             const env = {
               PATH: process.env.PATH ?? "/usr/bin:/bin",
               HOME: s.home,
-              TMPDIR: row.tmp(s),
+              ...(tmp === undefined ? {} : { TMPDIR: tmp }),
               ...row.config?.(s),
             };
             // The store resolveStoreRoot picks for this HOME without the preload.
             const state =
               process.platform === "darwin" ? "Library/Application Support" : ".local/state";
             const fallback = join(s.home, state, "agent-evidence");
-            const guarded = row.config === undefined ? fallback : s.decoy;
             const before = [snapshot(fallback), snapshot(s.decoy)];
             for (const args of [
               [process.execPath, "--import", preload, "--input-type=module", "--eval", viaPreload],
@@ -176,7 +221,9 @@ evidenceSmokeXdg(${JSON.stringify(bin)}, project, config);`;
             // store, so the snapshots above can see a leak.
             const control = await runWithEnv(env, [process.execPath, cli, ...put], project);
             assert.equal(control.status, 0, control.stdout + control.stderr);
-            assert.notDeepEqual(snapshot(guarded), guarded === fallback ? before[0] : before[1]);
+            const [guarded, unchanged] =
+              row.config === undefined ? [fallback, before[0]] : [s.decoy, before[1]];
+            assert.notDeepEqual(snapshot(guarded), unchanged);
           } finally {
             rmSync(root, { recursive: true, force: true });
           }
