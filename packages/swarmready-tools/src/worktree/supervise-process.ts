@@ -1,5 +1,6 @@
 import {
   closeSync,
+  constants,
   fstatSync,
   mkdtempSync,
   openSync,
@@ -28,7 +29,13 @@ function resultFile(): number {
   const dir = mkdtempSync("/dev/shm/swarmready-");
   let fd: number | undefined;
   try {
-    fd = openSync(join(dir, "result"), "wx+", 0o600);
+    const flags =
+      constants.O_CREAT |
+      constants.O_EXCL |
+      constants.O_RDWR |
+      constants.O_NOFOLLOW |
+      (process.platform === "linux" ? closeOnExec : 0);
+    fd = openSync(join(dir, "result"), flags, 0o600);
     rmSync(dir, { recursive: true, force: true });
     return fd;
   } catch (error) {
@@ -63,6 +70,7 @@ export function superviseProcess(
   // scriptc cannot release pipes on timeout or pass a file as stdin.
   // A stderr file cannot distinguish silence from a full tmpfs.
   if (
+    timeout > 2147483647 ||
     !(timeout > 0) ||
     !Number.isFinite(deadline) ||
     (native && (rejectStderr || input !== undefined)) ||
@@ -126,8 +134,10 @@ export function superviseProcess(
       return;
     }
     const { child, stop } = observer;
-    timer = setTimeout(() => finish(false), Math.max(0, deadline - performance.now()));
     child.once("error", () => finish(false));
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return finish(false);
+    timer = setTimeout(() => finish(false), remaining);
     child.once("exit", (code) => {
       if (done) return;
       exited = true;

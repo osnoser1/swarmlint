@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { childProcess, execFileSync, spawn, testGit } from "../test/worktree-process.ts";
 import { requireProgram, shellProgram } from "./git-program.ts";
+import { launchObserver, protectTransports } from "./git.ts";
 import { superviseProcess } from "./supervise-process.ts";
 
 function fixture(t: TestContext) {
@@ -28,7 +30,7 @@ void test("expired budgets create no file and launch no child", async (t) => {
   const launch = t.mock.method(childProcess, "spawn");
   syncBuiltinESMExports();
   try {
-    for (const timeout of [0, -1, Number.MIN_VALUE])
+    for (const timeout of [0, -1, Number.MIN_VALUE, Number.NaN, Infinity, -Infinity, 2 ** 31])
       for (const native of [true, false])
         assert.equal(
           await superviseProcess(shellProgram(), ["-c", "exit 0"], timeout, native),
@@ -229,3 +231,151 @@ for (const gitChild of [false, true])
         assert.deepEqual(groups, [leader, leader, leader]);
       },
     );
+
+for (const phase of ["setup", "file"] as const)
+  void test(
+    "deadline expires during " + phase,
+    { skip: process.platform !== "linux" },
+    async (t) => {
+      let now = 0;
+      t.mock.method(performance, "now", () => now);
+      const original = fs.mkdtempSync;
+      const create = t.mock.method(fs, "mkdtempSync", (prefix: string) => {
+        now = 100;
+        return original(prefix);
+      });
+      const launch = t.mock.method(childProcess, "spawn");
+      if (phase === "setup") {
+        const install = process.once.bind(process);
+        t.mock.method(process, "once", (event: string, fn: () => void) => {
+          now = 100;
+          return install(event, fn);
+        });
+      }
+      syncBuiltinESMExports();
+      try {
+        assert.equal(
+          await superviseProcess(shellProgram(), ["-c", "exit 0"], 100, true),
+          undefined,
+        );
+        assert.equal(create.mock.callCount(), phase === "file" ? 1 : 0);
+        assert.equal(launch.mock.callCount(), 0);
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+    },
+  );
+
+// Deliver exit before the last stream event without depending on kernel pipe sizes.
+function observerFixture(t: TestContext, onSpawn?: () => void) {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 42,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    unref: () => {},
+  });
+  const end = t.mock.method(child.stdin, "end", () => child.stdin);
+  const kill = t.mock.method(process, "kill", () => {
+    throw Object.assign(new Error("gone"), { code: "ESRCH" });
+  });
+  t.mock.method(childProcess, "spawn", () => {
+    onSpawn?.();
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return { child, end, kill };
+}
+
+void test("deadline expires in spawn before stdin or timer", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { end, kill } = observerFixture(t, () => {
+    now = 100;
+  });
+  const result = superviseProcess(shellProgram(), [], 100, false, { input: Buffer.from("x") });
+  const stopped = kill.mock.callCount();
+  assert.equal(await result, undefined);
+  assert.equal(stopped, 1);
+  assert.equal(end.mock.callCount(), 0);
+});
+
+for (const channel of ["stdin", "stderr"] as const)
+  void test("zero exit before late " + channel + " failure keeps", async (t) => {
+    const { child } = observerFixture(t);
+    const result = superviseProcess(
+      shellProgram(),
+      [],
+      2000,
+      false,
+      channel === "stdin" ? { input: Buffer.from("x") } : { rejectStderr: true },
+    );
+    child.stdout.emit("end");
+    child.emit("exit", 0);
+    if (channel === "stdin") child.stdin.emit("error", new Error("EPIPE"));
+    else child.stderr.emit("data", Buffer.from("x"));
+    assert.equal(await result, undefined);
+  });
+
+void test("zero exit with a live group member keeps even after stdout EOF", async () => {
+  assert.equal(
+    await superviseProcess(shellProgram(), ["-c", "sleep 5 >/dev/null & exit 0"]),
+    undefined,
+  );
+});
+
+void test("EPERM logs one error and still stops the next group", (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const attempts: number[] = [];
+  t.mock.method(process, "kill", (pid: number) => {
+    attempts.push(pid);
+    if (attempts.length === 1) throw Object.assign(new Error("denied"), { code: "EPERM" });
+    return true;
+  });
+  const cleanup = protectTransports();
+  const a = launchObserver(shellProgram(), ["-c", "exit 0"], "pipe");
+  const b = launchObserver(shellProgram(), ["-c", "exit 0"], "pipe");
+  try {
+    const handler = process.listeners("exit").at(-1);
+    assert.ok(handler);
+    handler(0);
+    assert.deepEqual(attempts, [-Number(a.child.pid), -Number(b.child.pid)]);
+    assert.equal(errors.mock.callCount(), 1);
+  } finally {
+    a.stop();
+    b.stop();
+    a.child.stdout?.destroy();
+    b.child.stdout?.destroy();
+    a.child.unref();
+    b.child.unref();
+    cleanup();
+  }
+});
+
+void test("overlapping signal protections release each registration once", () => {
+  const before = process.listenerCount("SIGTERM");
+  const first = protectTransports();
+  const second = protectTransports();
+  try {
+    first();
+    assert.equal(process.listenerCount("SIGTERM"), before + 1);
+    first();
+    assert.equal(process.listenerCount("SIGTERM"), before + 1);
+  } finally {
+    second();
+  }
+  assert.equal(process.listenerCount("SIGTERM"), before);
+  second();
+  const third = protectTransports();
+  try {
+    assert.equal(process.listenerCount("SIGTERM"), before + 1);
+  } finally {
+    third();
+  }
+  assert.equal(process.listenerCount("SIGTERM"), before);
+});

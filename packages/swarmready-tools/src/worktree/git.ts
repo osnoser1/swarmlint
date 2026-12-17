@@ -249,7 +249,16 @@ function killGroup(pid: number) {
 }
 
 function killGroups() {
-  for (const pid of groups) killGroup(pid);
+  for (const pid of groups) {
+    try {
+      killGroup(pid);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+      console.error(
+        "Failed to stop process group " + pid + " (" + code + "). Check process permissions.",
+      );
+    }
+  }
 }
 
 // Concurrent observers and the CLI share one set of handlers.
@@ -259,7 +268,10 @@ let uninstall: () => void;
 // deadline of its own once the CLI is gone.
 export function protectTransports(): () => void {
   if (protections++ === 0) uninstall = installHandlers();
+  let active = true;
   return () => {
+    if (!active) return;
+    active = false;
     if (--protections === 0) uninstall();
   };
 }
