@@ -73,6 +73,7 @@ function fixture(t: TestContext) {
             defaultBranch: "main",
             now: () => now,
             minIdleHours: 24,
+            ignored: { disposable: ["ignored/*"] },
             // The ownership and process gates run after the tree gates.
             ownership: "none",
             processes: () => [],

@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 env:
-  SHARED_SHA: 54c4428431559d6f6df7aac156a9dc26deff2fb5
+  SHARED_SHA: 11a1d73ec8e653dfdeaf5bad15893f536b968642
   TOOLS: packages/swarmready-tools/npm
 
 jobs:
@@ -154,7 +154,8 @@ jobs:
           gh api "repos/$GH_REPO/releases/tags/$GITHUB_REF_NAME" --jq '.immutable' | grep -qx true
 
   npm:
-    timeout-minutes: 20
+    # Seven sequential registry waits of up to 10 minutes plus job setup and signature checks.
+    timeout-minutes: 90
     needs: [build, release]
     if: |
       always() && !cancelled() && vars.TOOLS_NPM_PUBLISH == '1' &&

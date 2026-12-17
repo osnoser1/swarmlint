@@ -32,6 +32,7 @@ const checkoutSettings = [
   "-c",
   "core.checkStat=default",
 ];
+export const inspectionTimeout = 2000;
 const limit = 16 * 1024 * 1024;
 
 // Ignore repositories inherited from hooks. Only identity checks and credential
@@ -206,13 +207,31 @@ function readGit(
   transport: boolean,
   ceiling?: string,
 ) {
-  return execFileSync(programPath(program), [...settings, ...checkoutSettings, ...args], {
+  const executable = programPath(program);
+  const argv = [...settings, ...checkoutSettings, ...args];
+  const env = environment(transport, ceiling);
+  if (args.includes("--ignored")) {
+    // ls-files can report inaccessible directories on stderr and still exit zero.
+    const result = spawnSync(executable, argv, {
+      cwd,
+      timeout: inspectionTimeout,
+      maxBuffer: limit,
+      input,
+      env,
+      killSignal: "SIGKILL",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0 || result.stderr.length) throw new Error("Incomplete Git listing");
+    return result.stdout;
+  }
+  return execFileSync(executable, argv, {
     cwd,
-    timeout: 2000,
+    timeout: inspectionTimeout,
     maxBuffer: limit,
     input,
+    env,
     stdio: ["pipe", "pipe", "pipe"],
-    env: environment(transport, ceiling),
   });
 }
 

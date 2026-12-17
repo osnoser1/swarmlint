@@ -85,11 +85,13 @@ git push origin refs/tags/tools-v0.1.0
 The workflow attests the files and publishes an immutable GitHub Release
 with executables, tarballs and `SHA256SUMS`. Only `TOOLS_NPM_PUBLISH=1`
 allows the npm job. Unset it to disable both OIDC paths. The release
-adapter uses the shared packer and registry checks because the pinned
-upstream `release` command supports simulation only. It publishes platforms
-before the wrapper, then runs `npm audit signatures` against registry installs.
+adapter supplies the attested tools tarballs to the shared publisher. It
+publishes platforms before the wrapper, then runs `npm audit signatures`
+against registry installs.
 
-If propagation delays verification, rerun failed jobs on the same tag.
-The job downloads the immutable files again and skips matching versions.
+The publisher waits up to ten minutes per package for registry readback.
+If the wait times out, run the `gh run rerun ... --failed` command in the
+diagnostic to resume the same tag. The job downloads the immutable files
+again and skips versions whose integrity, provenance and tag match.
 On an integrity, provenance or latest mismatch, inspect the reported
 package and the release checksums before issuing a corrected version.
