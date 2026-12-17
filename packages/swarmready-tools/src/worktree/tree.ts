@@ -1,7 +1,8 @@
 import { shellQuote } from "../shared/output.ts";
 import type { Context, Gate } from "./gate.ts";
+import { readTreeConfig, type TreeConfig } from "./tree-config.ts";
 
-type Tree = Context & { target: string; admin: string; command: string };
+type Tree = Context & { treeConfig: TreeConfig; target: string; admin: string; command: string };
 export function treeGate(
   order: number,
   reasons: string[],
@@ -11,19 +12,21 @@ export function treeGate(
     order,
     reasons,
     check(context) {
-      const { target, git, retry } = context;
+      const { target, git, retry, admin } = context;
       const incomplete = { reason: "inspection-incomplete", next: retry };
-      if (target === undefined) return incomplete;
+      if (target === undefined || admin === undefined) return incomplete;
       try {
-        context.admin ??= git(target, ["rev-parse", "--absolute-git-dir"])
-          .toString()
-          .replace(/\n$/u, "");
-        if (!context.admin) return incomplete;
+        context.treeConfig ??= readTreeConfig(git, target);
+        const treeConfig = context.treeConfig;
         return check({
           ...context,
           target,
-          admin: context.admin,
-          command: "git -C " + shellQuote(target),
+          admin,
+          treeConfig,
+          git: (cwd, args) => git(cwd, [...treeConfig.overrides, ...args]),
+          command: ["git", "-C", shellQuote(target), ...treeConfig.overrides.map(shellQuote)].join(
+            " ",
+          ),
         });
       } catch {
         return incomplete;

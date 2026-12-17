@@ -8,7 +8,7 @@ import { treeGate } from "../tree.ts";
 export const gate = treeGate(
   61,
   ["hidden-index-edits", "nested-repository"],
-  ({ git, admin, target, command }) => {
+  ({ git, admin, target, command, treeConfig }) => {
     // Read stored bits before sparse checkout clears skip-worktree for present files.
     const entries = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
       .decode(git(target, ["-c", "core.sparseCheckout=false", "ls-files", "-v", "--stage", "-z"]))
@@ -29,17 +29,7 @@ export const gate = treeGate(
       else return hidden;
     }
     if (!skipped.length) return undefined;
-    if (
-      git(target, [
-        "config",
-        "--bool",
-        "--get",
-        "--default",
-        "false",
-        "core.sparseCheckout",
-      ]).toString() !== "true\n" ||
-      (readOptional(join(admin, "info", "sparse-checkout")) ?? "") === ""
-    )
+    if (!treeConfig.sparse || (readOptional(join(admin, "info", "sparse-checkout")) ?? "") === "")
       return hidden;
     for (const name of skipped) {
       if (lstatSync(join(target, name), { throwIfNoEntry: false })) return hidden;
@@ -47,7 +37,13 @@ export const gate = treeGate(
     // Git evaluates the effective cone or non-cone rules. Require an exact partition.
     const input = [...included, ...skipped, ""].join("\0");
     const expected = Buffer.from(included.map((name) => name + "\0").join(""));
-    if (!inspectGitInput(target, ["sparse-checkout", "check-rules", "-z"], input).equals(expected))
+    if (
+      !inspectGitInput(
+        target,
+        [...treeConfig.overrides, "sparse-checkout", "check-rules", "-z"],
+        input,
+      ).equals(expected)
+    )
       return hidden;
     return undefined;
   },

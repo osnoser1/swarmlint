@@ -19,6 +19,7 @@ import { test, type TestContext } from "node:test";
 
 import { run } from "../tools/worktree.ts";
 import type { Options } from "./gate.ts";
+import { inspectGit } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
 const hour = 3600000;
@@ -58,22 +59,29 @@ function fixture(t: TestContext) {
     ignored = join(tree, "ignored");
   mkdirSync(ignored);
   const now = Date.now() + 48 * hour;
-  const inspect = (options: Partial<Options> = {}) => {
-    const row = inventory({
-      repo,
-      cwd: repo,
-      refs: [],
-      patterns: [],
-      defaultBranch: "main",
-      now: () => now,
-      minIdleHours: 24,
-      ...options,
-    }).find((r) => r.path === tree);
+  const inspect = async (options: Partial<Options> = {}, runner = inspectGit) => {
+    const row = (
+      await Promise.resolve(
+        inventory(
+          {
+            repo,
+            cwd: repo,
+            refs: [],
+            patterns: [],
+            defaultBranch: "main",
+            now: () => now,
+            minIdleHours: 24,
+            ...options,
+          },
+          runner,
+        ),
+      )
+    ).find((r) => r.path === tree);
     assert.ok(row);
     assert.equal(row.verdict, "keep");
     return row;
   };
-  const pending = () => assert.match(inspect().next, /worktree contract --json/u);
+  const pending = async () => assert.match((await inspect()).next, /worktree contract --json/u);
   const remove = () =>
     main(
       "-c",
@@ -112,16 +120,16 @@ function fixture(t: TestContext) {
 const diagnostic =
   /--no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all/u;
 for (const mode of ["unstaged", "staged", "fsmonitor", "late fsmonitor"]) {
-  void test("WL-tracked-edits " + mode, (t) => {
+  void test("WL-tracked-edits " + mode, async (t) => {
     const { local, index, file, inspect, prime, pending, remove } = fixture(t);
     if (mode.includes("fsmonitor")) prime();
-    if (mode.startsWith("late")) pending();
+    if (mode.startsWith("late")) await pending();
     writeFileSync(file, "preserve");
     if (mode === "staged") local("add", "file");
     const before = readFileSync(index);
     if (mode.startsWith("late")) assert.throws(remove);
     else {
-      const row = inspect();
+      const row = await inspect();
       assert.equal(row.reason, "tracked-edits");
       assert.match(row.next, diagnostic);
       assert.deepEqual(readFileSync(index), before);
@@ -131,7 +139,7 @@ for (const mode of ["unstaged", "staged", "fsmonitor", "late fsmonitor"]) {
 }
 for (const mode of ["default", "repository", "worktree", "fsmonitor"]) {
   for (const late of [false, true])
-    void test("WL-untracked-files " + mode + (late ? " late" : ""), (t) => {
+    void test("WL-untracked-files " + mode + (late ? " late" : ""), async (t) => {
       const { tree, local, inspect, pending, remove, prime } = fixture(t);
       if (mode === "repository") local("config", "status.showUntrackedFiles", "no");
       if (mode === "worktree") {
@@ -139,12 +147,12 @@ for (const mode of ["default", "repository", "worktree", "fsmonitor"]) {
         local("config", "--worktree", "status.showUntrackedFiles", "no");
       }
       if (mode === "fsmonitor") prime();
-      if (late) pending();
+      if (late) await pending();
       const file = join(tree, "new\nfile");
       writeFileSync(file, "preserve");
       if (late) assert.throws(remove);
       else {
-        const row = inspect();
+        const row = await inspect();
         assert.equal(row.reason, "untracked-files");
         assert.match(row.next, diagnostic);
       }
@@ -152,26 +160,26 @@ for (const mode of ["default", "repository", "worktree", "fsmonitor"]) {
     });
 }
 for (const flag of ["assume-unchanged", "skip-worktree"])
-  void test("WL-hidden-index-edits " + flag, (t) => {
+  void test("WL-hidden-index-edits " + flag, async (t) => {
     const { local, file, inspect } = fixture(t);
     local("update-index", "--" + flag, "file");
     writeFileSync(file, "changed");
-    assert.equal(inspect().reason, "hidden-index-edits");
+    assert.equal((await inspect()).reason, "hidden-index-edits");
   });
-void test("WL-clean-sparse-checkout", (t) => {
+void test("WL-clean-sparse-checkout", async (t) => {
   const { local, admin, inspect, pending, tree } = fixture(t);
   local("sparse-checkout", "set", "--cone", "included");
   assert.ok(!existsSync(join(tree, "out", "data")));
-  pending();
+  await pending();
   local("update-index", "--skip-worktree", "file");
-  assert.equal(inspect().reason, "hidden-index-edits");
+  assert.equal((await inspect()).reason, "hidden-index-edits");
   rmSync(join(tree, "file"));
-  assert.equal(inspect().reason, "hidden-index-edits");
+  assert.equal((await inspect()).reason, "hidden-index-edits");
   local("update-index", "--no-skip-worktree", "file");
   local("restore", "file");
-  pending();
+  await pending();
   rmSync(join(admin, "info", "sparse-checkout"));
-  assert.doesNotMatch(inspect().next, /worktree contract/u);
+  assert.equal((await inspect()).reason, "hidden-index-edits");
 });
 for (const marker of [
   "rebase-merge",
@@ -185,7 +193,7 @@ for (const marker of [
   "paused rebase",
   "bisect",
 ])
-  void test("WL-git-operation " + marker, (t) => {
+  void test("WL-git-operation " + marker, async (t) => {
     const { local, admin, inspect } = fixture(t);
     if (marker === "paused rebase") {
       local("rebase", "-i", "HEAD~2");
@@ -199,52 +207,67 @@ for (const marker of [
     } else if (marker.startsWith("rebase") || marker === "sequencer")
       mkdirSync(join(admin, marker));
     else writeFileSync(join(admin, marker), local("rev-parse", "HEAD") + "\n");
-    assert.equal(inspect().reason, "git-operation");
+    assert.equal((await inspect()).reason, "git-operation");
   });
-void test("WL-recent-activity ignored files and Git metadata", (t) => {
+void test("WL-recent-activity ignored files and Git metadata", async (t) => {
   const { ignored, index, now, inspect, pending, repo } = fixture(t);
   const file = join(ignored, "cache");
   writeFileSync(file, "old");
-  pending();
+  await pending();
   for (const path of [file, index]) {
     const old = lstatSync(path).mtime;
     const recent = new Date(now - hour);
     utimesSync(path, recent, recent);
-    assert.equal(inspect().reason, "recent-activity");
-    assert.match(inspect({ minIdleHours: 0.5 }).next, /worktree contract/u);
+    assert.equal((await inspect()).reason, "recent-activity");
+    assert.match((await inspect({ minIdleHours: 0.5 })).next, /worktree contract/u);
     utimesSync(path, old, old);
   }
   const args = ["inventory", "--repo-dir", repo, "--default-branch", "main", "--min-idle-hours"];
-  assert.match(JSON.stringify(run([...args, "1"])), /recent-activity/u);
-  assert.doesNotMatch(JSON.stringify(run([...args, "0"])), /recent-activity/u);
-  assert.throws(() => run([...args, "1", "--walk-budget-ms", "-1"]));
+  assert.match(JSON.stringify(await run([...args, "1"])), /recent-activity/u);
+  assert.doesNotMatch(JSON.stringify(await run([...args, "0"])), /recent-activity/u);
+  await assert.rejects(async () => run([...args, "1", "--walk-budget-ms", "-1"]));
 });
-void test("WL-incomplete-tree-inspection deadline and unreadable ignored directory", (t) => {
+void test("WL-incomplete-tree-inspection deadline and unreadable ignored directory", async (t) => {
   const { inspect, ignored, pending } = fixture(t);
   let tick = 0;
-  const row = inspect({ walkBudgetMs: 2, monotonic: () => tick++ });
+  const row = await inspect({ walkBudgetMs: 2, monotonic: () => tick++ });
   assert.equal(row.reason, "inspection-incomplete");
   assert.match(row.next, /worktree inventory.*--min-idle-hours 24 --walk-budget-ms 2 /u);
   tick = 0;
-  assert.match(inspect({ walkBudgetMs: 500, monotonic: () => tick++ }).next, /worktree contract/u);
+  assert.match(
+    (await inspect({ walkBudgetMs: 500, monotonic: () => tick++ })).next,
+    /worktree contract/u,
+  );
   chmodSync(ignored, 0);
   try {
-    const denied = inspect();
+    const denied = await inspect();
     assert.equal(denied.reason, "inspection-incomplete");
     assert.match(denied.next, /worktree inventory/u);
   } finally {
     chmodSync(ignored, 0o755);
   }
-  pending();
+  await pending();
 });
-for (const kind of ["registered", "clone", "bare", "gitlink", "submodule"])
-  void test("WL-nested-repository " + kind, (t) => {
+for (const kind of [
+  "registered",
+  "clone",
+  "bare",
+  "gitlink",
+  "submodule",
+  "removed submodule",
+  "foreign worktree",
+])
+  void test("WL-nested-repository " + kind, async (t) => {
     const { main, local, repo, ignored, admin, inspect } = fixture(t);
     const path = join(ignored, "child");
     if (kind === "registered") main("worktree", "add", "--detach", path);
-    else if (kind === "gitlink")
+    else if (kind === "foreign worktree") {
+      const foreign = join(repo, "foreign");
+      main("clone", repo, foreign);
+      main("-C", foreign, "worktree", "add", "--detach", path);
+    } else if (kind === "gitlink")
       local("update-index", "--add", "--cacheinfo", "160000", local("rev-parse", "HEAD"), "child");
-    else if (kind === "submodule") {
+    else if (kind.endsWith("submodule")) {
       local("-c", "protocol.file.allow=always", "submodule", "add", repo, "child");
       local("commit", "-am", "add child");
       local(
@@ -264,30 +287,49 @@ for (const kind of ["registered", "clone", "bare", "gitlink", "submodule"])
           join(admin, "modules") + "/",
         ),
       );
+      if (kind === "removed submodule") {
+        const sha = local("-C", "child", "rev-parse", "HEAD");
+        local("rm", "-f", "child");
+        local("commit", "-m", "remove child");
+        assert.equal(local("status", "--porcelain"), "");
+        assert.equal(
+          local(
+            "--work-tree=.",
+            "--git-dir=" + join(admin, "modules", "child"),
+            "cat-file",
+            "-t",
+            sha,
+          ),
+          "commit",
+        );
+      }
     } else main("clone", ...(kind === "bare" ? ["--bare"] : []), repo, path);
-    assert.equal(inspect().reason, "nested-repository");
+    const row = await inspect();
+    assert.equal(row.reason, "nested-repository");
+    if (kind === "removed submodule" || kind === "foreign worktree")
+      assert.ok(row.next.includes(admin));
   });
-void test("WL-lfs-storage-in-checkout common, relative, linked and admin stores", (t) => {
+void test("WL-lfs-storage-in-checkout common, relative, linked and admin stores", async (t) => {
   const { tree, admin, repo, local, ignored, inspect, pending, remove } = fixture(t);
   const common = join(repo, ".git"),
     store = join(common, "lfs", "objects");
   mkdirSync(store, { recursive: true });
   writeFileSync(join(store, "object"), "saved");
-  pending();
+  await pending();
   symlinkSync(ignored, join(common, "alias"));
   local("config", "extensions.worktreeConfig", "true");
   for (const path of [tree, relative(common, admin), "alias/lfs"]) {
     local("config", "--worktree", "lfs.storage", path);
-    const row = inspect();
+    const row = await inspect();
     assert.equal(row.reason, "lfs-storage-in-checkout");
     assert.match(row.next, / lfs env$/u);
   }
   local("config", "--worktree", "--unset", "lfs.storage");
-  pending();
+  await pending();
   remove();
   assert.equal(readFileSync(join(store, "object"), "utf8"), "saved");
 });
-void test("WL-clean-idle stale stat data survives repeated inspection", (t) => {
+void test("WL-clean-idle stale stat data survives repeated inspection", async (t) => {
   const { file, index, pending, admin } = fixture(t);
   utimesSync(file, 1, 1);
   const snapshot = () => [
@@ -296,7 +338,101 @@ void test("WL-clean-idle stale stat data survives repeated inspection", (t) => {
     lstatSync(admin).mtimeMs,
   ];
   const before = snapshot();
-  pending();
-  pending();
+  await pending();
+  await pending();
   assert.deepEqual(snapshot(), before);
 });
+
+void test("WL-hidden-index-edits outside sparse patterns despite clean status", async (t) => {
+  const { local, tree, inspect } = fixture(t);
+  local("sparse-checkout", "set", "--cone", "included");
+  local("config", "--worktree", "sparse.expectFilesOutsideOfPatterns", "true");
+  mkdirSync(join(tree, "out"), { recursive: true });
+  writeFileSync(join(tree, "out", "data"), "local edits");
+  assert.equal(local("status", "--porcelain"), "");
+  assert.equal((await inspect()).reason, "hidden-index-edits");
+});
+
+void test("WL-incomplete-tree-inspection Git read failure blocks later gates", async (t) => {
+  const { inspect } = fixture(t);
+  const row = await inspect({}, (cwd, args) => {
+    if (args.includes("status")) throw new Error("EIO");
+    return inspectGit(cwd, args);
+  });
+  assert.equal(row.reason, "inspection-incomplete");
+  assert.match(row.next, /worktree inventory/u);
+});
+
+void test("WL-clean-idle reuse verified admin and read config once", async (t) => {
+  const { tree, inspect, local } = fixture(t);
+  local("sparse-checkout", "set", "--cone", "included");
+  let tick = 0;
+  const calls: string[] = [];
+  const row = await inspect(
+    { now: () => 0, monotonic: () => tick++, walkBudgetMs: 2 },
+    (cwd, args) => {
+      if (cwd === tree) calls.push(args.join(" "));
+      return inspectGit(cwd, args);
+    },
+  );
+  assert.equal(row.reason, "recent-activity");
+  assert.equal(calls.filter((c) => c.includes("--absolute-git-dir")).length, 1);
+  assert.equal(calls.filter((c) => c.startsWith("config ")).length, 1);
+});
+
+for (const driver of ["clean", "process"])
+  void test("WL-tracked-edits suppress " + driver + " filter writes", async (t) => {
+    const { tree, local, file, admin, inspect } = fixture(t);
+    const marker = join(admin, "marker");
+    const filter = join(tree, "ignored", "filter");
+    writeFileSync(
+      filter,
+      "#!/bin/sh\ntouch '" +
+        marker +
+        "'\n" +
+        (driver === "clean" ? "printf base" : "exit 1") +
+        "\n",
+      { mode: 0o755 },
+    );
+    writeFileSync(join(tree, ".gitattributes"), "file filter=Test.Driver\n");
+    local("add", ".gitattributes");
+    local("commit", "-m", "attributes");
+    local("config", "extensions.worktreeConfig", "true");
+    local("config", "--worktree", "filter.Test.Driver." + driver, filter);
+    writeFileSync(file, "edit");
+    utimesSync(file, 1, 1);
+    const row = await inspect();
+    assert.ok(!existsSync(marker));
+    assert.match(row.next, /filter\.Test\.Driver\.clean= .*filter\.Test\.Driver\.process=/u);
+    assert.equal(row.reason, "tracked-edits");
+  });
+
+for (const kind of ["ignore", "attributes"])
+  void test("WL-untracked-files isolate XDG " + kind, async (t) => {
+    const { tree, repo, file, inspect, local } = fixture(t);
+    const xdg = join(repo, "xdg");
+    mkdirSync(join(xdg, "git"), { recursive: true });
+    writeFileSync(join(xdg, "git", kind), kind === "ignore" ? "private\n" : "file text\n");
+    if (kind === "ignore") writeFileSync(join(tree, "private"), "local");
+    else {
+      writeFileSync(file, "base\n");
+      local("commit", "-am", "newline");
+      writeFileSync(file, "base\r\n");
+    }
+    const old = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = xdg;
+    try {
+      if (kind === "attributes")
+        assert.match(
+          inspectGit(tree, ["check-attr", "text", "--", "file"]).toString(),
+          /unspecified/u,
+        );
+      assert.equal(
+        (await inspect()).reason,
+        kind === "ignore" ? "untracked-files" : "tracked-edits",
+      );
+    } finally {
+      if (old === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = old;
+    }
+  });

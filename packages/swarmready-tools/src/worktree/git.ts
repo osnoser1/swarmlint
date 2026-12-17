@@ -16,6 +16,10 @@ export function inspectGitInput(cwd: string, args: string[], input: string): Buf
       "core.fsmonitor=false",
       "-c",
       "status.showUntrackedFiles=normal",
+      "-c",
+      "core.excludesFile=/dev/null",
+      "-c",
+      "core.attributesFile=/dev/null",
       ...args,
     ],
     {
@@ -26,6 +30,8 @@ export function inspectGitInput(cwd: string, args: string[], input: string): Buf
       stdio: ["pipe", "pipe", "pipe"],
       env: {
         ...env,
+        XDG_CONFIG_HOME: "/dev/null",
+        GIT_ATTR_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_OPTIONAL_LOCKS: "0",

@@ -17,11 +17,8 @@ function canonical(path: string): string {
 export const gate = treeGate(
   63,
   ["lfs-storage-in-checkout"],
-  ({ git, target, admin, common, command }) => {
-    const raw = git(target, ["config", "--path", "--get", "--default", "", "lfs.storage"]);
-    const path = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-      .decode(raw)
-      .replace(/\n$/u, "");
+  ({ treeConfig, target, admin, common, command }) => {
+    const path = treeConfig.storage;
     const store = canonical(resolve(common, path || "lfs"));
     if ([target, admin].some((root) => store === root || store.startsWith(root + sep)))
       return { reason: "lfs-storage-in-checkout", next: command + " lfs env" };

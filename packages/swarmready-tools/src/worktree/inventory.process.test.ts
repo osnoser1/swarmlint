@@ -190,15 +190,14 @@ void test("WL-unreadable-git-identity", async (t) => {
   const { inventory } = await import("./inventory.ts");
   const { inspectGit } = await import("./git.ts");
   for (const fault of ["timeout", "head"]) {
-    const results = inventory(
-      { repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] },
-      (cwd, args) => {
+    const results = await Promise.resolve(
+      inventory({ repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] }, (cwd, args) => {
         if (cwd === topic && fault === "timeout") throw new Error("ETIMEDOUT");
         const bytes = inspectGit(cwd, args);
         return cwd === topic
           ? Buffer.from(bytes.toString().replace(git("rev-parse", "HEAD"), "0".repeat(40)))
           : bytes;
-      },
+      }),
     );
     assert.equal(results.find((row) => row.path === topic)?.reason, "unreadable-git-identity");
     assert.equal(results.find((row) => row.path === other)?.reason, "recent-activity");

@@ -10,7 +10,7 @@ export const gate = treeGate(
   ({ target, entry, admin, registeredPaths, options, retry }) => {
     const nested = {
       reason: "nested-repository",
-      next: "find " + shellQuote(target) + " -name .git -o -name HEAD",
+      next: "find " + shellQuote(target) + " " + shellQuote(admin) + " -name .git -o -name HEAD",
     };
     if (
       registeredPaths.some(
@@ -23,24 +23,33 @@ export const gate = treeGate(
     const cutoff = (options.now ?? Date.now)() - (options.minIdleHours ?? 24) * 3600000;
     const incomplete = { reason: "inspection-incomplete", next: retry };
     const stack = [target, admin];
-    let recent = false;
+    const recent = { reason: "recent-activity", next: retry };
     while (stack.length) {
       if (clock() >= deadline) return incomplete;
       const path = stack.pop();
       if (path === undefined) return incomplete;
       const stat = lstatSync(path);
-      if (stat.mtimeMs > cutoff) recent = true;
+      if (stat.mtimeMs > cutoff) return recent;
       if (!stat.isDirectory()) continue;
       if (!(stat.mode & 0o444)) return incomplete;
-      const names = readdirSync(path, { encoding: "buffer" });
+      const names = readdirSync(path, { withFileTypes: true });
+      // Dirent decodes names. Check the raw bytes only when decoding may have lost data.
+      if (
+        names.some((item) => item.name.includes("\uFFFD")) &&
+        readdirSync(path, { encoding: "buffer" }).some(
+          (raw) => !Buffer.from(raw.toString()).equals(raw),
+        )
+      )
+        return incomplete;
       const entries = new Set<string>();
-      for (const bytes of names) {
+      for (const item of names) {
+        const name = item.name;
         if (clock() >= deadline) return incomplete;
-        const name = bytes.toString();
-        if (!Buffer.from(name).equals(bytes)) return incomplete;
         if (name === ".git" && path !== target) return nested;
         entries.add(name);
-        stack.push(join(path, name));
+        const child = join(path, name);
+        if (item.isDirectory()) stack.push(child);
+        else if (lstatSync(child).mtimeMs > cutoff) return recent;
       }
       if (
         entries.has("HEAD") &&
@@ -50,7 +59,6 @@ export const gate = treeGate(
         return nested;
     }
     if (clock() >= deadline) return incomplete;
-    if (recent) return { reason: "recent-activity", next: retry };
     return undefined;
   },
 );
