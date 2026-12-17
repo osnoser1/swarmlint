@@ -1,3 +1,6 @@
+# Temporary bridge: remove once the shared agent-orchestration pipeline
+# publishes real versions. Retirement tracked in
+# https://github.com/swarm-ax/swarmready/issues/530
 """Run the shared bootstrap against the existing two-package environment."""
 import json
 import os

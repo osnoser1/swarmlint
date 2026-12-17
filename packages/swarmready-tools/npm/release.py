@@ -1,3 +1,6 @@
+# Temporary bridge: remove once the shared agent-orchestration pipeline
+# publishes real versions. Retirement tracked in
+# https://github.com/swarm-ax/swarmready/issues/530
 """Adapt the pinned shared packer to the tools library and release assets."""
 import base64
 import hashlib
