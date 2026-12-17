@@ -21,7 +21,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { shellQuote, ToolError } from "../shared/index.ts";
-import { cancelled, flush, refuse, subdir, type Probes } from "./layout.ts";
+import { cancelled, flush, present, refuse, subdir, type Probes } from "./layout.ts";
 import { locked } from "./reservation.ts";
 import type { Inspection, EvidenceManifestV2, StoreConfig } from "./types.ts";
 
@@ -334,7 +334,7 @@ async function install(
     renameSync(path, target);
     return false;
   }
-  for (;;) {
+  for (let retries = 0; ; retries++) {
     try {
       try {
         checkStaged();
@@ -365,6 +365,13 @@ async function install(
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           checkStaged();
+          if (!present(dirname(target))) unsafe(target);
+          if (retries >= 3)
+            refuse(
+              "EVIDENCE_IO",
+              "Blob repeatedly moved during installation.",
+              "Retry the write after maintenance finishes.",
+            );
           continue;
         }
         throw error;

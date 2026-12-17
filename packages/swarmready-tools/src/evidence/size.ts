@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 
 import { fingerprint, writeRecord } from "../shared/index.ts";
-import { deltaAt, fold, quantity, snapshot, threshold } from "./accounting.ts";
+import { deltaAt, fold, quantity, readSnapshot, threshold } from "./accounting.ts";
 import { checkDir } from "./layout.ts";
 import { day } from "./links.ts";
 import type { Context } from "./protection.ts";
@@ -31,7 +31,7 @@ function refresh(ctx: Context, path: string) {
   const { base, repo, config } = ctx;
   const end = Date.now() + 10000;
   fold(base, repo, threshold(config));
-  const current = snapshot(path, repo);
+  const current = readSnapshot(path, repo);
   if (!current) return;
   const seen = new Set<string>();
   let physicalBytes = 0,
@@ -73,7 +73,7 @@ export async function size(ctx: Context, o: SizeOptions = {}): Promise<StoreSize
   const path = join(base, "status.json");
   if (o.refresh === true) await locked(base, () => refresh(ctx, path));
   for (let retry = 0; retry < 8; retry++) {
-    const s = snapshot(path, repo);
+    const s = readSnapshot(path, repo);
     const signature = fingerprint(JSON.stringify(s ?? null));
     const byProducer: NonNullable<StoreSizeReport["byProducer"]> = Object.create(
       null,
@@ -117,7 +117,7 @@ export async function size(ctx: Context, o: SizeOptions = {}): Promise<StoreSize
           a.logicalBytes += p.logicalBytes;
         }
       }
-    if (signature !== fingerprint(JSON.stringify(snapshot(path, repo) ?? null))) continue;
+    if (signature !== fingerprint(JSON.stringify(readSnapshot(path, repo) ?? null))) continue;
     const physicalBytes = Number(s?.physicalBytes ?? 0);
     return {
       repo,

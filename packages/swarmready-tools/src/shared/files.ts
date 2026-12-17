@@ -31,8 +31,8 @@ export const recordBytes = 1 << 20;
 // invalid(problem), so callers report the record instead of using it.
 export function readOptional(
   path: string,
-  invalid: (problem: string, cause?: unknown) => ToolError = (problem) =>
-    unreadableRecord(path, problem),
+  invalid: (problem: string, cause?: unknown) => ToolError = (problem, cause) =>
+    Object.assign(unreadableRecord(path, problem), { cause }),
   maxBytes = recordBytes,
 ): string | undefined {
   const irregular = path + " is not a regular file.";
@@ -45,7 +45,7 @@ export function readOptional(
     if (error instanceof ToolError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return undefined;
-    if (code === "ELOOP") throw invalid(irregular);
+    if (code === "ELOOP") throw invalid(irregular, error);
     if (code === "EACCES" || code === "EPERM") throw invalid("Cannot read " + path + ".", error);
     throw error;
   }
