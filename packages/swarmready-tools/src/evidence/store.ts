@@ -47,7 +47,7 @@ import {
   type Binding,
 } from "./layout.ts";
 import { usage, day, summary, pointer, changeRequestId, plan, validPin } from "./links.ts";
-import { installLink } from "./protection.ts";
+import { installLink, retryAbandoned } from "./protection.ts";
 import { reader, boundary, findRefs } from "./read.ts";
 import { manifestFor, MAX_MANIFEST_BYTES } from "./records.ts";
 import { locked, reserve, RUN_ID, STAGE, type Effects, type Outcome } from "./reservation.ts";
@@ -86,7 +86,15 @@ function validatePin(value: unknown, id: string): void {
 
 // Publish the remaining immutable pointers and the planned pin. Every write is
 // no-clobber, so a retry that completes a crashed attempt repeats it safely.
-function index(base: string, m: EvidenceManifestV2, pin: PinRecord | null, recovering: boolean) {
+function index(
+  base: string,
+  m: EvidenceManifestV2,
+  pin: PinRecord | null,
+  recovering: boolean,
+  underLock = true,
+  warnings?: EvidenceWarning[],
+  onClaim?: () => void,
+) {
   validatePin(pin, m.runId);
   const record = summary(m);
   const { runId: id, producer, source } = m;
@@ -113,10 +121,24 @@ function index(base: string, m: EvidenceManifestV2, pin: PinRecord | null, recov
   const cr = source.initialChangeRequest;
   const intents: string[] = [];
   try {
-    if (cr !== null) installLink(base, cr, m, m.createdAt, intents, created);
     if (pin) {
       const path = join(subdir(base, "pins"), pin.pinId + ".json");
       if (writeRecord(path, JSON.stringify(pin), "create")) created.push(path);
+    }
+    if (cr !== null) {
+      try {
+        installLink(base, cr, m, m.createdAt, intents, created, underLock, onClaim);
+      } catch (e) {
+        if (!warnings || !(e instanceof ToolError) || e.code !== "EVIDENCE_IN_PROGRESS") throw e;
+        warnings.push({
+          code: e.code,
+          message:
+            e.message +
+            " Check the " +
+            cr +
+            " link after the writer finishes and retry linkChangeRequest if missing.",
+        });
+      }
     }
     if ((cr !== null || pin) && !present(join(base, "runs", id, "manifest.json"))) {
       for (const path of created) rmSync(path, { force: true });
@@ -569,7 +591,17 @@ async function write<T>(
     flush(runs);
     flush(incoming);
     await hooks.checkpoint?.("published");
-    index(base, manifest, pin, false);
+    await retryAbandoned(base, (held) =>
+      index(
+        base,
+        manifest,
+        pin,
+        false,
+        held,
+        key === undefined ? warnings : undefined,
+        hooks.onLinkClaim,
+      ),
+    );
     await hooks.checkpoint?.("indexed");
     reservation?.complete({
       runId: id,

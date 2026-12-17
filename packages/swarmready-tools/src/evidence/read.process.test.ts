@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -17,7 +18,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 
-import { fingerprint } from "../shared/index.ts";
+import { currentOwner, fingerprint } from "../shared/index.ts";
 import { createEvidenceStore, type EvidenceRef } from "./index.ts";
 import { makeStore } from "./store.ts";
 
@@ -74,9 +75,25 @@ void test("verify checks both links and canonical blobs and extract refuses unsa
   const out = join(temp, "out");
   assert.equal((await repo.verify(runId)).valid, true);
   await repo.extract(runId, out);
+  const alias = join(temp, "alias");
+  symlinkSync(temp, alias);
+  await repo.extract(runId, join(alias, "nested/out"));
+  assert.equal(readFileSync(join(temp, "nested/out/sub/file"), "utf8"), "data");
+  symlinkSync(root, join(temp, "alias-store"));
+  await assert.rejects(repo.extract(runId, join(temp, "alias-store/out")), {
+    code: "EVIDENCE_INVALID_INPUT",
+  });
   const copy = join(out, "sub/file");
   assert.equal(statSync(copy).mode & 0o777, 0o600);
   assert.notEqual(statSync(copy).ino, statSync(file).ino);
+  if (process.getuid?.() !== 0) {
+    const blocked = join(temp, "blocked");
+    mkdirSync(blocked, { mode: 0o500 });
+    await assert.rejects(repo.extract(runId, join(blocked, "out")), {
+      code: "EVIDENCE_IO",
+      nextAction: /writable directory/,
+    });
+  }
   await assert.rejects(repo.extract(runId, out), { code: "EVIDENCE_INVALID_INPUT" });
   await assert.rejects(repo.extract(runId, join(root, "dest")), { code: "EVIDENCE_INVALID_INPUT" });
   const dir = join(temp, "dest");
@@ -106,7 +123,7 @@ void test("verify checks both links and canonical blobs and extract refuses unsa
 });
 
 void test("findRefs looks up subdirectory imports and verifyRef survives worktree removal", async (t) => {
-  const { temp, host } = fixture(t);
+  const { temp, host, config: fixtureConfig } = fixture(t);
   const worktree = join(temp, "checkout");
   mkdirSync(worktree);
   const git = (...args: string[]) =>
@@ -141,6 +158,19 @@ void test("findRefs looks up subdirectory imports and verifyRef survives worktre
     refs,
   );
   assert.deepEqual(await host.findRefs({ worktree, path, sha256: fingerprint("other") }), []);
+  const other = await bound.putFiles({ base, producer: "proof" }, ["report"]);
+  chmodSync(join(other.directory, "manifest.json"), 0o600);
+  writeFileSync(join(other.directory, "manifest.json"), "{");
+  assert.deepEqual(await host.findRefs({ worktree, path }), refs);
+  rmSync(other.directory, { recursive: true });
+  const now = Date.now();
+  const live = createEvidenceStore({
+    ...fixtureConfig,
+    retention: { minWorktreeGoneDays: 30 },
+  }).openRepo({ worktree });
+  const checked = await live.verifyRef(ref);
+  assert.ok(checked.ok);
+  assert.ok(Date.parse(checked.retention.earliestPruneAt ?? "") >= now + 30 * 86400000);
   const link = {
     changeRequest: "PR-002",
     branch: "HEAD",
@@ -277,4 +307,146 @@ void test("a missing run rolls back only this attempt's links and pins", async (
   });
   assert.deepEqual((await repo.query({ pinned: true })).runs, []);
   await assert.rejects(repo.verify(missing), { code: "EVIDENCE_RUN_NOT_FOUND" });
+});
+
+function interrupt(root: string, operation: string) {
+  const source = new URL("./store.ts", import.meta.url).href;
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, [
+        "--input-type=module",
+        "-e",
+        `
+    import { makeStore } from ${JSON.stringify(source)};
+    const stop = () => process.kill(process.pid, "SIGKILL");
+    const repo = makeStore({root:process.argv[1], quotas:{diskHeadroomBytes:0},
+      policy:{inspectPath(){}, inspector(){return {update(){},finish(){}}}}},
+      {onLinkClaim:stop,onExtractChunk:stop}).openRepo("example/repo");
+    ${operation}
+  `,
+        root,
+      ]),
+    { signal: "SIGKILL" },
+  );
+}
+
+void test("retry replays a result after SIGKILL during link installation", async (t) => {
+  const { root, repo } = fixture(t);
+  const options = { producer: "test", pr: 7, idempotencyKey: "recover" };
+  interrupt(root, `await repo.withDurableRun(${JSON.stringify(options)},async()=>42)`);
+  const run = await repo.withDurableRun(options, async () => 0);
+  assert.equal(run.result, 42);
+  assert.deepEqual(
+    (await repo.query({ changeRequest: "pr-7" })).runs.map((r) => r.runId),
+    [run.runId],
+  );
+});
+
+void test("a live link owner leaves a keyless put pinned with a warning", async (t) => {
+  const { config, base, temp } = fixture(t);
+  const repo = makeStore(config, {
+    checkpoint(step) {
+      if (step !== "published") return;
+      const [runId] = readdirSync(join(base, "runs"));
+      const dir = join(base, "link-intents");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(
+        join(dir, fingerprint(JSON.stringify(["pr-7", runId])) + ".json"),
+        JSON.stringify({
+          version: 1,
+          owner: currentOwner(),
+          changeRequest: "pr-7",
+          runId,
+          creates: false,
+        }),
+      );
+    },
+  }).openRepo("example/repo");
+  writeFileSync(join(temp, "file"), "data");
+  const run = await repo.putFiles(
+    { base: temp, producer: "test", pr: 7, pin: { ref: "proof", reason: "keep" } },
+    ["file"],
+  );
+  assert.ok(
+    run.warnings.some(
+      (w) => w.message.includes(run.runId) && w.message.includes(String(process.pid)),
+    ),
+  );
+  assert.equal((await repo.query({ pinned: true })).runs[0]?.runId, run.runId);
+});
+
+void test("unreadable protection defers pruning of intact evidence", async (t) => {
+  const { repo, base, write } = fixture(t);
+  const { runId } = await write();
+  const ref = {
+    version: 1 as const,
+    repo: repo.repo,
+    runId,
+    path: "sub/file",
+    sha256: fingerprint("data"),
+  };
+  if (process.getuid?.() !== 0) {
+    const manifest = join(base, "runs", runId, "manifest.json");
+    chmodSync(manifest, 0);
+    await assert.rejects(repo.verifyRef(ref), { code: "EVIDENCE_IO" });
+    chmodSync(manifest, 0o400);
+  }
+  const pin = await repo.pin({ runIds: [(await write()).runId], ref: "proof", reason: "keep" });
+  writeFileSync(join(base, "pins", pin.pinId + ".json"), "{");
+  const result = await repo.verifyRef(ref);
+  assert.ok(result.ok);
+  assert.equal(result.retention.earliestPruneAt, null);
+  await assert.rejects(repo.unpin(pin.pinId), { code: "EVIDENCE_IO", nextAction: /mv .*\.json/ });
+  unlinkSync(join(base, "pins", pin.pinId + ".json"));
+  await repo.linkChangeRequest({ changeRequest: "pr-7", runIds: [runId], state: "merged" });
+  writeFileSync(join(base, "links/change-request/pr-7/.cr-state.json"), "{");
+  const cached = await repo.verifyRef(ref);
+  assert.ok(cached.ok);
+  assert.equal(cached.retention.earliestPruneAt, null);
+});
+
+void test("SIGKILL during extraction leaves the destination absent", async (t) => {
+  const { repo, root, temp } = fixture(t);
+  const { runId } = await repo.withDurableRun({ producer: "test" }, async ({ dir }) => {
+    writeFileSync(join(dir, "big"), Buffer.alloc(131072));
+  });
+  const dest = join(temp, "out");
+  interrupt(root, `await repo.extract("${runId}",${JSON.stringify(dest)})`);
+  assert.equal(statSync(dest, { throwIfNoEntry: false }), undefined);
+});
+
+void test("standalone pins use actorEnv and explicit creators take precedence", async (t) => {
+  const { config, write } = fixture(t);
+  const repo = createEvidenceStore({
+    ...config,
+    actorEnv: { agentRunId: ["SWARMREADY_TEST_ACTOR"] },
+  }).openRepo("example/repo");
+
+  const options = { runIds: [(await write()).runId], ref: "proof", reason: "keep" };
+  process.env.SWARMREADY_TEST_ACTOR = "worker";
+  t.after(() => {
+    delete process.env.SWARMREADY_TEST_ACTOR;
+  });
+  assert.equal((await repo.pin(options)).createdBy, "worker");
+  assert.equal((await repo.pin({ ...options, createdBy: "author" })).createdBy, "author");
+});
+void test("implicit Git selectors require a checkout", async (t) => {
+  const { temp, root } = fixture(t);
+  const source = new URL("./index.ts", import.meta.url).href;
+  await promisify(execFile)(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+ import assert from "node:assert/strict";
+ import {createEvidenceStore} from ${JSON.stringify(source)};
+ const repo=createEvidenceStore({root:process.argv[1],policy:{}}).openRepo("example/repo");
+ await assert.rejects(repo.query({branch:"HEAD"}),{code:"EVIDENCE_USAGE"});
+ await assert.rejects(repo.linkChangeRequest({changeRequest:"pr-7"}),{code:"EVIDENCE_USAGE"});
+ `,
+      root,
+    ],
+    { cwd: temp, env: { ...process.env, GIT_CEILING_DIRECTORIES: temp } },
+  );
 });

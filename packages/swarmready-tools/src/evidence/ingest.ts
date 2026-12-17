@@ -27,6 +27,8 @@ import type { Inspection, EvidenceManifestV2, StoreConfig } from "./types.ts";
 
 export interface Hooks extends Probes {
   onPointer?: (path: string) => void;
+  onLinkClaim?: () => void;
+  onExtractChunk?: () => void;
   link?: typeof linkSync;
   checkpoint?: (step: string) => void | Promise<void>;
 }

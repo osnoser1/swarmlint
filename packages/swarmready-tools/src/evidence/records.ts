@@ -1,6 +1,6 @@
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
-import { readOptional, readRecord, ToolError } from "../shared/index.ts";
+import { readOptional, readRecord, shellQuote, ToolError } from "../shared/index.ts";
 import type { EvidenceManifestV2 } from "./types.ts";
 
 export const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
@@ -9,7 +9,12 @@ export function invalidRecord(path: string): never {
   throw new ToolError(
     "EVIDENCE_IO",
     "Invalid or unsupported evidence record " + path + ".",
-    "swarmready evidence reconcile --apply",
+    basename(dirname(path)) === "pins"
+      ? "Inspect the pin, then move it aside: mv " +
+          shellQuote(path) +
+          " " +
+          shellQuote(join(dirname(dirname(path)), basename(path) + ".invalid"))
+      : "swarmready evidence reconcile --apply",
   );
 }
 
@@ -22,23 +27,38 @@ export function record(path: string): Record<string, unknown> | undefined {
   }
 }
 
+export class InvalidManifest extends ToolError {}
 export function manifestFor(base: string, id: string): EvidenceManifestV2 | undefined {
   const path = join(base, "runs", id, "manifest.json");
+  function malformed(): never {
+    throw new InvalidManifest(
+      "EVIDENCE_IO",
+      "Invalid manifest " + path + ".",
+      "Restore a verified copy or capture a new run.",
+    );
+  }
   let data: EvidenceManifestV2 | null;
+  const text = readOptional(
+    path,
+    (_problem, cause) => {
+      if (cause !== undefined) invalidRecord(path);
+      return malformed();
+    },
+    MAX_MANIFEST_BYTES,
+  );
   try {
-    const text = readOptional(path, undefined, MAX_MANIFEST_BYTES);
     if (text === undefined) return undefined;
     data = JSON.parse(text) as EvidenceManifestV2 | null;
   } catch {
-    invalidRecord(path);
+    malformed();
   }
-  if (data?.version !== 2) invalidRecord(path);
+  if (data?.version !== 2) malformed();
   if (
     data.runId !== id ||
     typeof data.producer !== "string" ||
     typeof data.repo !== "string" ||
     !Array.isArray(data.files)
   )
-    invalidRecord(path);
+    malformed();
   return data;
 }

@@ -6,11 +6,14 @@ import {
   fingerprint,
   hostId,
   gitContext,
+  ownerAlive,
+  parseOwner,
+  ToolError,
   isTimestamp,
   reserveReceipt,
   writeRecord,
 } from "../shared/index.ts";
-import { flush, present, refuse, subdir, type Binding } from "./layout.ts";
+import { flush, resolveActor, present, refuse, subdir, type Binding } from "./layout.ts";
 import { changeRequestId, PIN_ID, plan, summary, usage, validPin } from "./links.ts";
 import { manifest } from "./payload.ts";
 import {
@@ -69,9 +72,13 @@ export async function pin(ctx: Context, o: PinOptions): Promise<PinRecord> {
     (days !== null && (!Number.isSafeInteger(days) || days < 1 || days > 2000000))
   )
     usage("Invalid pin.", "Supply run IDs and 1 to 2000000 days or null.");
-  const p = plan({ ref: o.ref, reason: o.reason, days }, hostId(ctx.root), Date.now(), runIds, {
-    agentRunId: o.createdBy,
-  });
+  const p = plan(
+    { ref: o.ref, reason: o.reason, days },
+    hostId(ctx.root),
+    Date.now(),
+    runIds,
+    resolveActor(ctx.config, { agentRunId: o.createdBy }),
+  );
   if (!validPin(p))
     usage("Invalid pin metadata.", "Supply nonempty ref, reason and creator when given.");
   const r = await reserve(ctx, o.idempotencyKey, "pin", [
@@ -170,6 +177,20 @@ function setState(path: string, state: Cache["state"]) {
   );
 }
 
+// Only contention with an abandoned claim needs the maintenance lock.
+// Receipt recovery already holds it.
+class AbandonedClaim extends Error {}
+export async function retryAbandoned(
+  base: string,
+  work: (underLock: boolean) => void,
+): Promise<void> {
+  try {
+    work(false);
+  } catch (e) {
+    if (!(e instanceof AbandonedClaim)) throw e;
+    await locked(base, () => work(true));
+  }
+}
 export function installLink(
   base: string,
   cr: string,
@@ -177,6 +198,8 @@ export function installLink(
   linkedAt: string,
   intents: string[],
   created: string[],
+  underLock: boolean,
+  onClaim?: () => void,
 ): void {
   const id = m.runId;
   const intent = join(
@@ -193,13 +216,25 @@ export function installLink(
     creates: false,
     linkedAt,
   };
-  if (!writeRecord(intent, JSON.stringify(claim), "create"))
-    refuse(
-      "EVIDENCE_IN_PROGRESS",
-      "Pending link for " + id + ".",
-      "Retry the same link after the current writer finishes.",
-    );
+  while (!writeRecord(intent, JSON.stringify(claim), "create")) {
+    const old = record(intent);
+    if (!old) continue;
+    const owner = parseOwner(old.owner);
+    if (!owner || old.changeRequest !== cr || old.runId !== id || typeof old.creates !== "boolean")
+      invalidRecord(intent);
+    if (ownerAlive(owner))
+      refuse(
+        "EVIDENCE_IN_PROGRESS",
+        "Pending link for " + id + " owned by PID " + owner.pid + ".",
+        "Retry the same link after the current writer finishes.",
+      );
+    if (!underLock) throw new AbandonedClaim();
+    claim.creates = old.creates || !present(path);
+    writeRecord(intent, JSON.stringify(claim));
+    break;
+  }
   intents.push(intent);
+  onClaim?.();
   if (!present(path)) {
     claim.creates = true;
     writeRecord(intent, JSON.stringify(claim));
@@ -209,6 +244,16 @@ export function installLink(
   } else if (!readPointer(path, id, true)) invalidRecord(path);
 }
 
+export function checkout(path: string): ReturnType<typeof gitContext> {
+  try {
+    return gitContext(path);
+  } catch {
+    return usage(
+      "Cannot resolve Git checkout at " + path + ".",
+      "Run inside a checkout or specify a branch name or run IDs.",
+    );
+  }
+}
 export async function link(ctx: Context, o: LinkOptions): Promise<LinkResult> {
   const { base, repo } = ctx;
   const cr = changeRequestId(o);
@@ -222,7 +267,7 @@ export async function link(ctx: Context, o: LinkOptions): Promise<LinkResult> {
   const tree =
     o.worktree === undefined
       ? branch === undefined && !explicit.length
-        ? (ctx.worktree ?? canonicalPath(gitContext(".").topLevel))
+        ? (ctx.worktree ?? canonicalPath(checkout(".").topLevel))
         : undefined
       : canonicalPath(o.worktree);
   const r = await reserve(ctx, o.idempotencyKey, "link", [cr, state, branch, tree, explicit]);
@@ -246,7 +291,9 @@ export async function link(ctx: Context, o: LinkOptions): Promise<LinkResult> {
     const linkedAt = new Date().toISOString();
     if (r) r.plan({ ...result, changeRequest: cr, state, linkedAt });
     for (const id of linkedRunIds)
-      installLink(base, cr, manifest(base, repo, id), linkedAt, intents, created);
+      await retryAbandoned(base, (held) =>
+        installLink(base, cr, manifest(base, repo, id), linkedAt, intents, created, held),
+      );
     for (const id of linkedRunIds) requireRun(base, id);
     if (state)
       await locked(base, () =>
@@ -267,7 +314,12 @@ export async function link(ctx: Context, o: LinkOptions): Promise<LinkResult> {
 export function retention(ctx: Context, m: EvidenceManifestV2): Retention {
   const { base, config } = ctx;
   const ttl = config.retention;
-  const active = pins(base)
+  const protection = { unreadable: false };
+  function unreadable(e: unknown) {
+    if (!(e instanceof ToolError && e.code === "EVIDENCE_IO")) throw e;
+    protection.unreadable = true;
+  }
+  const active = pins(base, unreadable)
     .sort((a, b) => (a.pinId < b.pinId ? -1 : 1))
     .filter((p) => p.runIds.includes(m.runId))
     .map(({ pinId, expiresAt }) => ({ pinId, expiresAt }));
@@ -277,8 +329,14 @@ export function retention(ctx: Context, m: EvidenceManifestV2): Retention {
   const day = 86400000;
   for (const cr of entries(directory(base, "links", "change-request")).sort()) {
     const dir = directory(base, "links", "change-request", cr);
-    if (dir === undefined || !readPointer(join(dir, m.runId + ".json"), m.runId, true)) continue;
-    const c = cache(join(dir, ".cr-state.json"));
+    if (dir === undefined) continue;
+    let c;
+    try {
+      c = cache(join(dir, ".cr-state.json"));
+    } catch (e) {
+      unreadable(e);
+    }
+    if (!readPointer(join(dir, m.runId + ".json"), m.runId, true)) continue;
     const state = c?.state ?? "unknown";
     const days =
       state === "merged"
@@ -301,27 +359,35 @@ export function retention(ctx: Context, m: EvidenceManifestV2): Retention {
   if (changeRequest === null) {
     until = created + (ttl?.unlinkedDays ?? 14) * day;
     const tree = m.source.worktree;
-    const dir = tree !== null ? directory(base, "links", "worktree", fingerprint(tree)) : undefined;
-    if (dir !== undefined) {
-      const path = join(dir, ".worktree.json");
-      const meta = record(path);
-      if (meta) {
-        if (
-          meta.path !== tree ||
-          (meta.goneObservedAt !== null && !isTimestamp(meta.goneObservedAt))
-        )
-          invalidRecord(path);
-        if (meta.goneObservedAt !== null)
-          until = Math.max(
-            until,
-            Date.parse(meta.goneObservedAt) + (ttl?.minWorktreeGoneDays ?? 7) * day,
-          );
+    if (tree !== null) {
+      let gone = Date.now();
+      const dir = directory(base, "links", "worktree", fingerprint(tree));
+      if (dir !== undefined && !present(tree)) {
+        const path = join(dir, ".worktree.json");
+        try {
+          const meta = record(path);
+          if (meta) {
+            if (
+              meta.path !== tree ||
+              (meta.goneObservedAt !== null && !isTimestamp(meta.goneObservedAt))
+            )
+              invalidRecord(path);
+            if (meta.goneObservedAt !== null) gone = Date.parse(meta.goneObservedAt);
+          }
+        } catch (e) {
+          unreadable(e);
+        }
       }
+      until = Math.max(until, gone + (ttl?.minWorktreeGoneDays ?? 7) * day);
     }
   }
   for (const p of active) {
     if (p.expiresAt === null) return { pins: active, changeRequest, earliestPruneAt: null };
     until = Math.max(until, Date.parse(p.expiresAt));
   }
-  return { pins: active, changeRequest, earliestPruneAt: new Date(until).toISOString() };
+  return {
+    pins: active,
+    changeRequest,
+    earliestPruneAt: protection.unreadable ? null : new Date(until).toISOString(),
+  };
 }

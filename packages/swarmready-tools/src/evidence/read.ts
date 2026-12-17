@@ -1,10 +1,11 @@
-import { gitContext, ToolError } from "../shared/index.ts";
+import { ToolError } from "../shared/index.ts";
 import type { Hooks } from "./ingest.ts";
 import { bindRepo, checkDir, refuse, repoDir, type Binding } from "./layout.ts";
 import { usage } from "./links.ts";
 import { extract, manifest, payload, safe, SHA, verify } from "./payload.ts";
-import { link, pin, unpin, retention, type Context } from "./protection.ts";
+import { checkout, link, pin, unpin, retention, type Context } from "./protection.ts";
 import { HEAD, select } from "./query.ts";
+import { InvalidManifest } from "./records.ts";
 import { RUN_ID } from "./reservation.ts";
 import { size } from "./size.ts";
 import type { EvidenceRef, RefResult, RefFilter, RepoEvidenceStore, StoreConfig } from "./types.ts";
@@ -29,6 +30,12 @@ function context(root: string, config: StoreConfig, binding: Binding): Context {
   checkDir(root);
   return { ...binding, root, config, base: repoDir(root, binding.repo) };
 }
+function invalidRun(e: unknown) {
+  if (e instanceof InvalidManifest || (e instanceof ToolError && e.code === "EVIDENCE_INVALID_RUN"))
+    return "invalid";
+  if (e instanceof ToolError && e.code === "EVIDENCE_RUN_NOT_FOUND") return "run-not-found";
+  throw e;
+}
 export function findRefs(
   root: string,
   config: StoreConfig,
@@ -52,7 +59,13 @@ export function findRefs(
     base,
     f.headSha === undefined ? { worktree } : { commit: f.headSha },
   )) {
-    const m = manifest(base, repo, runId);
+    let m;
+    try {
+      m = manifest(base, repo, runId);
+    } catch (e) {
+      invalidRun(e);
+      continue;
+    }
     if (f.headSha === undefined ? m.source.worktree !== worktree : m.source.headSha !== f.headSha)
       continue;
     for (const { path, sourcePath, sha256 } of m.files)
@@ -81,8 +94,9 @@ function verifyRef(ctx: Context, ref: EvidenceRef): RefResult {
   )
     return { ok: false, ref, reason: "invalid" };
   if (ref.repo !== ctx.repo) return { ok: false, ref, reason: "repo-mismatch" };
+  let m, bytes;
   try {
-    const m = manifest(ctx.base, ctx.repo, ref.runId);
+    m = manifest(ctx.base, ctx.repo, ref.runId);
     if (ref.headSha !== undefined && ref.headSha !== m.source.headSha)
       return { ok: false, ref, reason: "head-mismatch" };
     const file = m.files.find((f) => f.path === ref.path);
@@ -91,15 +105,11 @@ function verifyRef(ctx: Context, ref: EvidenceRef): RefResult {
     if (file.sha256 !== ref.sha256 || issue === "digest")
       return { ok: false, ref, reason: "digest" };
     if (issue) return { ok: false, ref, reason: "invalid" };
-    return { ok: true, ref, bytes: file.bytes, retention: retention(ctx, m) };
+    bytes = file.bytes;
   } catch (e) {
-    return {
-      ok: false,
-      ref,
-      reason:
-        e instanceof ToolError && e.code === "EVIDENCE_RUN_NOT_FOUND" ? "run-not-found" : "invalid",
-    };
+    return { ok: false, ref, reason: invalidRun(e) };
   }
+  return { ok: true, ref, bytes, retention: retention(ctx, m) };
 }
 export function reader(
   root: string,
@@ -112,8 +122,7 @@ export function reader(
   function branch(value: string) {
     if (value !== "HEAD") return value;
     return (
-      gitContext(binding.worktree ?? ".").branch ??
-      usage("Detached HEAD.", "Specify a branch name.")
+      checkout(binding.worktree ?? ".").branch ?? usage("Detached HEAD.", "Specify a branch name.")
     );
   }
   return {
@@ -134,7 +143,9 @@ export function reader(
       }),
     verify: (id) => run(({ base, repo }) => verify(base, manifest(base, repo, id))),
     extract: (id, dest) =>
-      run(({ base, repo }) => extract(root, base, manifest(base, repo, id), dest)),
+      run(({ base, repo }) =>
+        extract(root, base, manifest(base, repo, id), dest, hooks.onExtractChunk),
+      ),
     linkChangeRequest: (o) =>
       run((ctx) => link(ctx, o.branch === undefined ? o : { ...o, branch: branch(o.branch) })),
     pin: (o) => run((ctx) => pin(ctx, o)),

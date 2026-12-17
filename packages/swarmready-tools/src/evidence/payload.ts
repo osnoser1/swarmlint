@@ -7,12 +7,15 @@ import {
   mkdirSync,
   openSync,
   readSync,
-  unlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  mkdtempSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { isTimestamp } from "../shared/index.ts";
+import { ToolError, isTimestamp } from "../shared/index.ts";
 import { PRODUCER, quantity } from "./accounting.ts";
 import { refuse } from "./layout.ts";
 import { directory, HEAD, requireRun } from "./query.ts";
@@ -87,6 +90,7 @@ function check(
   file: Entry,
   seen: Map<string, string>,
   output?: number,
+  onChunk?: () => void,
 ): Issue | undefined {
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!stat) return "missing";
@@ -107,7 +111,8 @@ function check(
         if (count === 0) break;
         const bytes = buf.subarray(0, count);
         hash.update(bytes);
-        if (output !== undefined) writeFileSync(output, bytes);
+        if (output !== undefined) destination(() => writeFileSync(output, bytes), "output file");
+        onChunk?.();
       }
       digest = hash.digest("hex");
       seen.set(key, digest);
@@ -165,24 +170,54 @@ function prepare(root: string, path: string) {
     if (!info.isDirectory() || (info.dev === store.dev && info.ino === store.ino)) unsafe(current);
   }
 }
-export function extract(root: string, base: string, m: EvidenceManifestV2, dest: string): void {
+export function extract(
+  root: string,
+  base: string,
+  m: EvidenceManifestV2,
+  dest: string,
+  onChunk?: () => void,
+): void {
   if (!dest || dest.split("/").includes("..")) unsafe(dest);
-  const dir = resolve(dest);
-  prepare(root, dir);
-  for (const f of m.files) {
-    const path = stored(base, m.runId, f);
-    if (path === undefined) invalid(f.path);
-    const target = join(dir, f.path);
-    prepare(root, dirname(target));
-    if (target === root || lstatSync(target, { throwIfNoEntry: false })) unsafe(target);
-    const fd = openSync(target, "wx", 0o600);
-    try {
-      if (check(path, f, new Map(), fd)) invalid(f.path);
-    } catch (error) {
-      unlinkSync(target);
-      throw error;
-    } finally {
-      closeSync(fd);
+  const requested = resolve(dest);
+  const dir = destination(() => {
+    let ancestor = dirname(requested);
+    while (!lstatSync(ancestor, { throwIfNoEntry: false })) ancestor = dirname(ancestor);
+    const resolved = join(realpathSync(ancestor), requested.slice(ancestor.length));
+    prepare(root, dirname(resolved));
+    if (lstatSync(resolved, { throwIfNoEntry: false })) unsafe(resolved);
+    return resolved;
+  }, dest);
+  const stage = destination(() => mkdtempSync(join(dirname(dir), ".extract-")), dest);
+  try {
+    for (const f of m.files) {
+      const path = stored(base, m.runId, f);
+      if (path === undefined) invalid(f.path);
+      const target = join(stage, f.path);
+      const fd = destination(() => {
+        prepare(root, dirname(target));
+        return openSync(target, "wx", 0o600);
+      }, dest);
+      try {
+        if (check(path, f, new Map(), fd, onChunk)) invalid(f.path);
+      } finally {
+        destination(() => closeSync(fd), dest);
+      }
     }
+    destination(() => renameSync(stage, dir), dest);
+  } catch (e) {
+    rmSync(stage, { recursive: true, force: true });
+    throw e;
+  }
+}
+function destination<T>(work: () => T, path: string): T {
+  try {
+    return work();
+  } catch (e) {
+    if (e instanceof ToolError) throw e;
+    return refuse(
+      "EVIDENCE_IO",
+      "Cannot write extraction destination " + path + ": " + (e as Error).message,
+      "Choose a fresh destination under a writable directory outside the store.",
+    );
   }
 }

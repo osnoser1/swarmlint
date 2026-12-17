@@ -37,15 +37,20 @@ export function entries(dir: string | undefined): string[] {
   }
   return names;
 }
-export function pins(base: string): PinRecord[] {
+export function pins(base: string, onUnreadable?: (e: unknown) => void): PinRecord[] {
   const active: PinRecord[] = [];
   const now = new Date().toISOString();
   for (const name of entries(directory(base, "pins"))) {
     const path = join(base, "pins", name);
-    const p = record(path);
-    if (!p) continue;
-    if (!validPin(p) || name !== p.pinId + ".json") invalidRecord(path);
-    if (p.expiresAt === null || p.expiresAt > now) active.push(p);
+    try {
+      const p = record(path);
+      if (!p) continue;
+      if (!validPin(p) || name !== p.pinId + ".json") invalidRecord(path);
+      if (p.expiresAt === null || p.expiresAt > now) active.push(p);
+    } catch (e) {
+      if (!onUnreadable) throw e;
+      onUnreadable(e);
+    }
   }
   return active;
 }
