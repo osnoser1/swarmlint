@@ -34,8 +34,9 @@ export const gate = treeGate(
     return {
       reason: status[0] === "?".charCodeAt(0) ? "untracked-files" : "tracked-edits",
       next:
+        "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 " +
         command +
-        " -c core.excludesFile=/dev/null -c core.attributesFile=/dev/null --no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all",
+        " -c core.ignoreCase=false -c core.trustctime=true -c core.checkStat=default -c core.excludesFile=/dev/null -c core.attributesFile=/dev/null --no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all",
     };
   },
 );

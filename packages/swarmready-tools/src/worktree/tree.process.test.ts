@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
@@ -90,6 +91,12 @@ function fixture(t: TestContext) {
       "status.showUntrackedFiles=normal",
       "-c",
       "core.fsmonitor=false",
+      "-c",
+      "core.ignoreCase=false",
+      "-c",
+      "core.trustctime=true",
+      "-c",
+      "core.checkStat=default",
       "worktree",
       "remove",
       tree,
@@ -139,7 +146,7 @@ for (const mode of ["unstaged", "staged", "fsmonitor", "late fsmonitor"]) {
     assert.equal(readFileSync(file, "utf8"), "preserve");
   });
 }
-for (const mode of ["default", "repository", "worktree", "fsmonitor"]) {
+for (const mode of ["default", "repository", "worktree", "fsmonitor", "ignoreCase", "dotGit"]) {
   for (const late of [false, true])
     void test("WL-untracked-files " + mode + (late ? " late" : ""), async (t) => {
       const { tree, local, inspect, pending, remove, prime } = fixture(t);
@@ -149,13 +156,30 @@ for (const mode of ["default", "repository", "worktree", "fsmonitor"]) {
         local("config", "--worktree", "status.showUntrackedFiles", "no");
       }
       if (mode === "fsmonitor") prime();
+      const insensitive = mode === "ignoreCase" || mode === "dotGit";
+      // capability: A case-insensitive volume cannot hold both spellings.
+      if (insensitive && existsSync(join(tree, "FILE"))) {
+        t.skip("Checkout filesystem is case-insensitive");
+        return;
+      }
+      if (insensitive) local("config", "core.ignoreCase", "true");
       if (late) await pending();
-      const file = join(tree, "new\nfile");
+      if (mode === "dotGit") mkdirSync(join(tree, ".GIT"));
+      const file = join(
+        tree,
+        mode === "ignoreCase" ? "FILE" : mode === "dotGit" ? ".GIT/notes" : "new\nfile",
+      );
       writeFileSync(file, "preserve");
       if (late) assert.throws(remove);
       else {
         const row = await inspect();
         assert.equal(row.reason, "untracked-files");
+        if (insensitive)
+          assert.ok(
+            execFileSync("sh", ["-c", row.next], { encoding: "utf8" }).includes(
+              relative(tree, file),
+            ),
+          );
         assert.match(row.next, diagnostic);
       }
       assert.equal(readFileSync(file, "utf8"), "preserve");
@@ -252,6 +276,7 @@ void test("WL-incomplete-tree-inspection deadline and unreadable ignored directo
 });
 for (const kind of [
   "registered",
+  "registered without pointer",
   "clone",
   "bare",
   "gitlink",
@@ -262,8 +287,13 @@ for (const kind of [
   void test("WL-nested-repository " + kind, async (t) => {
     const { main, local, repo, ignored, admin, inspect } = fixture(t);
     const path = join(ignored, "child");
-    if (kind === "registered") main("worktree", "add", "--detach", path);
-    else if (kind === "foreign worktree") {
+    if (kind.startsWith("registered")) {
+      main("worktree", "add", "--detach", path);
+      if (kind === "registered without pointer") {
+        writeFileSync(join(path, "work"), "unpublished notes");
+        rmSync(join(path, ".git"));
+      }
+    } else if (kind === "foreign worktree") {
       const foreign = join(repo, "foreign");
       main("clone", repo, foreign);
       main("-C", foreign, "worktree", "add", "--detach", path);
@@ -512,6 +542,7 @@ for (const key of ["excludesFile", "attributesFile"])
 for (const [key, expected] of [
   ["XDG_CONFIG_HOME", "/dev/null"],
   ["GIT_ATTR_NOSYSTEM", "1"],
+  ["LC_ALL", "C"],
 ] as const)
   void test("WL-clean-idle isolate " + key, (t) => {
     const { tree } = fixture(t);
@@ -596,7 +627,7 @@ void test("WL-incomplete-tree-inspection non-UTF-8 filter under a UTF-8 caller",
     const row = await inspect();
     assert.ok(!existsSync(marker));
     assert.equal(row.reason, "inspection-incomplete");
-    assert.match(row.next, /worktree inventory/u);
+    assert.match(row.next, /^LC_ALL=C git .*config --get-regexp/u);
     assert.equal(readFileSync(file, "utf8"), "edit");
   } finally {
     if (old === undefined) delete process.env.LC_ALL;
@@ -623,3 +654,27 @@ void test("WL-nested-repository diagnostic includes a direct admin .git", async 
   assert.equal(row.reason, "nested-repository");
   assert.equal(execFileSync("sh", ["-c", row.next], { encoding: "utf8" }).trim(), path);
 });
+
+for (const [key, value] of [
+  ["core.trustctime", "false"],
+  ["core.checkStat", "minimal"],
+] as const)
+  void test("WL-tracked-edits same-size rewrite preserves mtime with " + key, async (t) => {
+    const { tree, index, local, inspect } = fixture(t);
+    const path = join(tree, ".gitignore");
+    utimesSync(path, 1, 1);
+    local("update-index", "--refresh");
+    // Age the cached ctime of the first entry without sleeping for a clock tick.
+    assert.equal(local("ls-files").split("\n")[0], ".gitignore");
+    const bytes = readFileSync(index);
+    const algorithm = local("rev-parse", "--show-object-format");
+    const data = bytes.subarray(0, algorithm === "sha256" ? -32 : -20);
+    data.writeUInt32BE(1, 12);
+    writeFileSync(index, Buffer.concat([data, createHash(algorithm).update(data).digest()]));
+    local("config", key, value);
+    writeFileSync(path, "changed/\n");
+    utimesSync(path, 1, 1);
+    const row = await inspect();
+    assert.equal(row.reason, "tracked-edits");
+    assert.match(execFileSync("sh", ["-c", row.next], { encoding: "utf8" }), / M \.gitignore/u);
+  });

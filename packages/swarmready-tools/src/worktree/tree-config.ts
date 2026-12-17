@@ -18,7 +18,12 @@ export function readTreeConfig(git: typeof inspectGit, target: string): TreeConf
     "--get-regexp",
     "^(core\\.(fsmonitor|sparsecheckout)|lfs\\.storage|filter\\..*\\.(clean|process))$",
   ]);
-  const config = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  let config: string;
+  try {
+    config = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new InvalidFilter("Cannot decode Git configuration");
+  }
   const drivers = new Set<string>();
   let sparse = false,
     storage = "";

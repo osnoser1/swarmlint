@@ -20,6 +20,12 @@ export function inspectGitInput(cwd: string, args: string[], input: string): Buf
       "core.excludesFile=/dev/null",
       "-c",
       "core.attributesFile=/dev/null",
+      "-c",
+      "core.ignoreCase=false",
+      "-c",
+      "core.trustctime=true",
+      "-c",
+      "core.checkStat=default",
       ...args,
     ],
     {
