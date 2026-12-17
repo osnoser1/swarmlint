@@ -5,5 +5,12 @@ import { main } from "./main.ts";
 import { scanFlag, writeProcessScan } from "./worktree/observation.ts";
 
 const args = process.argv.slice(2);
-if (args[0] === scanFlag) writeProcessScan(args.slice(1));
-else await main(args, basename(process.argv[1] ?? ""));
+if (args[0] === scanFlag) {
+  try {
+    writeProcessScan(args.slice(1));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    process.stderr.write("USAGE Invalid process scan. Run swarmready worktree inventory.\n");
+    process.exitCode = 2;
+  }
+} else await main(args, basename(process.argv[1] ?? ""));

@@ -18,12 +18,13 @@ const limit = 16 * 1024 * 1024;
 // The native runtime cannot release a pipe before EOF. Check the kernel's
 // mount table before touching the directory. Even statfs on an arbitrary
 // temporary directory can stall. Reject missing or stacked mounts.
-function resultFile(): number {
-  const mounts = readFileSync("/proc/self/mountinfo", "latin1")
-    .split("\n")
-    .filter((line) => line.split(" ")[4] === "/dev/shm");
+export function requireTmpfs(mountinfo: string): void {
+  const mounts = mountinfo.split("\n").filter((line) => line.split(" ")[4] === "/dev/shm");
   if (mounts.length !== 1 || mounts[0]?.split(" - ")[1]?.startsWith("tmpfs ") !== true)
     throw new Error("Missing tmpfs");
+}
+function resultFile(): number {
+  requireTmpfs(readFileSync("/proc/self/mountinfo", "latin1"));
   const dir = mkdtempSync("/dev/shm/swarmready-");
   let fd: number | undefined;
   try {
@@ -124,7 +125,7 @@ export function superviseProcess(
   });
 }
 
-interface Descriptors {
+export interface Descriptors {
   list: () => string[];
   flags: (fd: number) => string;
   close: (fd: number) => void;

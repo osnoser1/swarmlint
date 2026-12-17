@@ -2,7 +2,7 @@ import { requireProgram, resolveProgram, runtimeProgram } from "./git-program.ts
 import { observe } from "./git.ts";
 import { linuxPaths } from "./linux-process.ts";
 import type { Match } from "./mounts.ts";
-import { closeInherited, superviseProcess } from "./supervise-process.ts";
+import { closeInherited, superviseProcess, type Descriptors } from "./supervise-process.ts";
 export { linuxPaths };
 export interface View {
   paths: string[];
@@ -65,10 +65,17 @@ function scanBatch(targets: string[], allow: string[] | undefined, inspector: nu
 }
 
 export const scanFlag = "--worktree-process-scan";
-export function writeProcessScan(args: string[]): void {
-  closeInherited();
+export function writeProcessScan(args: string[], descriptors?: Descriptors): void {
+  closeInherited(descriptors);
   const [encoded, ...targets] = args;
-  const allow = JSON.parse(encoded ?? "null") as string[] | null;
+  const allow: unknown = JSON.parse(encoded ?? "");
+  if (
+    (allow !== null &&
+      (!Array.isArray(allow) ||
+        !allow.every((item: unknown) => typeof item === "string" && item.length > 0))) ||
+    targets.some((path) => !path.startsWith("/"))
+  )
+    throw new SyntaxError("Invalid process scan arguments");
   // Ignore the caller's own references, as when it ran the scan in-process.
   const view = scanBatch(targets, allow ?? undefined, process.ppid);
   process.stdout.write(JSON.stringify(view));

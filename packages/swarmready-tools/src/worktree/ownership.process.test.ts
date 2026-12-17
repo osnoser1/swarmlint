@@ -1072,3 +1072,16 @@ void test(unknown + "producer resolution rejects cwd-dependent commands", () => 
   assert.equal(resolveProgram("sh", "/bin:."), "/bin/sh");
   assert.equal(resolveProgram("/bin/sh", "."), "/bin/sh");
 });
+
+void test(busy + "malformed scan arguments give one usage line", () => {
+  for (const args of [[], ["{"], ["{}"], ["[1]"], ["null", "relative"]]) {
+    const run = childProcess.spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, "../cli.ts"), "--worktree-process-scan", ...args],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, 2);
+    assert.equal(run.stdout, "");
+    assert.match(run.stderr, /^USAGE [^\r\n]*swarmready worktree inventory[^\r\n]*\n$/u);
+  }
+});

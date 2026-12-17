@@ -35,6 +35,11 @@ mkdir -p h/b/wt/sub && mount --bind h/b/wt/sub app6 && park "$K/app6"
 mkdir -p chain/wt/sub merged alias cu cw
 mount -t overlay chain -o "lowerdir=$K/chain,upperdir=$K/cu,workdir=$K/cw" merged
 mount --bind merged/wt alias && park "$K/alias/sub"
+mkdir -p detached/wt/sub original bound upper work
+mount -t overlay detached -o "lowerdir=$K/detached,upperdir=$K/upper,workdir=$K/work" original
+mount --bind original/wt bound
+umount original
+park "$K/bound/sub"
 sleep 0.3
 "$NODE" "$HERE/view.mts" "$SRC" "$K"
 `;
@@ -42,7 +47,7 @@ const view = String.raw`const [src, base] = process.argv.slice(2);
 const { linuxPaths } = await import(src + "/linux-process.ts");
 const view = linuxPaths();
 const out = { complete: view.complete, verdicts: {} };
-for (const name of ["idle", "ck", "chain", "mv", "st", "bn", "ck3", "ow", "ck5", "h/b"])
+for (const name of ["idle", "ck", "chain", "detached", "mv", "st", "bn", "ck3", "ow", "ck5", "h/b"])
   out.verdicts[name] = view.match(base + "/" + name + "/wt");
 console.log(JSON.stringify(out));
 `;
@@ -97,7 +102,17 @@ void test(
       complete: boolean;
       verdicts: Partial<Record<string, { active: boolean; uncertain?: string }>>;
     };
-    const names = ["ck", "chain", "mv", "st", "ck3", "ow", "h/b", ...(python ? ["bn"] : [])];
+    const names = [
+      "ck",
+      "chain",
+      "detached",
+      "mv",
+      "st",
+      "ck3",
+      "ow",
+      "h/b",
+      ...(python ? ["bn"] : []),
+    ];
     for (const name of names) assert.equal(verdicts[name]?.active, true, name);
     assert.equal(verdicts.ck5?.uncertain, base + "/ck5/wt/cache");
     const idle = verdicts.idle;

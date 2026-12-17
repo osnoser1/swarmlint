@@ -2,19 +2,32 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { runtimeProgram, shellProgram } from "./git-program.ts";
-import { closeInherited, superviseProcess } from "./supervise-process.ts";
+import { closeInherited, requireTmpfs, superviseProcess } from "./supervise-process.ts";
 
-void test("superviseProcess isolates the pipe, arguments and environment", async () => {
-  const source = `
-    const fs = require("node:fs");
-    for (const fd of [0, 2]) if (!fs.fstatSync(fd).isCharacterDevice()) process.exit(1);
-    if (fs.fstatSync(1).isFile()) process.exit(2);
-    if (process.env.HOME || process.env.NODE_OPTIONS || process.cwd() !== "/") process.exit(3);
-    process.stdout.write(process.argv[1]);
-  `;
-  const result = await superviseProcess(runtimeProgram(), ["-e", source, "--", "--literal"]);
-  assert.equal(result?.toString(), "--literal");
-});
+for (const native of [false, true])
+  void test(
+    "superviseProcess isolates " +
+      (native ? "native file" : "pipe") +
+      ", arguments and environment",
+    { skip: native && process.platform !== "linux" },
+    async () => {
+      const source = `
+      const fs = require("node:fs");
+      const nullDevice = fs.statSync("/dev/null").rdev;
+      for (const fd of [0, 2]) if (fs.fstatSync(fd).rdev !== nullDevice) process.exit(1);
+      if (fs.fstatSync(1).isFile() !== ${String(native)}) process.exit(2);
+      if (process.env.HOME || process.env.NODE_OPTIONS || process.cwd() !== "/") process.exit(3);
+      process.stdout.write(process.argv[1]);
+    `;
+      const result = await superviseProcess(
+        runtimeProgram(),
+        ["-e", source, "--", "--literal"],
+        2000,
+        native ? true : undefined,
+      );
+      assert.equal(result?.toString(), "--literal");
+    },
+  );
 void test(
   "superviseProcess passes no descriptor beyond stdout",
   { skip: process.platform !== "linux" },
@@ -98,3 +111,16 @@ void test(
     assert.equal(result?.toString(), "ok\n");
   },
 );
+
+const shm = "42 1 0:9 / /dev/shm rw - tmpfs shm rw\n";
+void test("native file requires one tmpfs mount at /dev/shm", () => {
+  requireTmpfs(shm);
+  for (const table of [
+    "",
+    shm.replace("/dev/shm", "/dev/shm-other"),
+    shm + shm.replace("42 ", "43 "),
+    shm.replace("tmpfs shm", "fuse tmpfs"),
+    shm.replace("tmpfs", "ext4"),
+  ])
+    assert.throws(() => requireTmpfs(table), /Missing tmpfs/u, table);
+});

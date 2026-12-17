@@ -106,7 +106,12 @@ const [mode = "", lock = "", ready = "", release = ""] = process.argv.slice(2);
 // Native inventory keeps at the Node-only identity gate. Exercise the
 // supervised scan independently, with the CLI's re-entry protocol.
 if (mode === scanFlag) writeProcessScan(process.argv.slice(3));
-else if (mode === "scan") {
+else if (mode === "check-fds") {
+  const inherited = "/proc/self/fd/3";
+  if (!existsSync(inherited)) throw new Error("Pass a pipe on fd 3.");
+  writeProcessScan(process.argv.slice(3));
+  if (existsSync(inherited)) throw new Error("Close inherited fd 3 before scanning.");
+} else if (mode === "scan") {
   const view = await processObservation()([{ target: lock }]);
   console.log(view.failure ?? JSON.stringify(view.match?.(lock)));
 } else if (mode === "contend") {

@@ -99,3 +99,17 @@ void test(busy + "macOS reports permission denied", () => {
     false,
   );
 });
+
+void test(busy + "re-entry closes inherited descriptors before parsing the scan", () => {
+  const closed: number[] = [];
+  assert.throws(
+    () =>
+      observation.writeProcessScan(["{"], {
+        list: () => ["2", "3"],
+        flags: () => "flags:\t01\n",
+        close: (fd: number) => closed.push(fd),
+      }),
+    SyntaxError,
+  );
+  assert.deepEqual(closed, [3]);
+});

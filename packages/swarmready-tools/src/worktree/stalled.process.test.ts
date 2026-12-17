@@ -92,10 +92,11 @@ try:
     if shape == "TMPDIR": os.environ["TMPDIR"] = str(remote)
     held, inherited = os.pipe()
     child = subprocess.Popen([*cli, "worktree", "inventory", "--default-branch", "main",
-        "--ownership", "none", "--min-idle-hours", "0"], cwd="repo", stdout=subprocess.PIPE,
+        "--ownership", "none", "--min-idle-hours", "0"], cwd="repo", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         pass_fds=(inherited,))
     os.close(inherited)
-    out, _ = child.communicate(timeout=5)
+    out, err = child.communicate(timeout=5)
+    assert err == b"", err
     assert child.returncode == 0
     # The blocked helper must not hold a descriptor that the CLI inherited.
     assert select.select([held], [], [], 1)[0] and os.read(held, 1) == b""
@@ -106,9 +107,10 @@ try:
             assert ("keep " + name + " unreadable-git-identity").encode() in out, out
         held, inherited = os.pipe()
         child = subprocess.Popen([os.environ["SWARMREADY_TEST_PROCESS_PROBE"], "scan", str(base / "first")],
-            cwd="repo", stdout=subprocess.PIPE, pass_fds=(inherited,))
+            cwd="repo", stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(inherited,))
         os.close(inherited)
-        scan, _ = child.communicate(timeout=5)
+        scan, err = child.communicate(timeout=5)
+        assert err == b"", err
         assert child.returncode == 0
         assert select.select([held], [], [], 1)[0] and os.read(held, 1) == b""
         out += scan

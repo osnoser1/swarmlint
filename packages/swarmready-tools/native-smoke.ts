@@ -61,6 +61,11 @@ try {
   );
   run("scriptc", ["build", "src/cli.ts", ...native, "-o", bin]);
   symlinkSync(bin, bin + "-evidence");
+  for (const args of [[], ["{"], ["{}"], ["[1]"], ["null", "relative"]]) {
+    const result = run(bin, ["--worktree-process-scan", ...args], 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /^USAGE [^\r\n]*swarmready worktree inventory[^\r\n]*\n$/u);
+  }
   if (process.platform === "linux") {
     const repo = join(dir, "repo");
     const topic = join(dir, "topic");
@@ -107,6 +112,7 @@ try {
         await withPipe(bin, ["--worktree-process-scan", "null", topic]),
         /"active":true/u,
       );
+      assert.match(await withPipe(probe, ["check-fds", "null", topic]), /"active":true/u);
       assert.match(await withPipe(probe, ["scan", topic]), /"active":true/u);
     } finally {
       closeSync(fd);
