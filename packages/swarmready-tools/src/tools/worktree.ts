@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 
 import { ToolError } from "../shared/output.ts";
+import { github } from "../worktree/forge.ts";
 import type { Options } from "../worktree/gate.ts";
 import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
 
@@ -18,6 +19,10 @@ export const schema = {
     "--default-branch NAME",
     "--protected-ref REF",
     "--protected-pattern GLOB",
+    "--github-repo OWNER/REPO",
+    "--forge-max-age-ms N",
+    "--trusted-remote NAME=URL",
+    "--lookup-timeout-ms N",
   ],
 };
 export const codes: ReadonlyMap<string, string> = new Map<string, string>();
@@ -34,6 +39,8 @@ export function run([command, ...args]: string[], json = true): unknown {
   if (command !== "inventory") usage();
   const cwd = process.cwd();
   const options: Options = { repo: cwd, cwd, refs: [], patterns: [] };
+  let repository: string | undefined;
+  let maxAge = 60000;
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i],
       value = args[i + 1];
@@ -42,12 +49,35 @@ export function run([command, ...args]: string[], json = true): unknown {
     else if (flag === "--default-branch") options.defaultBranch = value;
     else if (flag === "--protected-ref") options.refs.push(value);
     else if (flag === "--protected-pattern") options.patterns.push(value);
-    else if (flag === "--mode") {
+    else if (flag === "--github-repo") {
+      if (!/^[\w-]+\/[\w.-]+$/u.test(value) || repository !== undefined) usage();
+      repository = value;
+    } else if (flag === "--trusted-remote") {
+      const split = value.indexOf("=");
+      const name = value.slice(0, split),
+        url = value.slice(split + 1);
+      options.trustedRemotes ??= new Map();
+      if (
+        split < 1 ||
+        !url ||
+        !/^\w[\w.-]*$/u.test(name) ||
+        /[\r\n]/u.test(url) ||
+        options.trustedRemotes.has(name)
+      )
+        usage();
+      options.trustedRemotes.set(name, url);
+    } else if (flag === "--forge-max-age-ms" || flag === "--lookup-timeout-ms") {
+      if (!/^[1-9]\d*$/u.test(value) || Number(value) > 2147483647) usage();
+      if (flag === "--forge-max-age-ms") maxAge = Number(value);
+      else options.lookupTimeoutMs = Number(value);
+    } else if (flag === "--mode") {
       if (value !== "advise" && value !== "auto") usage();
     } else if (flag === "--min-idle-hours") {
       if (!/^\d+(?:\.\d+)?$/u.test(value) || !Number.isFinite(Number(value))) usage();
     } else usage();
   }
+  if (repository !== undefined)
+    options.forge = github(repository, options.lookupTimeoutMs ?? 15000, maxAge);
   const rows = inventory(options);
   if (json) return rows;
   return rows.map((row) => [row.verdict, row.id, row.reason, row.next].join(" "));

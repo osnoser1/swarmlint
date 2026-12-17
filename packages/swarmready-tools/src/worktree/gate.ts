@@ -1,7 +1,11 @@
+import type { Forge } from "./forge.ts";
 import type { inspectGit } from "./git.ts";
 import type { Registration } from "./registrations.ts";
 
 export interface Options {
+  forge?: Forge;
+  trustedRemotes?: Map<string, string>;
+  lookupTimeoutMs?: number;
   repo: string;
   cwd: string;
   defaultBranch?: string;
@@ -21,5 +25,10 @@ export interface Context {
 export interface Gate {
   order: number;
   reasons: string[];
-  check(context: Context): { reason: string; next: string } | undefined;
+  check(context: Context): Failure | undefined;
+  batch?(contexts: Context[]): Map<Context, Failure>;
+}
+export interface Failure {
+  reason: string;
+  next: string;
 }
