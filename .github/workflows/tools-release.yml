@@ -1,0 +1,197 @@
+name: Tools release
+on:
+  push:
+    tags: ["tools-v*"]
+  pull_request:
+    paths:
+      - packages/swarmready-tools/**
+      - .github/workflows/tools-release.yml
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        options: [dry-run, reserved]
+
+permissions:
+  contents: read
+
+env:
+  SHARED_SHA: 54c4428431559d6f6df7aac156a9dc26deff2fb5
+  TOOLS: packages/swarmready-tools/npm
+
+jobs:
+  build:
+    if: inputs.mode != 'reserved'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: tag
+        run: |
+          version=0.1.0
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main
+            version=${GITHUB_REF_NAME#tools-v}
+            [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: swarm-ax/agent-orchestration
+          ref: ${{ env.SHARED_SHA }}
+          path: shared
+          persist-credentials: false
+      - run: test "$(git -C shared rev-parse HEAD)" = "$SHARED_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Build six native targets
+        run: |
+          python3 -m venv "$RUNNER_TEMP/native"
+          source "$RUNNER_TEMP/native/bin/activate"
+          pip install ziglang==0.16.0
+          ln -s "$(python -c 'import pathlib,ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')" "$VIRTUAL_ENV/bin/zig"
+          bash "$TOOLS/build.sh"
+      - name: Rehearse and compare packed executables
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          export PYTHONPATH="$PWD/shared"
+          python3 -B "$TOOLS/test_release.py" -q
+          python3 "$TOOLS/release.py" stage "$VERSION"
+          manifest="$PWD/$TOOLS/packages.json"
+          (cd shared && python3 -m tools.npm_publish check --manifest "$manifest")
+          (cd shared && GITHUB_REF="refs/tags/tools-v$VERSION" python3 -m tools.npm_publish release --dry-run --manifest "$manifest")
+          python3 "$TOOLS/release.py" pack "$VERSION"
+          (cd assets && sha256sum swarm* > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: assets/
+          if-no-files-found: error
+
+  matrix:
+    needs: build
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-15-intel, ubuntu-24.04-arm]
+        node: ["24.17.0", "26.15.0", bun]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+          path: assets
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node == 'bun' && '26.15.0' || matrix.node }}
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: matrix.node == 'bun'
+        with:
+          bun-version: 1.4.3
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Run both bins natively and without optional packages
+        env:
+          RUNTIME: ${{ matrix.node == 'bun' && 'bun' || 'node' }}
+        run: |
+          target=$(node -p 'process.platform+"-"+process.arch+(process.platform==="linux"?"-gnu":"")')
+          sh "$TOOLS/smoke.sh" npm "$target" "$RUNTIME"
+          if [[ $RUNTIME == node ]]; then sh "$TOOLS/smoke.sh" pnpm "$target" node; fi
+          if [[ $RUNNER_OS == Linux && $RUNTIME == bun ]]; then
+            exe="assets/swarmready-tools-${target%-gnu}-musl"
+            chmod +x "$exe"
+            "$exe" evidence schema
+          fi
+
+  release:
+    needs: matrix
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+          path: assets
+      - uses: actions/attest@8328c6e79c9e5a3aad215ba0398509307198c365
+        with:
+          subject-path: assets/*
+      - name: Publish immutable assets once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest=false assets/*
+          fi
+          gh api "repos/$GH_REPO/releases/tags/$GITHUB_REF_NAME" --jq '.immutable' | grep -qx true
+
+  npm:
+    needs: [build, release]
+    if: |
+      always() && !cancelled() && vars.TOOLS_NPM_PUBLISH == '1' &&
+      ((github.event_name == 'push' && needs.release.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.mode == 'reserved' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    environment: npm-release
+    concurrency:
+      group: tools-npm
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: swarm-ax/agent-orchestration
+          ref: ${{ env.SHARED_SHA }}
+          path: shared
+          persist-credentials: false
+      - run: test "$(git -C shared rev-parse HEAD)" = "$SHARED_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - if: inputs.mode == 'reserved'
+        run: |
+          manifest="$PWD/$TOOLS/packages.json"
+          cd shared
+          python3 -m tools.npm_publish reserved --manifest "$manifest"
+      - if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TOOLS_NPM_PUBLISH: ${{ vars.TOOLS_NPM_PUBLISH }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir assets
+          (cd assets && sha256sum --check SHA256SUMS)
+          for asset in assets/*.tgz; do
+            gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
+              --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/tools-release.yml"
+          done
+          PYTHONPATH="$PWD/shared" python3 "$TOOLS/release.py" publish "$VERSION"
+          mapfile -t specs < <(node -e 'const m=require("./"+process.env.TOOLS+"/packages.json"); for (const p of [m.wrapper,...m.platforms]) console.log(p.name+"@"+process.env.VERSION)')
+          cd "$(mktemp -d)"
+          echo '{"private":true}' > package.json
+          npm install --ignore-scripts --force --no-audit "${specs[@]}"
+          npm audit signatures

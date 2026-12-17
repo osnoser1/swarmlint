@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+case ${0##*/} in
+  swarmready-evidence) set -- evidence "$@" ;;
+esac
+
+# npm symlinks live in node_modules/.bin or <prefix>/bin. pnpm shims
+# invoke the script inside the package. Resolve directory links with cd -P.
+dir=${0%/*}
+case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
+case $dir in
+  */.bin) root=$dir/../@swarm-ax/swarmready-tools ;;
+  */swarmready-tools/bin) root=$dir/.. ;;
+  *) root=$dir/../lib/node_modules/@swarm-ax/swarmready-tools ;;
+esac
+root=$(CDPATH='' cd -P "$root" && pwd -P) || exit 1
+
+# Read the running shell's loader. On macOS npm's cpu selector installs
+# the matching slice. Rosetta also supports the Intel slice on Apple Silicon.
+targets='darwin-arm64 darwin-x64'
+if [ -r /proc/self/maps ]; then
+  targets=''
+  while IFS= read -r line; do
+    case $line in
+      */ld-musl-x86_64.so.1*) targets=linux-x64-musl ;;
+      */ld-musl-aarch64.so.1*) targets=linux-arm64-musl ;;
+      */ld-linux-x86-64.so.2*) targets=linux-x64-gnu ;;
+      */ld-linux-aarch64.so.1*) targets=linux-arm64-gnu ;;
+      *) continue ;;
+    esac
+    break
+  done < /proc/self/maps
+  # Alpine maps the real libc file behind the loader symlink.
+  if [ -z "$targets" ]; then
+    for arch in x86_64 aarch64; do
+      if [ -e "/lib/ld-musl-$arch.so.1" ]; then
+        case $arch in x86_64) targets=linux-x64-musl ;; aarch64) targets=linux-arm64-musl ;; esac
+      fi
+    done
+  fi
+fi
+for base in "$root/node_modules/@swarm-ax" "$root/.."; do
+  for target in $targets; do
+    exe=$base/swarmready-tools-$target/bin/swarmready
+    if [ -x "$exe" ]; then exec "$exe" "$@"; fi
+  done
+done
+for runtime in node bun; do
+  if command -v "$runtime" >/dev/null 2>&1; then
+    echo "swarmready: native package unavailable, using $runtime dist/cli.js" >&2
+    exec "$runtime" "$root/dist/cli.js" "$@"
+  fi
+done
+echo 'swarmready: install optional dependencies or install Node or Bun' >&2
+exit 127

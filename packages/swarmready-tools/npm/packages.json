@@ -1,0 +1,62 @@
+{
+  "wrapper": {
+    "name": "@swarm-ax/swarmready-tools",
+    "bin": "swarmready",
+    "bins": {
+      "swarmready": "bin/swarmready",
+      "swarmready-evidence": "bin/swarmready"
+    },
+    "includeDist": true
+  },
+  "platforms": [
+    {
+      "name": "@swarm-ax/swarmready-tools-linux-x64-gnu",
+      "os": ["linux"],
+      "cpu": ["x64"],
+      "libc": ["glibc"]
+    },
+    {
+      "name": "@swarm-ax/swarmready-tools-linux-x64-musl",
+      "os": ["linux"],
+      "cpu": ["x64"],
+      "libc": ["musl"]
+    },
+    {
+      "name": "@swarm-ax/swarmready-tools-linux-arm64-gnu",
+      "os": ["linux"],
+      "cpu": ["arm64"],
+      "libc": ["glibc"]
+    },
+    {
+      "name": "@swarm-ax/swarmready-tools-linux-arm64-musl",
+      "os": ["linux"],
+      "cpu": ["arm64"],
+      "libc": ["musl"]
+    },
+    {
+      "name": "@swarm-ax/swarmready-tools-darwin-arm64",
+      "os": ["darwin"],
+      "cpu": ["arm64"]
+    },
+    {
+      "name": "@swarm-ax/swarmready-tools-darwin-x64",
+      "os": ["darwin"],
+      "cpu": ["x64"]
+    }
+  ],
+  "trusted_publisher": {
+    "repository": "swarm-ax/swarmready",
+    "file": "tools-release.yml",
+    "environment": "npm-release",
+    "branch": "main",
+    "tag_pattern": "tools-v*"
+  },
+  "registry": "https://registry.npmjs.org/",
+  "reservation_max_age_hours": 36,
+  "propagation_timeout_seconds": 600,
+  "placeholder": {
+    "version": "0.0.0",
+    "tag": "latest"
+  },
+  "enable_switch": "TOOLS_NPM_PUBLISH"
+}
