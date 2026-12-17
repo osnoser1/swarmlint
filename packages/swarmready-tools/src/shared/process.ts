@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import { isTimestamp } from "./files.ts";
@@ -61,4 +61,17 @@ export function ownerAlive(owner: Owner): boolean {
   }
   const token = processToken(owner.pid);
   return token === null || owner.processToken === null || token === owner.processToken;
+}
+
+export function runCommand(argv: string[], input: string, timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      argv[0] ?? "",
+      argv.slice(1),
+      { timeout, killSignal: "SIGKILL" },
+      (error, out) => (error ? reject(error) : resolve(out)),
+    );
+    child.stdin?.on("error", reject);
+    child.stdin?.end(input);
+  });
 }

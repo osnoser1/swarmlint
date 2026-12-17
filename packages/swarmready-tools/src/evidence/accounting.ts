@@ -15,11 +15,11 @@ const COUNTER = /^agent_evidence_[a-z0-9_]+_total$/u;
 /** The configured pending-marker threshold, refusing a non-positive value. */
 export function threshold(config: StoreConfig): number {
   const value = config.pendingMarkerThreshold ?? 256;
-  if (!Number.isSafeInteger(value) || value <= 0)
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 4096)
     throw new ToolError(
       "EVIDENCE_CONFIG",
       "Invalid pendingMarkerThreshold " + String(value) + ".",
-      "Set pendingMarkerThreshold to a positive integer, such as 256.",
+      "Set pendingMarkerThreshold to an integer from 1 to 4096, such as 256.",
     );
   return value;
 }
@@ -55,6 +55,13 @@ interface Event {
 }
 
 export interface Snapshot {
+  deleted?: string;
+  physicalBytes?: number;
+  incomingBytes?: number;
+  pinnedBytes?: number;
+  invalid?: number;
+  lastSuccess?: number;
+  evictions?: Record<string, number>;
   [extra: string]: unknown;
   version: 1;
   repo: string;
@@ -64,6 +71,8 @@ export interface Snapshot {
   logicalBytes: number;
   byProducer: Record<string, { runs: number; logicalBytes: number }>;
   counters: Record<string, number>;
+  deltaOffset?: number | undefined;
+  eventOffset?: number | undefined;
   folded: string[];
   foldedEvents: string[];
 }
@@ -148,20 +157,17 @@ function producerCounts(value: unknown) {
   });
 }
 
-/** Read at most `limit` record names without listing or sorting the whole directory. */
-function names(dir: string, limit: number): string[] {
-  const found: string[] = [];
+/** Stream record names without listing or sorting the whole directory. */
+function* names(dir: string) {
   const handle = opendirSync(dir);
   try {
     for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
-      if (found.length >= limit) break;
       // Skip writeRecord temporaries, which start with a dot.
-      if (!entry.name.startsWith(".") && entry.name.endsWith(".json")) found.push(entry.name);
+      if (!entry.name.startsWith(".") && entry.name.endsWith(".json")) yield entry.name;
     }
   } finally {
     handle.closeSync();
   }
-  return found;
 }
 
 /**
@@ -186,6 +192,47 @@ export function journaled(base: string): (runId: string) => boolean {
   return (id) => ids.has(id);
 }
 
+export function snapshot(base: string, repo: string): Snapshot {
+  const path = join(base, "status.json");
+  const previous = readSnapshot(path, repo);
+  const next: Snapshot = {
+    runs: 0,
+    logicalBytes: 0,
+    byProducer: {},
+    asOf: null,
+    ...previous,
+    counters: { ...previous?.counters },
+    version: 1,
+    repo,
+    generation: previous?.generation ?? "",
+    folded: previous?.folded ?? [],
+    foldedEvents: previous?.foldedEvents ?? [],
+  };
+  return next;
+}
+export function addUsage(
+  next: Snapshot,
+  id: string,
+  delta: Pick<Delta, "producer" | "logicalBytes">,
+  sign = 1,
+): void {
+  next.runs += sign;
+  next.logicalBytes += sign * delta.logicalBytes;
+  const key =
+    Object.hasOwn(next.byProducer, delta.producer) || Object.keys(next.byProducer).length < 255
+      ? delta.producer
+      : "other";
+  const totals = Object.hasOwn(next.byProducer, key) ? next.byProducer[key] : undefined;
+  const t = totals ?? { runs: 0, logicalBytes: 0 };
+  t.runs += sign;
+  t.logicalBytes += sign * delta.logicalBytes;
+  next.byProducer[key] = t;
+  if (sign > 0 && (next.asOf === null || id > next.asOf)) next.asOf = id;
+}
+export function save(base: string, s: Snapshot): void {
+  s.generation = randomUUID();
+  writeRecord(join(base, "status.json"), JSON.stringify(s));
+}
 /**
  * Fold at most `batch` status deltas and `batch` diagnostics fragments into
  * status.json under the repo lock. The snapshot lists the folded IDs until the
@@ -201,67 +248,105 @@ export function fold(
   const path = join(base, "status.json");
   const deltas = subdir(base, "status-deltas");
   const diagnostics = subdir(base, "diagnostics");
-  const previous = snapshot(path, repo);
-  const retired = previous?.folded ?? [];
-  const retiredEvents = previous?.foldedEvents ?? [];
-  for (const id of retired) removeDelta(base, id);
-  for (const id of retiredEvents) removeEvent(diagnostics, id);
-  if (retired.length > 0) flush(deltas);
-  if (retiredEvents.length > 0) flush(diagnostics);
-  const next: Snapshot = {
-    runs: 0,
-    logicalBytes: 0,
-    byProducer: {},
-    asOf: null,
-    ...previous,
-    counters: { ...previous?.counters },
-    version: 1,
-    repo,
-    generation: randomUUID(),
-    folded: [],
-    foldedEvents: [],
-  };
+  const previous = snapshot(base, repo);
+  let problem: unknown;
+  const next: Snapshot = { ...previous, folded: [] as string[], foldedEvents: [] as string[] };
+
+  // A retired record still on disk consumes a slot, even if removing it
+  // fails. Keep its ID in the snapshot and never fold it a second time.
+  function retire(dir: string, ids: string[], remove: (id: string) => void) {
+    const kept = new Set<string>();
+    let left = batch;
+    for (const id of ids) {
+      if (!present(join(dir, id + ".json"))) continue;
+      if (left === 0) {
+        kept.add(id);
+        continue;
+      }
+      left--;
+      try {
+        remove(id);
+      } catch (error) {
+        kept.add(id);
+        problem ??= error;
+      }
+    }
+    if (ids.length) flush(dir);
+    return { kept, left };
+  }
+
+  // Resume past records that stayed in place. Concurrent publication may
+  // reorder names, so wrap at EOF and always validate the actual record.
+  function* window(
+    dir: string,
+    queue: ReturnType<typeof retire>,
+    offset: "deltaOffset" | "eventOffset",
+    folded: string[],
+  ) {
+    const skip = quantity(previous[offset]) ? previous[offset] : 0;
+    next[offset] = undefined;
+    let seen = 0;
+    for (const name of names(dir)) {
+      if (queue.kept.has(name.slice(0, -5))) continue;
+      if (seen >= skip + queue.left) {
+        const remaining = seen - folded.length;
+        if (remaining > 0) next[offset] = remaining;
+        break;
+      }
+      if (++seen > skip) yield name;
+    }
+  }
+  const deltaQueue = retire(deltas, previous.folded, (id) => removeDelta(base, id));
+  const eventQueue = retire(diagnostics, previous.foldedEvents, (id) =>
+    removeEvent(diagnostics, id),
+  );
   const restorable = journaled(base);
-  for (const name of names(deltas, batch)) {
-    const id = name.slice(0, -5);
-    const delta = deltaAt(join(deltas, name), id);
-    if (delta === undefined) continue;
-    const live = () => present(join(base, "runs", id, "manifest.json"));
-    let counted = live();
-    if (!counted) {
-      observe?.(id);
-      // An unpublished stage or a restorable deletion may still publish this run.
-      if (present(join(base, "incoming", delta.stage)) || restorable(id)) continue;
-      // Publication renames the run before it removes the stage, so a stage
-      // that vanished after the first check may belong to a run that is now live.
-      counted = live();
+  for (const name of window(deltas, deltaQueue, "deltaOffset", next.folded)) {
+    try {
+      const id = name.slice(0, -5);
+      const delta = deltaAt(join(deltas, name), id);
+      if (delta === undefined) continue;
+      const live = () => present(join(base, "runs", id, "manifest.json"));
+      let counted = live();
+      if (!counted) {
+        observe?.(id);
+        // An unpublished stage or a restorable deletion may still publish this run.
+        if (present(join(base, "incoming", delta.stage)) || restorable(id)) continue;
+        // Publication renames the run before it removes the stage, so a stage
+        // that vanished after the first check may belong to a run that is now live.
+        counted = live();
+      }
+      if (counted) {
+        addUsage(next, id, { producer: delta.producer, logicalBytes: delta.logicalBytes });
+      }
+      // A delta whose run neither exists nor can return is discarded.
+      next.folded.push(id);
+    } catch (error) {
+      problem ??= error;
     }
-    if (counted) {
-      next.runs++;
-      next.logicalBytes += delta.logicalBytes;
-      const producer = Object.hasOwn(next.byProducer, delta.producer)
-        ? next.byProducer[delta.producer]
-        : undefined;
-      const totals = producer ?? { runs: 0, logicalBytes: 0 };
-      totals.runs++;
-      totals.logicalBytes += delta.logicalBytes;
-      next.byProducer[delta.producer] = totals;
-      if (next.asOf === null || id > next.asOf) next.asOf = id;
+  }
+  for (const name of window(diagnostics, eventQueue, "eventOffset", next.foldedEvents)) {
+    try {
+      const id = name.slice(0, -5);
+      const event = eventAt(join(diagnostics, name), id);
+      if (event === undefined) continue;
+      next.counters[event.name] =
+        (Object.hasOwn(next.counters, event.name) ? (next.counters[event.name] ?? 0) : 0) +
+        event.value;
+      next.foldedEvents.push(id);
+    } catch (error) {
+      problem ??= error;
     }
-    // A delta whose run neither exists nor can return is discarded.
-    next.folded.push(id);
   }
-  for (const name of names(diagnostics, batch)) {
-    const id = name.slice(0, -5);
-    const event = eventAt(join(diagnostics, name), id);
-    if (event === undefined) continue;
-    next.counters[event.name] =
-      (Object.hasOwn(next.counters, event.name) ? (next.counters[event.name] ?? 0) : 0) +
-      event.value;
-    next.foldedEvents.push(id);
+  if (
+    !next.folded.length &&
+    !next.foldedEvents.length &&
+    next.deltaOffset === previous.deltaOffset &&
+    next.eventOffset === previous.eventOffset
+  ) {
+    if (problem !== undefined) throw problem;
+    if (!previous.folded.length && !previous.foldedEvents.length) return;
   }
-  if (next.folded.length + next.foldedEvents.length + retired.length + retiredEvents.length === 0)
-    return;
   if (
     !quantity(next.runs) ||
     !quantity(next.logicalBytes) ||
@@ -269,11 +354,16 @@ export function fold(
     !producerCounts(next.byProducer)
   )
     invalidRecord(path);
-  writeRecord(path, JSON.stringify(next));
+  save(base, {
+    ...next,
+    folded: [...deltaQueue.kept, ...next.folded],
+    foldedEvents: [...eventQueue.kept, ...next.foldedEvents],
+  });
   for (const id of next.folded) removeDelta(base, id);
   for (const id of next.foldedEvents) removeEvent(diagnostics, id);
   flush(deltas);
   flush(diagnostics);
+  if (problem !== undefined) throw problem;
 }
 
 const PRUNE_INTERVAL_MS = 300000;
@@ -309,7 +399,9 @@ export async function settle(
   config: StoreConfig,
 ): Promise<EvidenceWarning[]> {
   const limit = threshold(config);
-  if (names(subdir(base, "status-deltas"), limit + 1).length <= limit) return [];
+  let n = 0;
+  for (const _name of names(subdir(base, "status-deltas"))) if (++n > limit) break;
+  if (n <= limit) return [];
   try {
     await locked(base, () => fold(base, repo, limit), 0);
     return [];
@@ -328,7 +420,8 @@ export async function settle(
     ];
   }
 }
-export function snapshot(path: string, repo: string): Snapshot | undefined {
+
+export function readSnapshot(path: string, repo: string): Snapshot | undefined {
   return read<Snapshot>(
     path,
     (s) =>

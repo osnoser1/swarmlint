@@ -69,6 +69,7 @@ export interface StoreConfig {
   /** Environment variables read in order when the caller omits an actor field. */
   actorEnv?: { agentRunId?: string[]; sessionId?: string[] };
   policy: SensitivityPolicy;
+  changeRequestResolver?: ChangeRequestResolver | Partial<ResolverConfig>;
   verifyOnReuse?: boolean;
   retention?: Partial<RetentionConfig>;
   quotas?: {
@@ -117,6 +118,8 @@ export type Producer<T> = (session: {
 }) => Promise<T>;
 
 export interface RepoEvidenceStore {
+  prune(options: PruneOptions): Promise<PruneReport>;
+  reconcile(options: ReconcileOptions): Promise<ReconcileReport>;
   readonly repo: string;
   verifyRef(ref: EvidenceRef): Promise<RefResult>;
   findRefs(filter: RefFilter): Promise<EvidenceRef[]>;
@@ -135,6 +138,8 @@ export interface RepoEvidenceStore {
 }
 
 export interface EvidenceStore {
+  prune(options: PruneOptions & { all: true }): Promise<{ repos: PruneReport[] }>;
+  reconcile(options: ReconcileOptions & { all: true }): Promise<{ repos: ReconcileReport[] }>;
   size(options: SizeOptions & { all: true }): Promise<HostSizeReport>;
   findRefs(filter: RefFilter): Promise<EvidenceRef[]>;
   /** Bind a repo by canonical key, `owner/repo` shorthand, or a checkout. */
@@ -282,3 +287,61 @@ export type RefResult =
         | "head-mismatch"
         | "invalid";
     };
+
+export type ChangeRequestResolver = (
+  refs: ReadonlyArray<{ repo: string; id: string }>,
+) => Promise<ReadonlyMap<string, ChangeRequestState>>;
+export interface MaintenanceIssue {
+  nextAction?: string;
+  path: string;
+  code: string;
+  message: string;
+}
+
+export interface PruneOptions {
+  apply?: boolean;
+  now?: Date;
+  resolver?: ChangeRequestResolver | Partial<ResolverConfig>;
+  maxWorkMs?: number;
+  idempotencyKey?: string;
+}
+
+export interface PruneReport {
+  repo: string;
+  applied: boolean;
+  removedRuns: number;
+  removedBlobs: number;
+  removedStages: number;
+  removedQuarantineEntries: number;
+  removedPins: number;
+  removedReceipts: number;
+  reclaimedLogicalBytes: number;
+  reclaimedPhysicalBytes: number;
+  hasMore: boolean;
+  issues: MaintenanceIssue[];
+}
+
+export interface ReconcileOptions {
+  apply: boolean;
+  maxWorkMs?: number;
+}
+
+export interface ReconcileReport {
+  removedStages: number;
+  removedBlobs: number;
+  repo: string;
+  applied: boolean;
+  repairedPointers: number;
+  removedPointers: number;
+  repairedReceipts: number;
+  recoveredJournalEntries: number;
+  refreshedStatus: boolean;
+  hasMore: boolean;
+  issues: MaintenanceIssue[];
+}
+export interface ResolverConfig {
+  mode: "offline" | "command";
+  command: string[] | null;
+  timeoutMs: number;
+  batchSize: number;
+}
