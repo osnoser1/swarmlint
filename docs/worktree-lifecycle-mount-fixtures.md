@@ -1,6 +1,6 @@
 # Worktree mount re-exposure fixture inputs
 
-These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. Stub filesystem state and process references as recorded; `Retire` means only this gate passes. Each fixture has an independent temporary process and mount source.
+These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. Stub filesystem state and process references as recorded; `Pass` means only this gate passes. `group` is an organizing label and does not change the verdict. Each fixture has an independent temporary process and mount source.
 
 ```json
 {
@@ -221,7 +221,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -274,7 +274,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/users/u/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -292,7 +292,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/users/u/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -398,7 +398,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -430,7 +430,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/users/u/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -444,7 +444,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -461,7 +461,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -571,7 +571,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
     {
       "id": "C08",
       "group": "a",
-      "desc": "defensive: non-nsfs entry whose root is not a path (synthetic; memfd/pipe/socket binds are refused, kernel_probe2.out)",
+      "desc": "defensive: non-nsfs entry whose root is not a path (synthetic non-path root)",
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
@@ -653,7 +653,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -781,7 +781,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -847,7 +847,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
     {
       "id": "D10b",
       "group": "d",
-      "desc": "relative layers in the form design-423 reproduced: lowerdir=topic,upperdir=../ov/u",
+      "desc": "relative layers: lowerdir=topic,upperdir=../ov/u",
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
@@ -891,8 +891,8 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
         "eacces": ["/var/lib/containerd"]
       },
       "st_dev": null,
-      "expected": "Retire",
-      "decision": "F-2: Retire with lexical fallback, Keep with strict policy",
+      "expected": "Pass",
+      "decision": "Lexical fallback for EACCES.",
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
         "append": [
@@ -959,7 +959,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -1029,8 +1029,8 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
-      "decision": "F-5: proceed for FUSE without allow_other",
+      "expected": "Pass",
+      "decision": "A non-path FUSE source without allow_other is skipped.",
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
         "append": [
@@ -1146,7 +1146,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/users/u/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -1163,7 +1163,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "checkout": "/work/users/u/wt",
       "fs": null,
       "st_dev": null,
-      "expected": "Retire",
+      "expected": "Pass",
       "decision": null,
       "lines": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -1232,7 +1232,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
           "cwd": "/w2"
         }
       ],
-      "expected": "Retire",
+      "expected": "Pass",
       "accepted": null,
       "inspector": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -1372,7 +1372,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
           "cwd": "/"
         }
       ],
-      "expected": "Retire",
+      "expected": "Pass",
       "accepted": "inotify",
       "inspector": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -1391,7 +1391,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
           "cwd": "/"
         }
       ],
-      "expected": "Retire",
+      "expected": "Pass",
       "accepted": "interpreted-script",
       "inspector": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
@@ -1416,12 +1416,406 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
           "cwd": "/"
         }
       ],
-      "expected": "Retire",
+      "expected": "Pass",
       "accepted": "unreferenced-mount",
       "inspector": {
         "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
         "append": []
       }
+    },
+    {
+      "id": "X01",
+      "desc": "bindfs WITHOUT allow_other of an ancestor (path source), other user's daemon",
+      "checkout": "/work/wt",
+      "fs": null,
+      "st_dev": null,
+      "expected": "Keep",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "96 43 0:160 / /srv/pub rw,relatime shared:1 - fuse.bindfs /work rw,user_id=1002,group_id=1002,default_permissions"
+        ]
+      },
+      "note": "decision: path-source stacked filesystems are always checked",
+      "group": "coordinator"
+    },
+    {
+      "id": "X02",
+      "desc": "bindfs WITHOUT allow_other of an unrelated directory",
+      "checkout": "/work/wt",
+      "fs": null,
+      "st_dev": null,
+      "expected": "Pass",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "96 43 0:160 / /srv/pub rw,relatime shared:1 - fuse.bindfs /srv/other rw,user_id=1002,group_id=1002,default_permissions"
+        ]
+      },
+      "note": "",
+      "group": "coordinator"
+    },
+    {
+      "id": "X03",
+      "desc": "NFS checkout; parent export of the same server on another major:minor",
+      "checkout": "/work/users/u/wt",
+      "fs": null,
+      "st_dev": null,
+      "expected": "Keep",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "60 43 0:55 / /work/users rw,relatime shared:1 - nfs4 fs1:/export/work/users rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2",
+          "61 43 0:57 / /mnt/all rw,relatime shared:1 - nfs4 fs1:/export rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2"
+        ]
+      },
+      "note": "",
+      "group": "coordinator"
+    },
+    {
+      "id": "X04",
+      "desc": "NFS checkout; child export (contains the checkout) on another major:minor",
+      "checkout": "/work/users/u/wt",
+      "fs": null,
+      "st_dev": null,
+      "expected": "Keep",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "60 43 0:55 / /work/users rw,relatime shared:1 - nfs4 fs1:/export/work/users rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2",
+          "61 43 0:57 / /mnt/u rw,relatime shared:1 - nfs4 fs1:/export/work/users/u rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2"
+        ]
+      },
+      "note": "",
+      "group": "coordinator"
+    },
+    {
+      "id": "X05",
+      "desc": "NFS checkout; same export through a server alias (accepted risk)",
+      "checkout": "/work/users/u/wt",
+      "fs": null,
+      "st_dev": null,
+      "expected": "Pass",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "60 43 0:55 / /work/users rw,relatime shared:1 - nfs4 fs1:/export/work/users rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2",
+          "61 43 0:57 / /mnt/h2 rw,relatime shared:1 - nfs4 192.0.2.2:/export/work/users rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2"
+        ]
+      },
+      "note": "accepted risk: unresolved server alias",
+      "group": "coordinator"
+    },
+    {
+      "id": "X06",
+      "desc": "NFS checkout; IPv6 server, same export, another major:minor",
+      "checkout": "/work/users/u/wt",
+      "fs": null,
+      "st_dev": null,
+      "expected": "Keep",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "60 43 0:55 / /work/users rw,relatime shared:1 - nfs4 [2001:db8::2]:/export/work/users rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2",
+          "61 43 0:57 / /mnt/h2 rw,relatime shared:1 - nfs4 [2001:db8::2]:/export/work/users rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2"
+        ]
+      },
+      "note": "",
+      "group": "coordinator"
+    },
+    {
+      "id": "R3-nsfs-unrelated",
+      "group": "r3-port",
+      "desc": "nsfs unrelated",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:4 net:[4026531840] /run/netns/a rw shared:1 - nsfs nsfs rw"
+        ]
+      },
+      "expected": "Pass"
+    },
+    {
+      "id": "R3-nsfs-ancestor",
+      "group": "r3-port",
+      "desc": "nsfs ancestor",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:4 net:[4026531840] /work rw shared:1 - nsfs nsfs rw"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-nsfs-equal",
+      "group": "r3-port",
+      "desc": "nsfs equal",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:4 net:[4026531840] /work/wt rw shared:1 - nsfs nsfs rw"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-same-dev-unrelated-mp",
+      "group": "r3-port",
+      "desc": "same dev unrelated mp",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 /@work /work rw shared:1 - btrfs /dev/x rw",
+          "101 1 8:1 /@top /mnt/top rw shared:1 - btrfs /dev/x rw"
+        ]
+      },
+      "expected": "Pass"
+    },
+    {
+      "id": "R3-same-dev-ancestor-mp",
+      "group": "r3-port",
+      "desc": "same dev ancestor mp",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 /@top /work rw shared:1 - btrfs /dev/x rw",
+          "101 1 8:1 /@work /work/wt rw shared:1 - btrfs /dev/x rw"
+        ]
+      },
+      "expected": "Pass"
+    },
+    {
+      "id": "R3-btrfs-top",
+      "group": "r3-port",
+      "desc": "btrfs top",
+      "checkout": "/work/users/u/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 0:44 /@home /work/users rw shared:1 - btrfs /dev/x rw",
+          "101 1 0:44 / /mnt/top rw shared:1 - btrfs /dev/x rw",
+          "102 1 8:1 / / rw shared:1 - ext4 /dev/x rw"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-two-cands-A",
+      "group": "r3-port",
+      "desc": "two cands A",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 8:2 / /work rw shared:1 - ext4 /dev/d rw",
+          "102 1 8:2 /u /mnt/mirror rw shared:1 - ext4 /dev/d rw",
+          "103 1 8:2 /u/wt /srv/view rw shared:1 - ext4 /dev/d rw"
+        ]
+      },
+      "expected": "Pass"
+    },
+    {
+      "id": "R3-two-cands-B",
+      "group": "r3-port",
+      "desc": "two cands B",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 8:2 /u /mnt/mirror rw shared:1 - ext4 /dev/d rw",
+          "102 1 8:2 / /work rw shared:1 - ext4 /dev/d rw",
+          "103 1 8:2 /u/wt /srv/view rw shared:1 - ext4 /dev/d rw"
+        ]
+      },
+      "expected": "Pass"
+    },
+    {
+      "id": "R3-two-cands-none",
+      "group": "r3-port",
+      "desc": "two cands none",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 8:2 / /data rw shared:1 - ext4 /dev/d rw",
+          "102 1 8:2 /u /mnt/mirror rw shared:1 - ext4 /dev/d rw",
+          "103 1 8:2 /u/x /srv/view rw shared:1 - ext4 /dev/d rw"
+        ]
+      },
+      "expected": "Pass"
+    },
+    {
+      "id": "R3-nested",
+      "group": "r3-port",
+      "desc": "nested",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:50 / /work/wt/data rw shared:1 - tmpfs tmpfs rw"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-overlay-lower",
+      "group": "r3-port",
+      "desc": "overlay lower",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:60 / /mnt/ov rw shared:1 - overlay overlay rw,lowerdir=/work/wt,upperdir=/tmp/u"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-overlay-upper",
+      "group": "r3-port",
+      "desc": "overlay upper",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:60 / /mnt/ov rw shared:1 - overlay overlay rw,lowerdir=/tmp/l,upperdir=/work/wt"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-ordinary-@",
+      "group": "r3-port",
+      "desc": "ordinary @",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": ["100 1 0:44 /@ / rw shared:1 - btrfs /dev/x rw"]
+      },
+      "expected": "Pass"
+    },
+    {
+      "id": "R3-sibling-w",
+      "group": "r3-port",
+      "desc": "sibling w",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 8:1 /w /work/w rw shared:1 - ext4 /dev/x rw"
+        ]
+      },
+      "expected": "Pass"
+    },
+    {
+      "id": "R3-E1-longest-prefix",
+      "group": "r3-port",
+      "desc": "E1 longest prefix",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:44 /@work /work rw shared:1 - btrfs /dev/x rw",
+          "102 1 0:44 / /mnt/top rw shared:1 - btrfs /dev/x rw"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-E2-component-prefix",
+      "group": "r3-port",
+      "desc": "E2 component prefix",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:44 /@work /work rw shared:1 - btrfs /dev/x rw",
+          "102 1 0:70 / /work/w rw shared:1 - ext4 /dev/y rw",
+          "103 1 0:44 / /mnt/top rw shared:1 - btrfs /dev/x rw"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-E3-stacked",
+      "group": "r3-port",
+      "desc": "E3 stacked",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "101 1 0:44 /@a /work rw shared:1 - btrfs /dev/x rw",
+          "102 101 0:45 /@b /work rw shared:1 - btrfs /dev/z rw",
+          "103 1 0:45 / /mnt/top rw shared:1 - btrfs /dev/z rw"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-E4-no-checkout-mount",
+      "group": "r3-port",
+      "desc": "E4 no checkout mount",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": ["100 1 0:44 / /mnt/top rw shared:1 - btrfs /dev/x rw"]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "R3-unparseable",
+      "group": "r3-port",
+      "desc": "unparseable",
+      "checkout": "/work/wt",
+      "lines": {
+        "base_indices": [],
+        "append": [
+          "100 1 8:1 / / rw shared:1 - ext4 /dev/x rw",
+          "99 1 x:1 / /x rw - tmpfs tmpfs rw"
+        ]
+      },
+      "expected": "Keep"
+    },
+    {
+      "id": "X09",
+      "desc": "overlay layer /srv/alias/wt/pg/l: /srv/alias -> /work, /work/wt/pg unsearchable (EACCES)",
+      "checkout": "/work/wt",
+      "fs": {
+        "symlinks": {
+          "/srv/alias": "/work"
+        },
+        "missing": [],
+        "eacces": ["/work/wt/pg"]
+      },
+      "st_dev": null,
+      "expected": "Keep",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "95 43 0:150 / /mnt/ov rw,relatime shared:1 - overlay overlay rw,lowerdir=/srv/alias/wt/pg/l,upperdir=/srv/up,workdir=/srv/wk"
+        ]
+      },
+      "note": "symlink is traversable; only the tail is unsearchable",
+      "group": "coordinator"
     }
   ]
 }
