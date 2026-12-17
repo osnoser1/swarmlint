@@ -124,6 +124,7 @@ export async function reserve(
             typeof effects === "object" && effects !== null ? (effects as Effects) : {},
           );
         } catch (error) {
+          if (error instanceof ToolError && error.code === "EVIDENCE_IN_PROGRESS") throw error;
           // The receipt stays pending, so reconcile can still finish these effects.
           throw new ToolError(
             "EVIDENCE_RECOVERY_REQUIRED",

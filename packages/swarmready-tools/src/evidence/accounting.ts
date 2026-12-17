@@ -54,7 +54,7 @@ interface Event {
   value: number;
 }
 
-interface Snapshot {
+export interface Snapshot {
   [extra: string]: unknown;
   version: 1;
   repo: string;
@@ -75,11 +75,11 @@ function read<T>(path: string, valid: (value: Record<string, unknown>) => boolea
   return value as T;
 }
 
-function quantity(value: unknown): value is number {
+export function quantity(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function deltaAt(path: string, id: string) {
+export function deltaAt(path: string, id: string): Delta | undefined {
   return read<Delta>(
     path,
     (d) =>
@@ -201,19 +201,7 @@ export function fold(
   const path = join(base, "status.json");
   const deltas = subdir(base, "status-deltas");
   const diagnostics = subdir(base, "diagnostics");
-  const previous = read<Snapshot>(
-    path,
-    (s) =>
-      s.repo === repo &&
-      quantity(s.runs) &&
-      quantity(s.logicalBytes) &&
-      producerCounts(s.byProducer) &&
-      Array.isArray(s.folded) &&
-      s.folded.every(isRunId) &&
-      (s.foldedEvents === undefined ||
-        (Array.isArray(s.foldedEvents) && s.foldedEvents.every(isEvent))) &&
-      counts(s.counters),
-  );
+  const previous = snapshot(path, repo);
   const retired = previous?.folded ?? [];
   const retiredEvents = previous?.foldedEvents ?? [];
   for (const id of retired) removeDelta(base, id);
@@ -339,4 +327,24 @@ export async function settle(
       },
     ];
   }
+}
+export function snapshot(path: string, repo: string): Snapshot | undefined {
+  return read<Snapshot>(
+    path,
+    (s) =>
+      s.repo === repo &&
+      (s.asOf === null || isRunId(s.asOf)) &&
+      (s.generation === undefined || typeof s.generation === "string") &&
+      [s.physicalBytes, s.incomingBytes, s.pinnedBytes].every(
+        (v) => v === undefined || quantity(v),
+      ) &&
+      quantity(s.runs) &&
+      quantity(s.logicalBytes) &&
+      producerCounts(s.byProducer) &&
+      Array.isArray(s.folded) &&
+      s.folded.every(isRunId) &&
+      (s.foldedEvents === undefined ||
+        (Array.isArray(s.foldedEvents) && s.foldedEvents.every(isEvent))) &&
+      counts(s.counters),
+  );
 }

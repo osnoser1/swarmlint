@@ -70,7 +70,14 @@ export interface StoreConfig {
   actorEnv?: { agentRunId?: string[]; sessionId?: string[] };
   policy: SensitivityPolicy;
   verifyOnReuse?: boolean;
-  quotas?: { diskHeadroomBytes?: number | null; maxRunBytes?: number; maxRunCeilingBytes?: number };
+  retention?: Partial<RetentionConfig>;
+  quotas?: {
+    hostHighBytes?: number | null;
+    repoHighBytes?: number | null;
+    diskHeadroomBytes?: number | null;
+    maxRunBytes?: number;
+    maxRunCeilingBytes?: number;
+  };
   /**
    * Fold pending markers when a write probes more than this many (default 256),
    * examining at most this many records per queue.
@@ -111,6 +118,15 @@ export type Producer<T> = (session: {
 
 export interface RepoEvidenceStore {
   readonly repo: string;
+  verifyRef(ref: EvidenceRef): Promise<RefResult>;
+  findRefs(filter: RefFilter): Promise<EvidenceRef[]>;
+  linkChangeRequest(options: LinkOptions): Promise<LinkResult>;
+  pin(options: PinOptions): Promise<PinRecord>;
+  unpin(pinId: string, options?: { idempotencyKey?: string }): Promise<UnpinResult>;
+  query(filter: RunFilter): Promise<PagedRunSummaries>;
+  verify(runId: string): Promise<VerifyResult>;
+  extract(runId: string, destDir: string): Promise<void>;
+  size(options?: SizeOptions): Promise<StoreSizeReport>;
   withDurableRun<T>(
     options: DurableRunOptions,
     produce: Producer<T>,
@@ -119,6 +135,150 @@ export interface RepoEvidenceStore {
 }
 
 export interface EvidenceStore {
+  size(options: SizeOptions & { all: true }): Promise<HostSizeReport>;
+  findRefs(filter: RefFilter): Promise<EvidenceRef[]>;
   /** Bind a repo by canonical key, `owner/repo` shorthand, or a checkout. */
   openRepo(selector: string | { worktree: string }): RepoEvidenceStore;
 }
+export interface RunSummary {
+  runId: string;
+  producer: string;
+  agentRunId?: string;
+  createdAt: string;
+  logicalBytes: number;
+  fileCount: number;
+}
+
+export interface LinkOptions {
+  changeRequest: string;
+  state?: Exclude<ChangeRequestStatus, "unknown">;
+  branch?: string;
+  worktree?: string;
+  runIds?: string[];
+  idempotencyKey?: string;
+}
+
+export interface LinkResult {
+  linkedRunIds: string[];
+}
+
+export interface PinOptions {
+  runIds: string[];
+  ref: string;
+  reason: string;
+  days?: number | null;
+  createdBy?: string;
+  idempotencyKey?: string;
+}
+
+export interface UnpinResult {
+  pinId: string;
+}
+
+export interface RunFilter {
+  changeRequest?: string;
+  branch?: string;
+  worktree?: string;
+  commit?: string;
+  producer?: string;
+  agentRunId?: string;
+  pinned?: boolean;
+  since?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface PagedRunSummaries {
+  runs: RunSummary[];
+  nextCursor: string | null;
+}
+
+export interface VerifyResult {
+  runId: string;
+  valid: boolean;
+  checkedFiles: number;
+  issues: Array<{ path: string; reason: "missing" | "digest" | "mode" | "invalid" }>;
+}
+
+export interface SizeOptions {
+  byProducer?: boolean;
+  byAgent?: boolean;
+  since?: string;
+  refresh?: boolean;
+}
+
+export interface StoreSizeReport {
+  repo: string;
+  asOf: string | null;
+  runs: number;
+  physicalBytes: number;
+  logicalBytes: number;
+  incomingBytes: number;
+  pinnedBytes: number;
+  overCap: boolean;
+  byProducer?: Record<string, { runs: number; logicalBytes: number; evictions: number }>;
+  byAgent?: Record<string, { runs: number; logicalBytes: number }>;
+}
+
+export interface HostSizeReport {
+  repos: StoreSizeReport[];
+  totals: Pick<
+    StoreSizeReport,
+    "runs" | "physicalBytes" | "logicalBytes" | "incomingBytes" | "pinnedBytes" | "overCap"
+  >;
+}
+
+export type ChangeRequestStatus = "open" | "merged" | "closed" | "unknown";
+
+export interface ChangeRequestState {
+  state: ChangeRequestStatus;
+  updatedAt?: string;
+  mergedAt?: string;
+  closedAt?: string;
+}
+
+export interface RetentionConfig {
+  mergedDays: number;
+  closedDays: number;
+  openInactiveDays: number;
+  unlinkedDays: number;
+  minWorktreeGoneDays: number;
+  incomingStaleMinutes: number;
+  quarantineHours: number;
+  defaultPinDays: number;
+  receiptDays: number;
+}
+
+export type RepoEvidenceHandle = RepoEvidenceStore;
+export interface EvidenceRef {
+  version: 1;
+  repo: string;
+  runId: string;
+  path: string;
+  sha256: string;
+  headSha?: string;
+}
+export interface RefFilter {
+  worktree: string;
+  path: string;
+  headSha?: string;
+  sha256?: string;
+}
+export interface Retention {
+  pins: Pick<PinRecord, "pinId" | "expiresAt">[];
+  changeRequest: ChangeRequestStatus | null;
+  earliestPruneAt: string | null;
+}
+export type RefResult =
+  | { ok: true; ref: EvidenceRef; bytes: number; retention: Retention }
+  | {
+      ok: false;
+      ref: EvidenceRef;
+      reason:
+        | "repo-mismatch"
+        | "run-not-found"
+        | "path-not-found"
+        | "digest"
+        | "head-mismatch"
+        | "invalid";
+    };
