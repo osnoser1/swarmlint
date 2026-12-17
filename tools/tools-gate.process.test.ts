@@ -90,7 +90,7 @@ await test("tools path detection compares the event base to HEAD, including rena
       "-c",
       "user.name=Fixture",
       "-c",
-      "user.email=fixture@example.com",
+      "user.email=noreply@example.invalid",
       "commit",
       "-qm",
       message,
