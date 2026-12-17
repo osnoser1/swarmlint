@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   lstatSync,
@@ -8,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -306,8 +308,15 @@ for (const kind of [
     } else main("clone", ...(kind === "bare" ? ["--bare"] : []), repo, path);
     const row = await inspect();
     assert.equal(row.reason, "nested-repository");
-    if (kind === "removed submodule" || kind === "foreign worktree")
+    if (kind === "removed submodule" || kind === "foreign worktree") {
       assert.ok(row.next.includes(admin));
+      const matches = execFileSync("sh", ["-c", row.next], { encoding: "utf8" }).trim().split("\n");
+      assert.deepEqual(matches, [
+        kind === "removed submodule"
+          ? join(admin, "modules", "child", "objects")
+          : join(path, ".git"),
+      ]);
+    }
   });
 void test("WL-lfs-storage-in-checkout common, relative, linked and admin stores", async (t) => {
   const { tree, admin, repo, local, ignored, inspect, pending, remove } = fixture(t);
@@ -380,9 +389,9 @@ void test("WL-clean-idle reuse verified admin and read config once", async (t) =
   assert.equal(calls.filter((c) => c.startsWith("config ")).length, 1);
 });
 
-for (const driver of ["clean", "process"])
+for (const driver of ["clean", "process", "required", "equals"])
   void test("WL-tracked-edits suppress " + driver + " filter writes", async (t) => {
-    const { tree, local, file, admin, inspect } = fixture(t);
+    const { tree, local, file, admin, inspect, repo } = fixture(t);
     const marker = join(admin, "marker");
     const filter = join(tree, "ignored", "filter");
     writeFileSync(
@@ -390,19 +399,36 @@ for (const driver of ["clean", "process"])
       "#!/bin/sh\ntouch '" +
         marker +
         "'\n" +
-        (driver === "clean" ? "printf base" : "exit 1") +
+        (driver === "process" ? "exit 1" : "printf base") +
         "\n",
       { mode: 0o755 },
     );
-    writeFileSync(join(tree, ".gitattributes"), "file filter=Test.Driver\n");
+    const name = driver === "equals" ? "a=b" : "Test.Driver";
+    writeFileSync(join(tree, ".gitattributes"), "file filter=" + name + "\n");
     local("add", ".gitattributes");
     local("commit", "-m", "attributes");
-    local("config", "extensions.worktreeConfig", "true");
-    local("config", "--worktree", "filter.Test.Driver." + driver, filter);
+    if (driver === "equals") {
+      appendFileSync(join(repo, ".git", "config"), '[filter "a=b"]\n clean = "' + filter + '"\n');
+    } else {
+      local("config", "extensions.worktreeConfig", "true");
+      local(
+        "config",
+        "--worktree",
+        "filter.Test.Driver." + (driver === "process" ? "process" : "clean"),
+        filter,
+      );
+      if (driver === "required")
+        local("config", "--worktree", "filter.Test.Driver.required", "true");
+    }
     writeFileSync(file, "edit");
     utimesSync(file, 1, 1);
     const row = await inspect();
     assert.ok(!existsSync(marker));
+    if (driver === "equals") {
+      assert.equal(row.reason, "inspection-incomplete");
+      assert.match(row.next, /config --get-regexp/u);
+      return;
+    }
     assert.match(row.next, /filter\.Test\.Driver\.clean= .*filter\.Test\.Driver\.process=/u);
     assert.equal(row.reason, "tracked-edits");
   });
@@ -436,3 +462,79 @@ for (const kind of ["ignore", "attributes"])
       else process.env.XDG_CONFIG_HOME = old;
     }
   });
+
+void test("WL-incomplete-tree-inspection non-UTF-8 directory collides with a valid replacement character", async (t) => {
+  const { ignored, main, repo, inspect, pending } = fixture(t);
+  writeFileSync(join(ignored, "n\uFFFD"), "ordinary");
+  await pending();
+  const clone = join(ignored, "clone");
+  main("clone", repo, clone);
+  const raw = Buffer.concat([Buffer.from(join(ignored, "n")), Buffer.from([0xff])]);
+  try {
+    renameSync(clone, raw);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // capability: Some filesystems reject non-UTF-8 names.
+    if (code === "EILSEQ" || code === "EINVAL") {
+      t.skip("Filesystem rejects non-UTF-8 paths");
+      return;
+    }
+    throw error;
+  }
+  const row = await inspect();
+  assert.equal(row.reason, "inspection-incomplete");
+  assert.match(row.next, /worktree inventory/u);
+});
+
+for (const key of ["excludesFile", "attributesFile"])
+  void test("WL-untracked-files isolate included core." + key, async (t) => {
+    const { tree, local, repo, inspect } = fixture(t);
+    const rules = join(repo, "personal");
+    const config = join(repo, "extra-config");
+    writeFileSync(rules, key === "excludesFile" ? "private\n" : "file text\n");
+    local("config", "--file", config, "core." + key, rules);
+    local("config", "include.path", config);
+    if (key === "excludesFile") {
+      writeFileSync(join(tree, "private"), "preserve");
+      assert.equal(local("status", "--porcelain"), "");
+      const row = await inspect();
+      assert.equal(row.reason, "untracked-files");
+      assert.match(execFileSync("sh", ["-c", row.next], { encoding: "utf8" }), /\?\? private/u);
+    } else {
+      assert.equal(local("check-attr", "text", "--", "file"), "file: text: set");
+      assert.equal(
+        inspectGit(tree, ["check-attr", "text", "--", "file"]).toString().trim(),
+        "file: text: unspecified",
+      );
+    }
+  });
+
+for (const [key, expected] of [
+  ["XDG_CONFIG_HOME", "/dev/null"],
+  ["GIT_ATTR_NOSYSTEM", "1"],
+] as const)
+  void test("WL-clean-idle isolate " + key, (t) => {
+    const { tree } = fixture(t);
+    const old = process.env[key];
+    process.env[key] = "inherited";
+    try {
+      // Observe the Git child's environment without changing system attributes.
+      const value = inspectGit(tree, ["-c", 'alias.probe=!printf "%s" "$' + key + '"', "probe"]);
+      assert.equal(value.toString(), expected);
+    } finally {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    }
+  });
+
+void test("WL-incomplete-tree-inspection required filter without a clean command", async (t) => {
+  const { tree, local, file, inspect } = fixture(t);
+  writeFileSync(join(tree, ".gitattributes"), "file filter=missing\n");
+  local("add", ".gitattributes");
+  local("commit", "-m", "attributes");
+  local("config", "filter.missing.required", "true");
+  utimesSync(file, 1, 1);
+  const row = await inspect();
+  assert.equal(row.reason, "inspection-incomplete");
+  assert.match(row.next, /config --get-regexp/u);
+});

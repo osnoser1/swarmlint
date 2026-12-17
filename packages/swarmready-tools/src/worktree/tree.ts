@@ -1,6 +1,6 @@
 import { shellQuote } from "../shared/output.ts";
 import type { Context, Gate } from "./gate.ts";
-import { readTreeConfig, type TreeConfig } from "./tree-config.ts";
+import { InvalidFilter, readTreeConfig, type TreeConfig } from "./tree-config.ts";
 
 type Tree = Context & { treeConfig: TreeConfig; target: string; admin: string; command: string };
 export function treeGate(
@@ -28,7 +28,15 @@ export function treeGate(
             " ",
           ),
         });
-      } catch {
+      } catch (error) {
+        if (
+          error instanceof InvalidFilter ||
+          (reasons.includes("tracked-edits") && context.treeConfig?.missingRequiredFilter === true)
+        )
+          return {
+            ...incomplete,
+            next: "git -C " + shellQuote(target) + " config --get-regexp '^filter\\.'",
+          };
         return incomplete;
       }
     },

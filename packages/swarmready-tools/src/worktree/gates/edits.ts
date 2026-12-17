@@ -12,7 +12,7 @@ export const gate = treeGate(
       reason: status[0] === "?".charCodeAt(0) ? "untracked-files" : "tracked-edits",
       next:
         command +
-        " --no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all",
+        " -c core.excludesFile=/dev/null -c core.attributesFile=/dev/null --no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all",
     };
   },
 );

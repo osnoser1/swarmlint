@@ -10,7 +10,12 @@ export const gate = treeGate(
   ({ target, entry, admin, registeredPaths, options, retry }) => {
     const nested = {
       reason: "nested-repository",
-      next: "find " + shellQuote(target) + " " + shellQuote(admin) + " -name .git -o -name HEAD",
+      next:
+        "find " +
+        shellQuote(target) +
+        " " +
+        shellQuote(admin) +
+        " -mindepth 2 -name .git -print -prune -o -name objects -type d -exec test -f {}/../HEAD \\; -print -prune",
     };
     if (
       registeredPaths.some(
