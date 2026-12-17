@@ -77,7 +77,7 @@ for path in (remote, view):
 def git(*args):
     subprocess.run(["git", *args], check=True, stdout=subprocess.DEVNULL)
 git("init", "-q", "-b", "main", "repo")
-git("-C", "repo", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "init", "--allow-empty")
+git("-C", "repo", "-c", "user.name=T", "-c", "user.email=test@localhost", "commit", "-qm", "init", "--allow-empty")
 for name in ("first", "second"):
     git("-C", "repo", "worktree", "add", "-q", "--detach", str(base / name))
 
