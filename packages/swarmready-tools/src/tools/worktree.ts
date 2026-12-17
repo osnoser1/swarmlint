@@ -8,7 +8,7 @@ import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
 export const schema = {
   name: "worktree",
   description:
-    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Missing policy keeps the checkout.",
+    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Supply --github-repo OWNER/REPO to check PRs and --trusted-remote NAME=URL for detached HEAD and worktree refs. Missing policy keeps the checkout.",
   commands: ["inventory", "contract"],
   flags: [
     "--help",
@@ -33,12 +33,9 @@ function usage(): never {
     "Run swarmready help worktree.",
   );
 }
-export function run([command, ...args]: string[], json = true): unknown {
-  checkIndex();
-  if (command === "contract" && !args.length) return contract();
-  if (command !== "inventory") usage();
+export function parseOptions(args: string[]): Options {
   const cwd = process.cwd();
-  const options: Options = { repo: cwd, cwd, refs: [], patterns: [] };
+  const options: Options = { repo: cwd, cwd, refs: [], patterns: [], lookupTimeoutMs: 15000 };
   let repository: string | undefined;
   let maxAge = 60000;
   for (let i = 0; i < args.length; i += 2) {
@@ -78,7 +75,13 @@ export function run([command, ...args]: string[], json = true): unknown {
   }
   if (repository !== undefined)
     options.forge = github(repository, options.lookupTimeoutMs ?? 15000, maxAge);
-  const rows = inventory(options);
+  return options;
+}
+export async function run([command, ...args]: string[], json = true): Promise<unknown> {
+  checkIndex();
+  if (command === "contract" && !args.length) return contract();
+  if (command !== "inventory") usage();
+  const rows = await inventory(parseOptions(args));
   if (json) return rows;
   return rows.map((row) => [row.verdict, row.id, row.reason, row.next].join(" "));
 }

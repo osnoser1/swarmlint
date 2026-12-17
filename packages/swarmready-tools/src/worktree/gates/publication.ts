@@ -22,7 +22,7 @@ function valid(p: Pull) {
 export const gate: Gate = {
   order: 200,
   reasons: ["unknown-pr", "open-pr", "unpublished-head"],
-  check({ options: { forge }, entry: { branch, head }, gitRepo }) {
+  async check({ options: { forge }, entry: { branch, head }, gitRepo }) {
     if (branch === null) return undefined;
     const next = forge
       ? "gh pr list --repo " +
@@ -34,7 +34,7 @@ export const gate: Gate = {
     const unknown = { reason: "unknown-pr", next };
     if (!forge) return unknown;
     try {
-      const result = forge.lookup(branch);
+      const result = await forge.lookup(branch);
       const now = forge.now();
       if (
         result.complete !== true ||
@@ -61,7 +61,7 @@ export const gate: Gate = {
         (result.upstream === "deleted" && result.retained_head_sha === head)
       )
         return undefined;
-      return unknown;
+      return { reason: "unknown-pr", next: result.next ?? next };
     } catch {
       return unknown;
     }

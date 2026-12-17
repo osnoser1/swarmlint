@@ -190,7 +190,7 @@ void test("WL-unreadable-git-identity", async (t) => {
   const { inventory } = await import("./inventory.ts");
   const { inspectGit } = await import("./git.ts");
   for (const fault of ["timeout", "head"]) {
-    const results = inventory(
+    const results = await inventory(
       { repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] },
       (cwd, args) => {
         if (cwd === topic && fault === "timeout") throw new Error("ETIMEDOUT");
