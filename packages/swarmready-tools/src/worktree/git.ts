@@ -79,21 +79,20 @@ function killGroups() {
 }
 
 // The CLI owns signal handling. Importing the inventory library installs none.
+// SIGHUP arrives when the terminal or SSH session closes. A transport has no
+// deadline of its own once the CLI is gone.
 export function protectTransports(): () => void {
-  function interrupt() {
-    killGroups();
-    process.kill(process.pid, "SIGINT");
-  }
-  function terminate() {
-    killGroups();
-    process.kill(process.pid, "SIGTERM");
-  }
-  process.once("SIGINT", interrupt);
-  process.once("SIGTERM", terminate);
+  const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
+    function stop() {
+      killGroups();
+      process.kill(process.pid, signal);
+    }
+    process.once(signal, stop);
+    return [signal, stop] as const;
+  });
   process.once("exit", killGroups);
   return () => {
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", terminate);
+    for (const [signal, stop] of handlers) process.off(signal, stop);
     process.off("exit", killGroups);
   };
 }

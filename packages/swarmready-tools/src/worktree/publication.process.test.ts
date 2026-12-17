@@ -844,7 +844,7 @@ void test("WL-incomplete-forge-response GitHub keeps the caller configuration an
     f.root + ":" + join(f.root, "xdg") + ":1",
   );
 });
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   void test("WL-incomplete-forge-response CLI stops transports on " + signal, async (t) => {
     const f = fixture(t);
     const marker = join(f.root, "group");
