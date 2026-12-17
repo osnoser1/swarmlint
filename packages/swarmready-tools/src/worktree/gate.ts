@@ -1,13 +1,16 @@
 import type { Forge } from "./forge.ts";
-import type { inspectGit, inspectRemote } from "./git.ts";
+import type { ResolvedProgram } from "./git-program.ts";
+import type { GitInspection, RemoteLookup } from "./git.ts";
+import type { Candidate, Lookup } from "./identity-batch.ts";
 import type { Registration } from "./registrations.ts";
 
 export interface Options {
   now?: () => number;
   forge?: Forge;
-  remoteLookup?: typeof inspectRemote;
+  remoteLookup?: RemoteLookup;
   trustedRemotes?: Map<string, string>;
   lookupTimeoutMs?: number;
+  identityLookup?: Lookup;
   repo: string;
   cwd: string;
   defaultBranch?: string;
@@ -23,9 +26,12 @@ export interface Context {
   entry: Registration;
   options: Options;
   common: string;
-  git: typeof inspectGit;
+  git: GitInspection;
+  program: ResolvedProgram | undefined;
   target: string | undefined;
   sharedTarget: boolean;
+  candidate: Candidate | undefined;
+  identityNext: string;
   registeredPaths: string[];
   gitRepo: string;
   retry: string;

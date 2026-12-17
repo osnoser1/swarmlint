@@ -112,13 +112,45 @@ Without a verified policy the tool keeps the checkout. Both modes are
 report-only. Inspection runs Git with global and system config disabled,
 so repositories that rely on a global `safe.directory` exception can fail
 discovery. Run as the repository owner. Each Git invocation has a two-second
-timeout. Filesystem calls and the full inventory have no overall deadline.
+timeout. Other filesystem calls and the full inventory have no overall deadline.
+
+Inventory parses each record of `git worktree list --porcelain -z` in Git's
+field order. A record with a missing, repeated or out-of-order field, or a lost
+or extra NUL, fails discovery before any registration is classified.
+
+Before any gate runs, inventory reads each registration's checkout, `.git`
+pointer and admin directory in one child process per batch of up to 64
+registrations, and keeps every registration that shares an admin directory
+or checkout with another. The child starts with an empty environment and has
+two seconds per batch. On timeout its supervisor kills it. A child stuck in
+uninterruptible I/O exits when the mount responds. Only a checkout or `.git`
+that is missing (`ENOENT`) or disconnected (`ENOTCONN`) counts as absent, and a
+missing `.git` only when no `.git` or `HEAD` exists in the checkout or above it,
+where Git would look for a repository instead. A present `.git` counts only
+when Git agrees: the child runs `git --no-optional-locks rev-parse --absolute-git-dir` in the
+checkout, with only `LC_ALL=C` and no global or system configuration, and its
+answer must have the admin path and identity the pointer names. Git skips a
+`.git` directory it rejects, for example with a broken `HEAD` or without
+`commondir`, and searches above the checkout. Git calls in a checkout from
+the inventory itself set `GIT_CEILING_DIRECTORIES` to its parent, so they
+never look above it. Any other failure, a refused or mismatched Git answer, a
+timeout, or invalid UTF-8 in any registered path keeps every registration, and
+`next` names the checkout to inspect. A runtime other than
+the `node` executable, including the native build, keeps every registration.
+Inventory and the child use the same absolute Git executable. A relative or
+empty `PATH` entry before the first executable `git` in an absolute entry
+leaves the Git selection unconfirmed. Inventory can list the checkouts and
+keeps every registration. Put an absolute directory containing an executable
+`git` before any relative or empty entries to confirm identity.
 
 Use `swarmready worktree contract --json` to read the version, capabilities,
 reason codes and invalid UTF-8 encoding. Inventory returns one row per Git
 registration in `data`. Each row has `id`, `path`, `branch` (null when detached),
 `head`, `verdict`, `reason` and an inspection or retry command in `next`.
 Invalid path or branch bytes appear as `bytes:<hex>` for display only.
+`id` is a display label unique within one listing and can change between runs.
+A future retirement command must use the canonical checkout path and Git admin
+directory identity, with HEAD revalidated against a fresh inspection.
 Every verdict is `keep`, including `inspection-incomplete`.
 
 ## Development

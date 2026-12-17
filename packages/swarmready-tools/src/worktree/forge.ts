@@ -1,4 +1,5 @@
 import { shellQuote } from "../shared/output.ts";
+import { requireProgram, resolveProgram } from "./git-program.ts";
 import { inspectGithub } from "./git.ts";
 
 export interface Pull {
@@ -86,8 +87,10 @@ export function github(
   timeout: number,
   maxAgeMs: number,
   now = Date.now,
-  gh = (args: string[]) => inspectGithub(args, timeout),
+  lookup?: (args: string[]) => Promise<string>,
 ): Forge {
+  const program = lookup === undefined ? resolveProgram("gh") : undefined;
+  const gh = lookup ?? ((args) => inspectGithub(requireProgram(program), args, timeout));
   return {
     repository,
     maxAgeMs,

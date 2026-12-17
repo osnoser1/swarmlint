@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -20,9 +19,9 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { execFileSync, inspectGit } from "../test/worktree-process.ts";
 import { run } from "../tools/worktree.ts";
 import type { Options } from "./gate.ts";
-import { inspectGit } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
 const hour = 3600000;
@@ -338,6 +337,14 @@ for (const kind of [
       }
     } else main("clone", ...(kind === "bare" ? ["--bare"] : []), repo, path);
     const row = await inspect();
+    // Git in a nested checkout without a pointer climbs to this checkout's
+    // admin. The identity lookup finds that pointer and keeps every
+    // registration before the descendant check runs.
+    if (kind === "registered without pointer") {
+      assert.equal(row.reason, "unreadable-git-identity");
+      assert.ok(row.next.includes(path), row.next);
+      return;
+    }
     assert.equal(row.reason, "nested-repository");
     if (kind === "removed submodule" || kind === "foreign worktree") {
       assert.ok(row.next.includes(admin));

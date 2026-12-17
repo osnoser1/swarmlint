@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -12,12 +11,18 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
+
+import { execFileSync, inspectGit } from "../test/worktree-process.ts";
+import { gates } from "./gates.generated.ts";
+import { gate as treeWalk } from "./gates/tree-walk.ts";
+import { inventory } from "./inventory.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 function fixture(t: TestContext) {
@@ -159,8 +164,13 @@ void test("WL-registered-path-symlink", async (t) => {
   mkdirSync(join(target, "sub"));
   assert.equal(reason(join(target, "sub")), "invoking-checkout");
   assert.equal(reason(repo), "recent-activity");
-  const { canonicalCheckout } = await import("./identity.ts");
-  assert.equal(canonicalCheckout(topic), canonicalCheckout(target));
+  // Both spellings reach one physical checkout and one admin directory.
+  const { classifyAll, lookupIdentities } = await import("./identity-batch.ts");
+  const common = join(repo, ".git");
+  const { rows: spellings } = classifyAll([topic, target], common, lookupIdentities);
+  assert.equal(spellings.length, 2);
+  for (const row of spellings) assert.deepEqual(row, spellings[0]);
+  assert.equal(spellings[0]?.target, target);
   rmSync(topic);
   symlinkSync(repo, topic);
   assert.equal(reason(root), "unreadable-git-identity");
@@ -188,7 +198,6 @@ void test("WL-unreadable-git-identity", async (t) => {
   assert.equal(reason(), "unreadable-git-identity");
   renameSync(saved, pointer);
   const { inventory } = await import("./inventory.ts");
-  const { inspectGit } = await import("./git.ts");
   for (const fault of ["timeout", "head"]) {
     const results = await Promise.resolve(
       inventory({ repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] }, (cwd, args) => {
@@ -218,7 +227,11 @@ void test("WL-non-utf8-registration", (t) => {
   if (process.platform === "linux") renameSync(bad, badPath);
   writeFileSync(join(admin, "gitdir"), Buffer.concat([badPath, Buffer.from("/.git\n")]));
   const paths = rows(repo);
-  assert.deepEqual(paths.slice(0, 2), before);
+  // The present checkout's admin cannot be identified from its bytes, so every
+  // registration keeps its earlier reason or fails the identity gate.
+  assert.deepEqual(paths[0], before[0]);
+  assert.equal(paths[1]?.reason, "unreadable-git-identity");
+  assert.match(paths[1].next, / worktree list --porcelain -z \| od -An -tx1$/u);
   assert.equal(paths[2]?.reason, "non-utf8-registration");
   assert.equal(paths[2].path, "bytes:" + badPath.toString("hex"));
   if (process.platform === "linux") {
@@ -286,15 +299,235 @@ void test("WL-unreadable-git-identity checks pointer type and admin location bef
   const common = join(repo, ".git");
   const saved = join(root, "saved");
   const unexpected = (): never => assert.fail("invalid pointers must fail before running Git");
+  const admin = join(common, "worktrees", "child");
+  const { dev, ino } = statSync(admin, { bigint: true });
+  const found = {
+    kind: "candidate",
+    target: topic,
+    admin,
+    dev: String(dev),
+    ino: String(ino),
+  } as const;
   renameSync(pointer, saved);
   symlinkSync(saved, pointer);
-  assert.equal(verified(entry, topic, common, unexpected), false);
+  assert.equal(verified(entry, found, common, unexpected), false);
   rmSync(pointer);
   const outside = join(root, "outside");
   mkdirSync(outside);
   writeFileSync(join(outside, "gitdir"), pointer + "\n");
   writeFileSync(pointer, "gitdir: " + outside + "\n");
-  assert.equal(verified(entry, topic, common, unexpected), false);
+  assert.equal(verified(entry, found, common, unexpected), false);
+  // Even when the candidate names it, an admin outside common/worktrees fails.
+  const { dev: outsideDev, ino: outsideIno } = statSync(outside, { bigint: true });
+  const elsewhere = {
+    target: topic,
+    admin: outside,
+    dev: String(outsideDev),
+    ino: String(outsideIno),
+  };
+  assert.equal(verified(entry, elsewhere, common, unexpected), false);
+});
+
+void test("WL-unreadable-git-identity verifies the admin the classifier found", async (t) => {
+  const { repo, topic, root, git } = fixture(t);
+  const { verified } = await import("./identity.ts");
+  const { registrations } = await import("./registrations.ts");
+  const entry = registrations(Buffer.from(git("worktree", "list", "--porcelain", "-z")))[1];
+  assert.ok(entry);
+  const common = join(repo, ".git");
+  const admin = join(common, "worktrees", "child");
+  const { dev, ino } = statSync(admin, { bigint: true });
+  const found = { target: topic, admin, dev: String(dev), ino: String(ino) };
+  assert.equal(verified(entry, found, common, inspectGit), admin);
+  // Another path to the same directory, as through a mount alias.
+  assert.equal(verified(entry, { ...found, admin: admin + "-alias" }, common, inspectGit), false);
+  // A back-pointer must keep the registered spelling, or resolve to this checkout.
+  const back = join(admin, "gitdir");
+  const saved = readFileSync(back);
+  const alias = join(root, "alias");
+  symlinkSync(topic, alias);
+  mkdirSync(join(root, "other"));
+  writeFileSync(join(root, "other", ".git"), "gitdir: " + admin + "\n");
+  for (const record of [join(alias, ".git"), "../../../../other/.git"]) {
+    writeFileSync(back, record + "\n");
+    assert.equal(verified(entry, found, common, inspectGit), false, record);
+  }
+  writeFileSync(back, saved);
+  assert.equal(verified(entry, found, common, inspectGit), admin);
+  // A directory replaced at the same path after classification.
+  renameSync(admin, admin + ".old");
+  cpSync(admin + ".old", admin, { recursive: true });
+  assert.equal(verified(entry, found, common, inspectGit), false);
+});
+
+void test("WL-unreadable-git-identity reads a complete listing and reserves every name", async () => {
+  const { registrations } = await import("./registrations.ts");
+  const { createHash } = await import("node:crypto");
+  const head = "HEAD " + "a".repeat(40);
+  const listing = (...records: string[]) =>
+    Buffer.from(records.map((record) => record + "\0\0").join(""), "latin1");
+  const hash = createHash("sha256").update("/x/child").digest("hex").slice(0, 12);
+  // z's basename is the ID x would take, so x takes an ordinal instead.
+  const ids = registrations(
+    listing(
+      "worktree /x/child\0" + head + "\0detached",
+      "worktree /y/child\0" + head + "\0detached",
+      "worktree /z/child~" + hash + "\0" + head + "\0detached",
+    ),
+  ).map((entry) => entry.id);
+  assert.equal(new Set(ids).size, 3);
+  assert.equal(ids[2], "child~" + hash);
+  assert.match(ids[0] ?? "", new RegExp("^child~" + hash + "~[0-9]+$", "u"));
+  for (const bad of [
+    Buffer.from("worktree /a\0" + head + "\0detached\0", "latin1"),
+    listing("worktree /a\0HEAD xyz\0detached"),
+    listing("worktree /a\0detached"),
+    listing("worktree a\0" + head),
+  ])
+    assert.throws(() => registrations(bad), /Git worktree/u);
+  assert.equal(registrations(listing("worktree /r.git\0bare"))[0]?.path, "/r.git");
+});
+
+void test("WL-unreadable-git-identity validates every record of the listing", async () => {
+  const { registrations } = await import("./registrations.ts");
+  const head = "HEAD " + "a".repeat(40);
+  const listing = (...records: string[]) =>
+    Buffer.from(records.map((record) => record + "\0\0").join(""), "latin1");
+  const primary = "worktree /r\0" + head + "\0branch refs/heads/main";
+  // Shapes Git writes parse in full.
+  const parsed = registrations(
+    listing(
+      primary,
+      "worktree /a\0" + head + "\0detached\0locked\0prunable gitdir file points nowhere",
+      "worktree /b\0" + head + "\0branch refs/heads/b\0locked reason\nwith a newline",
+      "worktree /c\0HEAD " + "0".repeat(40),
+    ),
+  );
+  assert.deepEqual(
+    parsed.map((entry) => [entry.path, entry.locked, entry.prunable]),
+    [
+      ["/r", false, false],
+      ["/a", true, true],
+      ["/b", true, false],
+      ["/c", false, false],
+    ],
+  );
+  const linked = "worktree /a\0" + head;
+  for (const [label, bad] of [
+    ["a second worktree line", listing(primary, linked + "\0detached\0worktree /b\0" + head)],
+    ["a second HEAD", listing(primary, linked + "\0" + head)],
+    ["detached and branch", listing(primary, linked + "\0detached\0branch refs/heads/a")],
+    ["branch before HEAD", listing(primary, "worktree /a\0branch refs/heads/a\0" + head)],
+    ["prunable before locked", listing(primary, linked + "\0prunable gone\0locked")],
+    ["a bare linked checkout", listing(primary, "worktree /a\0bare")],
+    ["a bare checkout with a ref line", listing("worktree /r\0bare\0detached")],
+    ["a locked primary checkout", listing(primary + "\0locked")],
+    ["a prunable primary checkout", listing(primary + "\0prunable gone")],
+    ["an empty branch", listing(primary, linked + "\0branch ")],
+    ["prunable without a reason", listing(primary, linked + "\0prunable")],
+    ["an unknown line", listing(primary, linked + "\0detached\0shallow")],
+    ["a HEAD with a trailing byte", listing(primary, linked + "0")],
+    ["a word that starts with detached", listing(primary, linked + "\0detachedx")],
+    ["a word that starts with locked", listing(primary, linked + "\0lockedx")],
+    ["an empty listing", Buffer.from("\0\0")],
+    ["an empty record", Buffer.from(primary + "\0\0\0\0", "latin1")],
+  ] as const)
+    assert.throws(() => registrations(bad), /Git worktree/u, label);
+});
+
+void test("WL-unreadable-git-identity fails discovery when the listing loses one NUL", async (t) => {
+  const { repo, root, git } = fixture(t);
+  const { inventory } = await import("./inventory.ts");
+  const { registrations } = await import("./registrations.ts");
+  const { lookupIdentities } = await import("./identity-batch.ts");
+  const other = join(root, "other");
+  git("worktree", "add", "--detach", other);
+  git("worktree", "lock", "--reason", "kept\nfor review", other);
+  const bytes = inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]);
+  const paths = registrations(bytes).map((entry) => entry.raw);
+  assert.equal(paths.length, 3);
+  // No single lost NUL drops or merges a registration.
+  for (let index = bytes.indexOf(0); index !== -1; index = bytes.indexOf(0, index + 1)) {
+    const damaged = Buffer.concat([bytes.subarray(0, index), bytes.subarray(index + 1)]);
+    let kept: string[];
+    try {
+      kept = registrations(damaged).map((entry) => entry.raw);
+    } catch {
+      continue;
+    }
+    assert.deepEqual(kept, paths, "NUL at " + String(index));
+  }
+  let lookups = 0;
+  const options = {
+    repo,
+    cwd: repo,
+    defaultBranch: "main",
+    refs: [],
+    patterns: [],
+    identityLookup: (data: string[]) => {
+      lookups++;
+      return lookupIdentities(data);
+    },
+  };
+  await inventory(options);
+  assert.equal(lookups, 1);
+  // The lost NUL before other's record would hide other inside the topic record.
+  const lost = (cwd: string, args: string[]) => {
+    const result = inspectGit(cwd, args);
+    if (args[0] !== "worktree") return result;
+    const listing = result.toString("latin1");
+    const record = "\0\0worktree " + other + "\0";
+    assert.ok(listing.includes(record));
+    return Buffer.from(listing.replace(record, record.slice(1)), "latin1");
+  };
+  await assert.rejects(inventory(options, lost), { code: "WORKTREE_DISCOVERY" });
+  assert.equal(lookups, 1);
+});
+
+void test("WL-unreadable-git-identity bounds Git discovery in each checkout", async (t) => {
+  const { repo, root, topic, git } = fixture(t);
+  const { inventory } = await import("./inventory.ts");
+  const { checkoutCeiling } = await import("./git.ts");
+  // An idle detached checkout reaches every gate, the ones that run Git at its registered path too.
+  git("-C", topic, "switch", "--detach");
+  const options = {
+    repo,
+    cwd: repo,
+    defaultBranch: "main",
+    refs: [],
+    patterns: [],
+    now: () => Date.now() + 48 * 3600000,
+    minIdleHours: 24,
+  };
+  const calls = async (checkout: string) => {
+    const ceilings: (string | undefined)[] = [];
+    const rows = await inventory(options, (cwd: string, args: string[], ceiling?: string) => {
+      if (cwd === checkout) ceilings.push(ceiling);
+      return inspectGit(cwd, args, ceiling);
+    });
+    assert.equal(rows.find((row) => row.path === checkout)?.reason, "unpublished-commit");
+    return ceilings;
+  };
+  // Every Git call in the checkout, from the identity check on, stops at its parent.
+  const direct = await calls(topic);
+  assert.ok(direct.length > 0);
+  for (const ceiling of direct) assert.equal(ceiling, dirname(topic));
+  // A checkout registered through a link stops at its physical parent at either spelling.
+  const admin = join(repo, ".git", "worktrees", "child");
+  const alias = join(root, "alias");
+  symlinkSync(join(root, "harness"), alias);
+  writeFileSync(join(admin, "gitdir"), join(alias, "child", ".git") + "\n");
+  const spelled = await calls(join(alias, "child"));
+  assert.ok(spelled.length > 0);
+  for (const ceiling of spelled) assert.equal(ceiling, dirname(topic));
+  // Without the ceiling Git climbs from a checkout without .git to a pointer above it.
+  rmSync(join(topic, ".git"));
+  writeFileSync(join(root, "harness", ".git"), "gitdir: " + admin + "\n");
+  const query = ["rev-parse", "--absolute-git-dir"];
+  assert.equal(inspectGit(topic, query).toString().trim(), admin);
+  assert.throws(() => inspectGit(topic, query, checkoutCeiling(topic)));
+  assert.equal(checkoutCeiling("/a/b"), "/a");
+  for (const path of ["/", "relative/b", "/a:b/c"]) assert.throws(() => checkoutCeiling(path));
 });
 
 void test("worktree next commands identify the inspection or policy retry", (t) => {
@@ -329,4 +562,38 @@ void test("inventory fails closed when a gate was added after generation", (t) =
       return true;
     },
   );
+});
+
+void test("WL-nested-repository tree walk sees the physical path of an aliased registration", async (t) => {
+  const { root, repo, git } = fixture(t);
+  const outer = join(root, "outer");
+  const alias = join(root, "alias");
+  const nested = join(outer, "child");
+  git("worktree", "add", "--detach", outer);
+  git("worktree", "add", "--detach", alias);
+  renameSync(alias, nested);
+  symlinkSync(nested, alias);
+  const admin = git("-C", outer, "rev-parse", "--absolute-git-dir");
+
+  // Exercise inventory's registered paths with the tree walk before other gates
+  // can classify the moved checkout or the fresh parent.
+  const previous = gates.splice(0, gates.length, {
+    ...treeWalk,
+    check(context, pass) {
+      if (context.entry.path !== outer) return undefined;
+      return treeWalk.check({ ...context, admin }, pass);
+    },
+  });
+  try {
+    const rows = await inventory({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+    });
+    assert.equal(rows.find(({ path }) => path === outer)?.reason, "nested-repository");
+  } finally {
+    gates.splice(0, gates.length, ...previous);
+  }
 });

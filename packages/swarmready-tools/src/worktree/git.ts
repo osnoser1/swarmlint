@@ -1,6 +1,8 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { dirname, isAbsolute } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
+import { shellProgram, type ResolvedProgram } from "./git-program.ts";
 
 const settings = [
   "--no-optional-locks",
@@ -51,7 +53,7 @@ const transportSettings = {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
 };
-function environment(readConfig: boolean) {
+function environment(readConfig: boolean, ceiling?: string) {
   const env = callerEnvironment();
   if (!readConfig) {
     env.XDG_CONFIG_HOME = "/dev/null";
@@ -59,6 +61,7 @@ function environment(readConfig: boolean) {
     env.GIT_CONFIG_GLOBAL = "/dev/null";
     env.GIT_CONFIG_NOSYSTEM = "1";
   }
+  if (ceiling !== undefined) env.GIT_CEILING_DIRECTORIES = ceiling;
   return {
     ...env,
     // Match config keys bytewise so invalid UTF-8 cannot hide a filter driver.
@@ -71,25 +74,124 @@ function environment(readConfig: boolean) {
   };
 }
 
-export function inspectGit(cwd: string, args: string[]): Buffer {
-  return inspectGitInput(cwd, args, "");
+export type GitInspection = (cwd: string, args: string[], ceiling?: string) => Buffer;
+export type RemoteLookup = (cwd: string, args: string[], timeout: number) => Promise<Buffer>;
+export type DiscoveryQuery = "registrations" | "common-dir";
+
+// ceiling: Git does not look in or above this directory for a repository.
+export function inspectGit(
+  program: ResolvedProgram,
+  cwd: string,
+  args: string[],
+  ceiling?: string,
+): Buffer {
+  return inspectGitInput(program, cwd, args, "", ceiling);
 }
-export function inspectGitInput(cwd: string, args: string[], input: string): Buffer {
-  return readGit(cwd, args, input, false);
+export function inspectGitInput(
+  program: ResolvedProgram,
+  cwd: string,
+  args: string[],
+  input: string,
+  ceiling?: string,
+): Buffer {
+  return readGit(program, cwd, args, input, false, ceiling);
 }
 
-export function transportConfig(cwd: string, args: string[]): Buffer {
-  return readGit(cwd, args, "", true);
+export function discoverGit(
+  program: ResolvedProgram | undefined,
+  repo: string,
+  caller: string,
+  query: DiscoveryQuery,
+  runner?: GitInspection,
+): Buffer {
+  const args =
+    query === "registrations"
+      ? ["worktree", "list", "--porcelain", "-z"]
+      : ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+  if (runner !== undefined) return runner(repo, args);
+  if (program !== undefined) return inspectGit(program, repo, args);
+  // Enumerate registrations with the caller's Git when the selection could
+  // not be confirmed. Start lookup in the caller's cwd, even with --repo-dir.
+  return readGit(undefined, caller, ["-C", repo, ...args], "", false);
 }
 
-function readGit(cwd: string, args: string[], input: string, transport: boolean) {
-  return execFileSync("git", [...settings, ...checkoutSettings, ...args], {
+// The parent of a physical checkout. Git splits the variable on colons.
+export function checkoutCeiling(target: string): string {
+  const parent = dirname(target);
+  if (!isAbsolute(target) || parent === target || parent.includes(":"))
+    throw new Error("No Git ceiling above " + target);
+  return parent;
+}
+
+// The shell only waits for its child. On the deadline's SIGTERM it kills that
+// child and exits without waiting for I/O, so a child blocked in
+// uninterruptible filesystem I/O cannot hold the caller. A TERM before the
+// child's PID is known is kept until it is. The child starts from an empty
+// environment: no NODE_OPTIONS, preload, coverage or Git variable reaches it.
+const supervisor = [
+  "pid=",
+  "pending=",
+  'stop() { pending=1; if [ -n "$pid" ]; then kill -KILL "$pid" 2>/dev/null; exit 143; fi; }',
+  "trap stop TERM",
+  '/usr/bin/env -i LC_ALL=C "$@" &',
+  "pid=$!",
+  'if [ -n "$pending" ]; then stop; fi',
+  'wait "$pid"',
+].join("\n");
+export type Supervised = SpawnSyncReturns<Buffer>;
+export function superviseNode(
+  node: ResolvedProgram,
+  source: string,
+  data: string[],
+  timeout = 2000,
+): Supervised {
+  return spawnSync(shellProgram(), ["-c", supervisor, "sr1", node, "-e", source, "--", ...data], {
+    cwd: "/",
+    env: { LC_ALL: "C" },
+    timeout,
+    killSignal: "SIGTERM",
+    maxBuffer: limit,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+export function superviseIdentity(
+  node: ResolvedProgram,
+  git: ResolvedProgram,
+  source: string,
+  data: string[],
+): Supervised {
+  return superviseNode(node, source, [Buffer.from(git).toString("hex"), ...data]);
+}
+
+// This prelude runs in the supervised worker. Its caller decodes and checks
+// the absolute program argument before binding the launcher to that file.
+export const workerProcess = String.raw`"use strict";
+function gitLauncher(program) {
+  const { spawnSync } = require("node:child_process");
+  return (args, options) => spawnSync(program, args, options);
+}
+`;
+
+export function transportConfig(program: ResolvedProgram, cwd: string, args: string[]): Buffer {
+  return readGit(program, cwd, args, "", true);
+}
+
+function readGit(
+  program: ResolvedProgram | undefined,
+  cwd: string,
+  args: string[],
+  input: string,
+  transport: boolean,
+  ceiling?: string,
+) {
+  return execFileSync(program ?? "git", [...settings, ...checkoutSettings, ...args], {
     cwd,
     timeout: 2000,
     maxBuffer: limit,
     input,
     stdio: ["pipe", "pipe", "pipe"],
-    env: environment(transport),
+    env: environment(transport, ceiling),
   });
 }
 
@@ -130,7 +232,7 @@ export function protectTransports(): () => void {
 // A transport can fork ssh, upload-pack or a credential helper. A deadline
 // on the immediate child alone leaves those processes running.
 function transport(
-  command: string,
+  command: ResolvedProgram,
   args: string[],
   cwd: string,
   timeout: number,
@@ -196,41 +298,47 @@ function transport(
     });
   });
 }
-// Only the nested get operation may see configured credential helpers.
-// Remove the outer helper override first so fill cannot invoke itself.
-const getOnly =
-  'credential.helper=!f() { if test "$1" = get; then env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM git -c credential.interactive=false credential fill; else cat >/dev/null; fi; }; f';
-// Always send the URL path. The nested fill drops it unless the caller set
-// credential.useHttpPath, which the outer Git cannot read.
-const remoteSettings = [
-  "-c",
-  "credential.helper=",
-  "-c",
-  getOnly,
-  "-c",
-  "credential.useHttpPath=true",
-];
+function remoteSettings(program: string): string[] {
+  // Only the nested get operation may see configured credential helpers.
+  // Remove the outer helper override first so fill cannot invoke itself.
+  const getOnly =
+    'credential.helper=!f() { if test "$1" = get; then env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM ' +
+    shellQuote(program) +
+    " -c credential.interactive=false credential fill; else cat >/dev/null; fi; }; f";
+  // Always send the URL path. The nested fill drops it unless the caller set
+  // credential.useHttpPath, which the outer Git cannot read.
+  return ["-c", "credential.helper=", "-c", getOnly, "-c", "credential.useHttpPath=true"];
+}
 
 export function remoteCommand(args: string[]): string {
   return [
     ...Object.entries(transportSettings).map(([key, value]) => key + "=" + shellQuote(value)),
     "git -C /",
-    ...[...remoteSettings, ...args].map(shellQuote),
+    ...[...remoteSettings("git"), ...args].map(shellQuote),
   ].join(" ");
 }
 
-export function inspectRemote(cwd: string, args: string[], timeout: number): Promise<Buffer> {
-  return transport("git", [...settings, ...remoteSettings, ...args], cwd, timeout, {
+export function inspectRemote(
+  program: ResolvedProgram,
+  cwd: string,
+  args: string[],
+  timeout: number,
+): Promise<Buffer> {
+  return transport(program, [...settings, ...remoteSettings(program), ...args], cwd, timeout, {
     ...callerEnvironment(),
     GIT_OPTIONAL_LOCKS: "0",
     GIT_NO_LAZY_FETCH: "1",
     ...transportSettings,
   });
 }
-export async function inspectGithub(args: string[], timeout: number): Promise<string> {
+export async function inspectGithub(
+  program: ResolvedProgram,
+  args: string[],
+  timeout: number,
+): Promise<string> {
   // gh reads its authentication state from the caller's HOME and XDG_CONFIG_HOME.
   return (
-    await transport("gh", args, "/", timeout, {
+    await transport(program, args, "/", timeout, {
       ...callerEnvironment(),
       GIT_TERMINAL_PROMPT: "0",
       GH_PROMPT_DISABLED: "1",

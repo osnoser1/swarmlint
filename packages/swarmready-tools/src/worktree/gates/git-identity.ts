@@ -1,4 +1,3 @@
-import { shellQuote } from "../../shared/output.ts";
 import type { Gate } from "../gate.ts";
 import { verified } from "../identity.ts";
 
@@ -6,14 +5,11 @@ export const gate: Gate = {
   order: 40,
   reasons: ["unreadable-git-identity"],
   check(context) {
-    const { entry, target, sharedTarget, common, git } = context;
-    const failure = {
-      reason: "unreadable-git-identity",
-      next: "git -C " + shellQuote(entry.path) + " rev-parse --absolute-git-dir",
-    };
-    if (sharedTarget || target === undefined) return failure;
+    const { entry, candidate, identityNext, common, git } = context;
+    const failure = { reason: "unreadable-git-identity", next: identityNext };
+    if (candidate === undefined) return failure;
     try {
-      const admin = verified(entry, target, common, git);
+      const admin = verified(entry, candidate, common, git);
       if (admin === false) return failure;
       context.admin = admin;
       return undefined;

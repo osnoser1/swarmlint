@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { shellQuote } from "../../shared/output.ts";
 import { advertisedRefs } from "../forge.ts";
 import type { Context, Failure, Gate } from "../gate.ts";
+import { requireProgram } from "../git-program.ts";
 import { inspectRemote, transportConfig, remoteCommand } from "../git.ts";
 import { hasUserinfo } from "../remote-url.ts";
 
@@ -129,7 +130,8 @@ async function verify(contexts: Context[]) {
   for (const [remote, url] of trustedRemotes ?? []) {
     if (hasUserinfo(url) || !needed.size || !/^[\w][\w.-]*$/u.test(remote)) continue;
     try {
-      const names = transportConfig(repo, ["config", "--null", "--name-only", "--list"])
+      const program = requireProgram(first.program);
+      const names = transportConfig(program, repo, ["config", "--null", "--name-only", "--list"])
         .toString()
         .split("\0");
       if (
@@ -140,15 +142,19 @@ async function verify(contexts: Context[]) {
         continue;
       const expected = Buffer.from(url + "\n");
       if (
-        !transportConfig(repo, ["config", "--get-all", "remote." + remote + ".url"]).equals(
+        !transportConfig(program, repo, [
+          "config",
+          "--get-all",
+          "remote." + remote + ".url",
+        ]).equals(expected) ||
+        !transportConfig(program, repo, ["remote", "get-url", "--all", remote]).equals(expected) ||
+        !transportConfig(program, repo, ["remote", "get-url", "--push", "--all", remote]).equals(
           expected,
-        ) ||
-        !transportConfig(repo, ["remote", "get-url", "--all", remote]).equals(expected) ||
-        !transportConfig(repo, ["remote", "get-url", "--push", "--all", remote]).equals(expected)
+        )
       )
         continue;
       const specs = lines(
-        transportConfig(repo, ["config", "--get-all", "remote." + remote + ".fetch"]),
+        transportConfig(program, repo, ["config", "--get-all", "remote." + remote + ".fetch"]),
       );
       const candidates: { sha: string; ref: string; tip: string }[] = [];
       for (const [sha, rows] of tracking) {
@@ -189,8 +195,11 @@ async function verify(contexts: Context[]) {
         commands.add(next);
         retries.set(sha, commands);
       }
+      const { remoteLookup } = first.options;
       const advertised = advertisedRefs(
-        await (first.options.remoteLookup ?? inspectRemote)("/", args, lookupTimeoutMs),
+        remoteLookup === undefined
+          ? await inspectRemote(program, "/", args, lookupTimeoutMs)
+          : await remoteLookup("/", args, lookupTimeoutMs),
       );
       for (const { sha, ref, tip } of candidates) {
         const current = advertised.get(ref);

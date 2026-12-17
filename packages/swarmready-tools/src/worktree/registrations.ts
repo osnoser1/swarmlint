@@ -9,15 +9,60 @@ function decode(raw: string) {
   return { valid, value: valid ? value : "bytes:" + bytes.toString("hex") };
 }
 
+// Git writes each record in this order: worktree, then bare or HEAD, then an
+// optional detached or branch line, then optional locked and prunable lines.
+const grammar = [
+  /^worktree \//u,
+  /^(?:bare|HEAD (?:[0-9a-f]{40}|[0-9a-f]{64}))$/u,
+  /^(?:detached$|branch .)/su,
+  /^locked(?:$| .)/su,
+  /^prunable ./su,
+];
+function invalid(): never {
+  throw new Error("Invalid Git worktree registration");
+}
+function record(fields: string[], primary: boolean): string[] {
+  const slots: (string | undefined)[] = [];
+  let at = 0;
+  for (const pattern of grammar) {
+    const field = fields[at];
+    const match = field !== undefined && pattern.test(field);
+    slots.push(match ? field : undefined);
+    if (match) at++;
+  }
+  const [path, head, ref, locked, prunable] = slots;
+  if (
+    at !== fields.length ||
+    path === undefined ||
+    head === undefined ||
+    // Git lists only the primary checkout as bare, without a ref line, and
+    // never locks or prunes it.
+    (head === "bare" && (!primary || ref !== undefined)) ||
+    (primary && (locked !== undefined || prunable !== undefined))
+  )
+    invalid();
+  return fields;
+}
+
+// Identity checks need every registration, so a truncated or malformed
+// listing fails discovery instead of dropping entries.
 export function registrations(bytes: Buffer): Registration[] {
+  const listing = bytes.toString("latin1");
+  if (!listing.endsWith("\0\0")) throw new Error("Incomplete Git worktree list");
+  // An empty field ends a record. A lost or extra NUL breaks the grammar.
+  const records: string[][] = [];
+  let current: string[] = [];
+  for (const field of listing.slice(0, -1).split("\0"))
+    if (field !== "") current.push(field);
+    else if (current.length === 0) invalid();
+    else {
+      records.push(current);
+      current = [];
+    }
   const names = new Map<string, number>();
-  const entries = bytes
-    .toString("latin1")
-    .split("\0\0")
-    .filter(Boolean)
-    .map((record, index) => {
-      const [first = "", ...fields] = record.split("\0");
-      if (!first.startsWith("worktree ")) throw new Error("Invalid Git worktree registration");
+  const entries = records
+    .map((fields, index) => record(fields, index === 0))
+    .map(([first = "", ...fields], index) => {
       const raw = first.slice(9);
       const path = decode(raw);
       const name = decode(basename(raw)).value;
@@ -38,20 +83,27 @@ export function registrations(bytes: Buffer): Registration[] {
         prunable: fields.some((f) => f === "prunable" || f.startsWith("prunable ")),
       };
     });
-  return entries.map(({ name, raw, ...entry }) => {
-    const suffix =
-      "~" + createHash("sha256").update(Buffer.from(raw, "latin1")).digest("hex").slice(0, 12);
-    let id = name;
-    if ((names.get(name) ?? 0) > 1)
-      do {
-        id += suffix;
-      } while (names.has(id));
+  const issued = new Set<string>();
+  return entries.map(({ name, ...entry }, index) => {
+    if (names.get(name) === 1) return { ...entry, id: name };
+    const base =
+      name +
+      "~" +
+      createHash("sha256").update(Buffer.from(entry.raw, "latin1")).digest("hex").slice(0, 12);
+    // A repeated path produces the same hash. Its position in this listing
+    // keeps display IDs unique while every unmodified name stays reserved.
+    let id = base;
+    for (let ordinal = index + 1; names.has(id) || issued.has(id); ordinal++)
+      id = base + "~" + ordinal;
+    issued.add(id);
     return { ...entry, id };
   });
 }
 export interface Registration {
   id: string;
   path: string;
+  // Registered path bytes, one latin1 character per byte.
+  raw: string;
   branch: string | null;
   head: string;
   primary: boolean;

@@ -4,8 +4,15 @@ import { shellQuote, ToolError } from "../shared/output.ts";
 import type { Options, Context, Failure, Pass } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
-import { inspectGit } from "./git.ts";
-import { canonicalCheckout } from "./identity.ts";
+import { gitProgram, requireProgram } from "./git-program.ts";
+import {
+  checkoutCeiling,
+  discoverGit,
+  inspectGit,
+  type DiscoveryQuery,
+  type GitInspection,
+} from "./git.ts";
+import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
 
@@ -58,42 +65,38 @@ async function inspect(contexts: Context[]) {
   return failures;
 }
 
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// Git in a checkout never looks above it for a repository, so a checkout
+// without .git cannot borrow an ancestor's admin directory.
+function scoped(git: GitInspection, path: string, target: string | undefined) {
+  if (target === undefined) return git;
+  return (cwd: string, args: string[]) =>
+    cwd === target || cwd === path ? git(cwd, args, checkoutCeiling(target)) : git(cwd, args);
+}
+
 type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
   verdict: "keep";
   reason: string;
   next: string;
 };
 
-function resolveTargets(entries: Registration[]) {
-  const seen = new Set<string>();
-  const shared = new Set<string>();
-  const targets = entries.map((entry) => {
-    if (!entry.pathValid) return undefined;
-    try {
-      const target = canonicalCheckout(entry.path);
-      if (seen.has(target)) shared.add(target);
-      seen.add(target);
-      return target;
-    } catch {
-      return undefined;
-    }
-  });
-  return { targets, shared };
-}
-
-export async function inventory(options: Options, runner?: typeof inspectGit): Promise<Verdict[]> {
-  const git = runner ?? inspectGit;
+export async function inventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
+  const program = gitProgram();
+  const git: GitInspection =
+    runner ?? ((cwd, args, ceiling) => inspectGit(requireProgram(program), cwd, args, ceiling));
   const { repo } = options;
+  const discover = (query: DiscoveryQuery) =>
+    discoverGit(program, repo, options.cwd, query, runner);
   const gitRepo = "git -C " + shellQuote(repo);
   let entries: Registration[];
   let common: string;
   try {
-    entries = registrations(git(repo, ["worktree", "list", "--porcelain", "-z"]));
-    common = realpathSync(
-      git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .toString()
-        .replace(/\n$/u, ""),
-    );
+    entries = registrations(discover("registrations"));
+    // Keep the original bytes. The identity lookup compares physical paths.
+    const output = discover("common-dir");
+    if (output[output.length - 1] !== 10) throw new Error("Incomplete Git common directory");
+    common = utf8.decode(realpathSync.native(output.subarray(0, -1), { encoding: "buffer" }));
   } catch {
     throw new ToolError(
       "WORKTREE_DISCOVERY",
@@ -102,28 +105,33 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
     );
   }
   const effective = { ...options, cwd: realpathSync(options.cwd) };
-  if (!validPolicy(effective, git)) delete effective.defaultBranch;
+  if (program === undefined || !validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
-  const { targets, shared } = resolveTargets(entries);
+  const lookup = (data: string[]) => lookupIdentities(data, program ?? null);
+  const { targets, shared, identities } = resolveIdentities(
+    entries,
+    common,
+    gitRepo,
+    program === undefined ? lookup : (options.identityLookup ?? lookup),
+  );
   const registeredPaths = [
     ...entries.filter((e) => e.pathValid).map((e) => e.path),
     ...targets.filter((t) => t !== undefined),
   ];
-  const contexts = entries.map((entry, index): Context => {
-    const target = targets[index];
-    const sharedTarget = target !== undefined && shared.has(target);
-    return {
-      entry,
-      options: effective,
-      common,
-      git,
-      target,
-      sharedTarget,
-      registeredPaths,
-      gitRepo,
-      retry,
-    };
-  });
+  const contexts = entries.map((entry, index): Context => ({
+    entry,
+    options: effective,
+    common,
+    git: scoped(git, entry.path, targets[index]),
+    program,
+    target: targets[index],
+    sharedTarget: shared[index] === true,
+    candidate: identities[index]?.candidate,
+    identityNext: identities[index]?.next ?? gitRepo + " worktree list --porcelain",
+    registeredPaths,
+    gitRepo,
+    retry,
+  }));
   const failures = await inspect(contexts);
   return contexts.map((context) => {
     const { id, path, head, branch } = context.entry;
