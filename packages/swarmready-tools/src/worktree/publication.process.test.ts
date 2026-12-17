@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { shellQuote } from "../shared/output.ts";
 import type { Observation, Pull } from "./forge.ts";
 import type { Options } from "./gate.ts";
 import { inspectGit, remoteCommand } from "./git.ts";
@@ -1253,4 +1254,73 @@ void test("WL-local-only-commit keeps a symlinked worktree ref", async (t) => {
   symlinkSync(join(f.root, "outside"), join(refs, "link"));
   assert.match(f.checkoutGit("for-each-ref", "refs/worktree/"), /refs\/worktree\/link/);
   assert.equal(await f.reason(), "unpublished-commit");
+});
+
+void test("WL-protected-checkout retry keeps the publication flags", (t) => {
+  const f = fixture(t);
+  const detached = join(f.root, "detached");
+  f.main("worktree", "add", "--detach", detached, f.head);
+  const bin = join(f.root, "bin");
+  mkdirSync(bin);
+  const cli = [process.execPath, join(import.meta.dirname, "../cli.ts")].map(shellQuote);
+  writeFileSync(join(bin, "swarmready"), "#!/bin/sh\nexec " + cli.join(" ") + ' "$@"\n', {
+    mode: 0o755,
+  });
+  // The open PR arrives after 2 s, so only the 500 ms bound reports unknown-pr.
+  const open = {
+    number: 7,
+    state: "OPEN",
+    headRefOid: f.head,
+    headRefName: "topic",
+    headRepository: { name: "project" },
+    headRepositoryOwner: { login: "org" },
+    labels: [],
+  };
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\nsleep 2\necho '" + JSON.stringify([open]) + "'\n", {
+    mode: 0o755,
+  });
+  const env = { ...process.env, PATH: bin + ":" + process.env.PATH };
+  const rows = (file: string, args: string[], cwd: string) =>
+    (
+      JSON.parse(execFileSync(file, args, { cwd, env, encoding: "utf8", timeout: 15000 })) as {
+        data: { path: string; reason: string; next: string }[];
+      }
+    ).data;
+  const first = rows(
+    "swarmready",
+    [
+      "worktree",
+      "inventory",
+      "--json",
+      "--min-idle-hours",
+      "0",
+      "--default-branch",
+      "main",
+      "--github-repo",
+      repository,
+      "--trusted-remote",
+      "origin=" + f.remote,
+      "--lookup-timeout-ms",
+      "500",
+    ],
+    f.topic,
+  );
+  const retry = first.find((r) => r.path === f.topic);
+  assert.equal(retry?.reason, "invoking-checkout");
+  for (const flag of [
+    "--trusted-remote " + shellQuote("origin=" + f.remote),
+    "--github-repo " + repository,
+    "--forge-max-age-ms 60000",
+    "--lookup-timeout-ms 500",
+  ])
+    assert.ok(retry.next.includes(flag), flag);
+  const again = rows("sh", ["-c", retry.next], f.root);
+  // The forge lookup ran under the original bound.
+  const topic = again.find((r) => r.path === f.topic);
+  assert.equal(topic?.reason, "unknown-pr");
+  assert.match(topic.next, /^gh pr list --repo org\/project /u);
+  // The trusted remote advertised the detached commit.
+  const row = again.find((r) => r.path === detached);
+  assert.equal(row?.reason, pending);
+  assert.equal(row.next, "swarmready worktree contract --json");
 });

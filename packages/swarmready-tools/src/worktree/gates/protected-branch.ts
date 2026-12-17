@@ -50,6 +50,11 @@ export function policyRetry(options: Options): string {
     if (defaultBranch !== undefined && value !== undefined) return shellQuote(value);
     return '"${' + name + ":?Set " + name + ' from trusted branch policy}"';
   }
+  // Publication flags are validated on their own, so they replay without
+  // placeholders. Dropping one would let the retry skip a publication check.
+  const remotes: string[] = [];
+  for (const [name, url] of options.trustedRemotes ?? new Map<string, string>())
+    remotes.push("--trusted-remote " + shellQuote(name + "=" + url));
   return [
     "swarmready worktree inventory --repo-dir",
     shellQuote(repo),
@@ -65,6 +70,18 @@ export function policyRetry(options: Options): string {
     ...(options.walkBudgetMs === undefined
       ? []
       : ["--walk-budget-ms", String(options.walkBudgetMs)]),
+    ...remotes,
+    ...(options.forge === undefined
+      ? []
+      : [
+          "--github-repo",
+          shellQuote(options.forge.repository),
+          "--forge-max-age-ms",
+          String(options.forge.maxAgeMs),
+        ]),
+    ...(options.lookupTimeoutMs === undefined
+      ? []
+      : ["--lookup-timeout-ms", String(options.lookupTimeoutMs)]),
     "--json",
   ].join(" ");
 }
