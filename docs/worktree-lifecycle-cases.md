@@ -96,7 +96,7 @@ Omit the last required source and assert zero copies. Restore it and fail the se
 
 ### WL-setup-preserve Copy only if missing
 
-With `preserve`, keep an existing file or dangling symlink. For an absent destination and a source symlink to a verified regular file in the primary tree, copy its contents into a regular file. With a symlinked destination parent, assert failure and no file outside the checkout. With `skip`, report a missing source and continue.
+With `preserve`, keep an existing file or dangling symlink. For an absent destination and a source symlink to a verified regular file in the primary tree, copy its contents into a regular file. With a source symlink outside the primary tree, assert failure before any copying, including with an existing destination. Swap a destination parent for an outside symlink after traversal and assert no outside write. With a symlinked destination parent, assert failure and no file outside the checkout. With `skip`, report a missing source and continue.
 
 <a name="wl-setup-overwrite"></a>
 
@@ -164,7 +164,7 @@ Use a temporary repository and a clean linked checkout. Configure a positive idl
 
 ### WL-clean-idle Clean, idle, verified checkout
 
-**Retire.** Use the aged baseline with stale index stat data. Assert both inspection passes leave index contents and mtime unchanged without taking `index.lock`. Assert the selected registration disappears and the local branch and other registrations remain.
+**Retire.** Use the aged baseline with stale index stat data. Watch the worktree-specific Git admin directory for writes, including `index` and `index.lock`, and assert both inspection passes leave index contents and mtime unchanged without taking `index.lock`; alternatively use a Git runner stub that asserts `GIT_OPTIONAL_LOCKS=0` and permits only `status`, `diff-files`, `diff-index` and `ls-files` for index and working-tree checks, rejecting porcelain `diff`, which rewrites the index with stale stat data even when `GIT_OPTIONAL_LOCKS=0`. Assert the selected registration disappears and the local branch and other registrations remain.
 
 <a name="wl-tracked-edits"></a>
 
@@ -248,7 +248,7 @@ Use a temporary repository and a clean linked checkout. Configure a positive idl
 
 ### WL-detached-trusted-remote Detached HEAD reachable from a trusted remote
 
-**Retire.** Detach at the target tip and give the fixture a trusted local remote-tracking ref containing the commit. Confirm the tip with `git ls-remote`. Make fetch and the forge adapter fail if called. Delete the branch on the server after the last fetch, leaving the local ref intact. Expect **Keep** with the exact `git ls-remote` command. Repeat with an unavailable server, a replacement tip of unknown ancestry and a stalled Git stub exceeding an injected deadline. Expect **Keep** with the same command for each, including an attached checkout whose `refs/worktree/` commit lost its sole server branch. For multiple detached candidates assert one lookup per remote per pass. **Differs.** Agent-orchestration uses `git branch -r --contains HEAD` over all local remote-tracking refs without fetching. [Codex desktop](#codex-desktop) uses chat retention and snapshots.
+**Retire.** Detach at the target tip and give the fixture a trusted local remote-tracking ref containing the commit. Confirm the tip with `git ls-remote`. Make fetch and the forge adapter fail if called. Delete the branch on the server after the last fetch, leaving the local ref intact. Expect **Keep** with the exact `git ls-remote` command. Repeat with an unavailable server, a replacement tip of unknown ancestry and a stalled Git stub exceeding an injected deadline. Expect **Keep** with the same command for each, including an attached checkout whose `refs/worktree/` commit lost its sole server branch. Use a Git runner stub that asserts `GIT_TERMINAL_PROMPT=0`, disabled `GIT_ASKPASS`, `SSH_ASKPASS` and `core.askPass`, and SSH `BatchMode=yes`; simulate a credential failure and assert **Keep** without a prompt. For multiple detached candidates assert one lookup per remote per pass with the needed full refs as patterns. **Differs.** Agent-orchestration uses `git branch -r --contains HEAD` over all local remote-tracking refs without fetching. [Codex desktop](#codex-desktop) uses chat retention and snapshots.
 
 <a name="wl-detached-equivalent-patch"></a>
 
@@ -308,7 +308,154 @@ Use a temporary repository and a clean linked checkout. Configure a positive idl
 
 ### WL-checkout-process Another process in the checkout
 
-**Keep.** Start another process with a cwd in the candidate's subdirectory, then invoke retirement from the primary checkout. Repeat with unavailable process inspection. **Differs.** Agent-orchestration checks its caller's cwd. [Sibling A](#sibling-a) checks known services and listeners.
+**Keep.** Start another process with a cwd in the candidate's subdirectory, then invoke retirement from the primary checkout. With all processes readable, mount an external directory at an ignored checkout path and expect **Keep** with `nested-mount`, preserving the external file. Repeat with a user FUSE mount, a tmpfs, and a mount inside the worktree-specific Git admin directory. Remove `/proc` and expect **Keep** with the retry command. Restore `/proc`, make mountinfo unavailable and expect **Keep** with the retry command, separately with visible processes and with an unreadable other-user process and private path. A visible other-user process with cwd inside the checkout also gives **Keep**. Apply the process visibility and container mount checks in the [retirement protocol](#retirement-protocol). **Differs.** Agent-orchestration checks its caller's cwd. [Sibling A](#sibling-a) checks known services and listeners.
+
+<a name="wl-process-same-user-unreadable"></a>
+
+### WL-process-same-user-unreadable Unreadable same-user process
+
+Stub an unreadable same-user process named `ssh-agent-evil` or `evil-ssh-agent`, private checkout path modes and an unreachable runtime socket; expect **Keep** naming the process in each case, even when `ssh-agent` is allowlisted.
+
+<a name="wl-process-other-user-private-checkout"></a>
+
+### WL-process-other-user-private-checkout Unreadable other-user process with private path
+
+Stub an unreadable other-user process with a non-allowlisted name, an owner-owned `0700` directory on the canonical path, no extended ACL and no re-exposure. Expect **Retire** for each directory position as the private directory. Unrelated sibling mounts proceed; modes `0710` and `0701` keep. A symlink stored in a private lexical directory pointing to a canonical path without a private component keeps; reverse the modes and expect **Retire**. Apply the [mount re-exposure fixtures](#wl-mount-reexposure-fixtures).
+
+<a name="wl-process-other-user-shared-checkout"></a>
+
+### WL-process-other-user-shared-checkout Unreadable other-user process with accessible path
+
+Stub an unreadable other-user process, all path directories `0755`, no alternate bind mount, and an unreachable runtime socket; expect **Keep**. Separately set the sole restricted directory to `0710`, `0701`, `0750` and `0705` and expect **Keep** for each; `0700` proceeds. Name the other-user process `ssh-agent`, then `systemd` with `--user`, and expect **Keep** for each despite the allowlist.
+
+<a name="wl-process-container-mount"></a>
+
+### WL-process-container-mount Container mount inside checkout
+
+Stub fully visible processes, path modes and a reachable runtime socket returning a running container bind mount whose canonical source is inside, equal to, or an ancestor of the canonical checkout; expect **Keep** for each. Repeat with a source symlink to the checkout, a symlink in the checkout path, and an uncanonicalizable bind source. With both runtimes reachable, return an overlapping mount only from the second and expect **Keep**.
+
+<a name="wl-process-container-query-failed"></a>
+
+### WL-process-container-query-failed Container mount query fails
+
+Stub fully visible processes, path modes and reachable runtime sockets; make either runtime's mount query fail or exceed its deadline and expect **Keep**. Repeat with a socket whose connect stalls, including a full listen backlog, or a daemon that accepts but never replies; expect **Keep**.
+
+<a name="wl-process-no-container-runtime"></a>
+
+### WL-process-no-container-runtime No reachable container runtime
+
+Stub fully visible processes and path modes; separately make both Docker and Podman socket paths absent and make both sockets refuse connection, expecting **Retire** with `container mounts not inspected` in each case. Repeat with `EACCES`, `EPERM`, `ETIMEDOUT` and `ENOTDIR` separately and expect **Keep**; with one socket absent and another refusing connection expect **Retire** with the report.
+
+<a name="wl-process-allowlisted-unreadable"></a>
+
+### WL-process-allowlisted-unreadable Allowlisted unreadable same-user process
+
+Stub unreadable same-user processes, path modes and unreachable runtime sockets; test each default name and expect **Retire** with `container mounts not inspected`. Distinguish `systemd --user` from non-user `systemd` using stubbed `cmdline`: the former proceeds and the latter gives **Keep**. An absent or unreadable `cmdline` also gives **Keep**. Add a custom user-configured entry and expect it to proceed; an entry from repository configuration or the environment cannot extend the allowlist; remove a default entry and expect **Keep** naming it. With a custom name longer than 15 characters, expect **Retire** when its configured entry exactly matches the truncated `comm` and **Keep** when only the untruncated name is configured. After initial inspection introduce an unreadable non-allowlisted same-user process and expect **Keep** at revalidation.
+
+<a name="wl-process-unknown-owner"></a>
+
+### WL-process-unknown-owner Process owner unavailable
+
+Stub a process whose owner cannot be determined, a private checkout path, and unreachable runtime sockets; expect **Keep**.
+
+<a name="wl-process-vanished"></a>
+
+### WL-process-vanished Process exits during inspection
+
+Stub a process that vanishes between listing and reading, path modes, and unreachable runtime sockets; expect **Retire**; replace the vanished result with an unreadable non-allowlisted same-user process and expect **Keep**.
+
+<a name="wl-process-privacy-owner"></a>
+
+### WL-process-privacy-owner Private directory owned by another user
+
+Stub an unreadable other-user process, a `0700` path directory owned by another user with all others `0755`, no alternate bind mount, and unreachable runtime sockets; expect **Keep**.
+
+<a name="wl-process-privacy-acl"></a>
+
+### WL-process-privacy-acl Extended or unknown ACL
+
+Stub an unreadable other-user process, an owner-owned `0700` path directory with an extended ACL, a failed ACL query (`ENOTSUP`), or a non-POSIX ACL in separate runs, no alternate bind mount, and unreachable runtime sockets; expect **Keep** for each.
+
+<a name="wl-process-privacy-bind-mount"></a>
+
+### WL-process-privacy-bind-mount Alternate bind mount
+
+Stub an unreadable other-user process with a private canonical path and a same-device mount whose root overlaps the checkout's in-device path. Expect **Keep** for checkout, ancestor and descendant roots, idmapped mounts, and a covered entry at the checkout mountpoint; unrelated sibling roots proceed. Exercise stacked mount identity, btrfs, escaped mountinfo and non-bind re-exposure using [mount re-exposure fixtures](#wl-mount-reexposure-fixtures).
+
+<a name="wl-process-privacy-revalidation"></a>
+
+### WL-process-privacy-revalidation Private path changes before removal
+
+Stub an unreadable other-user process, an owner-owned `0700` path directory without extended ACL, no alternate bind mount, and unreachable runtime sockets; before final revalidation separately change its mode to `0755`, change its owner, add an extended ACL, or add an overlapping bind mount; expect **Keep** for each.
+
+<a name="wl-process-container-outside"></a>
+
+### WL-process-container-outside Unrelated container mount
+
+Stub fully visible processes, path modes and a reachable runtime socket returning only running container bind mount sources outside and not containing the checkout, including a sibling with a shared string prefix; expect **Retire** without `container mounts not inspected`.
+
+<a name="wl-process-container-revalidation"></a>
+
+### WL-process-container-revalidation Container appears before removal
+
+Stub fully visible processes, path modes and a reachable runtime socket with no overlapping mount at inspection; add a running container with an overlapping mount before final revalidation and expect **Keep**.
+
+<a name="wl-process-container-volume"></a>
+
+### WL-process-container-volume Runtime-managed volumes
+
+Stub fully visible processes and a reachable runtime returning a plain named volume with an unreadable source under its data root; expect **Retire** for an unrelated checkout, then **Keep** for a checkout overlapping the data root or when the data root is unknown. Return a `local` volume with `device` equal to, inside, and an ancestor of the checkout; test `o=bind`, `o=rbind`, `o=bind,ro` and `o=ro,bind` and expect **Keep** for each overlapping source. A missing `device` with `o=bind` reports `unknown` and **Keep**; a sibling `device` gives **Retire**. Give the data root as a symlink to a directory containing the checkout, then as a directory inside the checkout, and expect **Keep** for each. Unreadable volume options also give **Keep**.
+
+<a name="wl-process-other-mount-namespace"></a>
+
+### WL-process-other-mount-namespace Process in another mount namespace
+
+Stub a readable process in another mount namespace and translate its references with that namespace's mountinfo. A cwd in a sibling bind yields **Retire**; a cwd, root, executable, fd or map in the checkout or its subdirectory yields **Keep**, even without a runtime socket. Repeat for an inherited fd, an overlay layer, NFS and a detached mount. Runtime inspection adds keeps.
+
+<a name="wl-process-unknown-mount-namespace"></a>
+
+### WL-process-unknown-mount-namespace Unreadable cwd and mount namespace
+
+Stub a process with both cwd and `/proc/PID/ns/mnt` unreadable. For each normal passing case—same-user allowlisted and other-user private path—stub a readable foreign mountinfo table with an overlapping source and expect **Keep**, then a non-overlapping table and expect **Retire** if all other checks pass. When the table is unreadable, a successfully inspected non-overlapping runtime permits **Retire**; an overlapping mount, query error, timeout, absent or refusing sockets, or skipped runtime inspection gives **Keep**. Also expect **Keep** for a non-allowlisted same-user process or an other-user process without a private path even with a clean table and runtime. Assert identical readable tables are checked once. Implementation: [#490](https://github.com/swarm-ax/swarmready/issues/490).
+
+| Process mountinfo                                   | Runtime fallback                          | Expected                         |
+| --------------------------------------------------- | ----------------------------------------- | -------------------------------- |
+| Readable foreign table exposes the checkout         | Any                                       | **Keep**                         |
+| Readable foreign table does not expose the checkout | Other checks pass                         | **Retire**                       |
+| Unreadable                                          | Socket inspected successfully, no overlap | **Retire** if normal checks pass |
+| Unreadable                                          | No reachable socket                       | **Keep**                         |
+
+For foreign tables, use the inspector's checkout identity and no runtime socket: a directory container binding the checkout elsewhere, an LXD container on another device, a btrfs subvolume container binding the checkout, and an NFS mount of the checkout each give **Keep**. An overlay-root container with no checkout bind passes this check. Y05 copies `/` in a service namespace and passes when the private-path rule is verified. Repeat with group or other execute access, another owner, an extended ACL, or an unreadable ACL and expect **Keep** for each. A checkout bind at its own path on tmpfs, a subdirectory bind, and a bind of the private directory itself each give **Keep**. Use Y01, Y02, Y04–Y07 and Y12–Y47 in the [fixture inputs](worktree-lifecycle-mount-fixtures.md). Y13 (checkout subdirectory), Y14 (private directory itself) and Y30 (checkout ancestor below the private directory) give **Keep**. Y16 (disjoint sibling) passes.
+
+Compare Y46 (plain strict ancestor, **Pass**) with Y34 (idmapped ancestor, **Keep**). Repeat with an idmapped inspector mount and a plain foreign copy (Y47, **Keep**), then with mapping status unknown on each side in turn (**Keep** for the overlapping copy). An idmapped sibling still passes (Y43). Identical tables pass for the checkout mount alone (Y26, Y27) and keep for a second checkout alias (Y45).
+
+<a name="wl-process-partial-view"></a>
+
+### WL-process-partial-view Partial process view
+
+Stub otherwise eligible inspection with `/proc` using `hidepid=1`, `hidepid=2`, `hidepid=invisible`, `hidepid=noaccess`, `hidepid=ptraceable`, and a `gid` exception in separate runs, then `subset=pid`, then an inspector in a non-initial PID namespace; expect **Keep** with the retry command for each. With no visibility restriction and the initial PID namespace, expect **Retire**.
+
+<a name="wl-process-container-opt-out"></a>
+
+### WL-process-container-opt-out Configured container inspection opt-out
+
+Stub an inaccessible runtime socket returning `EACCES` regardless of owner or mode, with `containers` unset; expect **Keep** with a one-line reason naming the socket path and both access and configuration remedies. Repeat with a root-owned `0660` socket and an invoking-user-owned `0600` socket, each with a private checkout path; expect **Keep**. Set `containers: none` in user or host configuration and assert **Retire** when other checks pass, with `container_inspection: skipped-by-config` in both verdict and JSON. With a reachable runtime reporting an overlapping mount, assert the opt-out proceeds without connecting. Reject an unknown value with **Keep**, and assert repository configuration or environment cannot enable the opt-out.
+
+<a name="wl-process-runtime-sockets"></a>
+
+### WL-process-runtime-sockets Runtime socket discovery
+
+Stub an overlapping container mount reachable only through each configured socket in separate runs: `$DOCKER_HOST`, `/var/run/docker.sock`, `$XDG_RUNTIME_DIR/podman/podman.sock`, and `/run/podman/podman.sock`; expect **Keep** and assert the socket was queried. Test Unix and non-Unix `$DOCKER_HOST` and `$CONTAINER_HOST` separately: query the Unix endpoints and **Keep** on non-Unix endpoints. With `$XDG_RUNTIME_DIR` unset, assert the rootless default is absent and the other configured sockets are still checked. With `$DOCKER_HOST` pointing first to a clean socket and then an absent socket, return an overlapping mount only from `/var/run/docker.sock` and expect **Keep** in both runs.
+
+<a name="wl-mount-reexposure-fixtures"></a>
+
+### WL-mount-reexposure-fixtures Mount and process re-exposure matrix
+
+Use the [synthetic fixture inputs](worktree-lifecycle-mount-fixtures.md), with stubbed mountinfo, path resolution, process references and runtime inputs; preserve the mount IDs, parent relations, devices, roots and escape forms described in each row. **Pass** means this gate adds no keep; all other retirement checks still apply. For the NFS cases, compare same-server parent and child exports in both directions, and exercise unresolved server aliases as an accepted risk. For local re-exports, independently stub readable NFS and SMB tables with overlapping and unrelated paths, and an unavailable table. For path-source FUSE, repeat overlap and non-overlap with and without `allow_other`; an `allow_other` mount with a `/dev/fuse` source gives **Keep**. For a vanished path, re-read it once and expect **Keep**, including when it reappears.
+
+The fixture file is the source of truth for each input and expected result; add cases there without copying a second list here.
+
+For the translated process scan, also stub a mapped file without an fd, a chroot root inside the checkout, a live thread after its leader exits, an fd inherited from another namespace, a disconnected mount after `umount -l`, a mountinfo table that changes twice, and unreadable `maps`; expect **Keep**. An unchanged readable sibling reference and a vanished process return **Pass**.
 
 <a name="wl-evidence-export-proof"></a>
 
@@ -463,7 +610,7 @@ Ignore the cache and issue no advice from it. Parameterize over a FIFO, symlink,
 
 ### WL-validation-children Nested validation checkouts
 
-**Retire** two recorded validation children under parent admission, then reinspect and retire the parent. Dirty one child or give the parent an independent keep reason such as a lock or active owner. Expect **Keep** for all three with the blocking inspection command and zero releases or removals. Repeat with a clone, bare repository or child from another common directory listed as a validation child.
+**Retire** two recorded validation children under parent admission, then reinspect and retire the parent. Dirty one child or give the parent an independent keep reason such as a lock or active owner. Expect **Keep** for all three with the blocking inspection command and zero releases or removals. Repeat with a clone, bare repository or child from another common directory listed as a validation child; expect **Keep** with the configured nested-repository inspection command and zero removals.
 
 <a name="wl-unsafe-record-entry"></a>
 
@@ -475,7 +622,7 @@ Ignore the cache and issue no advice from it. Parameterize over a FIFO, symlink,
 
 ### WL-evidence-discard Explicit discard of unexported evidence
 
-**Keep** with the configured export command for a wrong checkout identity, relative path or SHA-256 digest. Change the bytes after confirmation and assert the artifact survives. Repeat with a stored confirmation on each automatic trigger and assert no discard or retirement. In a manual invocation confirm the exact artifact and digest, discard only that file, then **Retire** only after fresh inspection finds no unexported evidence and all other checks pass.
+**Keep** with the configured export command for a wrong checkout identity, relative path or SHA-256 digest. Change the bytes after confirmation and assert the artifact survives. Pass the confirmation through every input each automatic entry point accepts and assert no discard or retirement. Test symlinked path components and a non-regular artifact; expect **Keep** with the export command and assert no outside file changes. After confirmation, move the artifact to quarantine on the same filesystem, change its bytes between the move and hash, and assert a digest mismatch restores it. Return `EXDEV` or provide no quarantine location on the same filesystem and expect **Keep** with the artifact intact. Occupy the original path or fail restoration after the move, and separately interrupt the operation; expect **Keep**, preserving and reporting the quarantined file without overwriting the original. Assert bulk apply carries no discard. In a manual invocation confirm the exact artifact and digest, discard only that file, then **Retire** only after fresh inspection finds no unexported evidence and all other checks pass.
 
 <a name="wl-bulk-preview"></a>
 
@@ -499,13 +646,63 @@ Preview two eligible checkouts by default. Assert zero mutations including uncha
 
 Take admission for the verified checkout identity before live inspection. For [validation children](#wl-validation-children), require registered linked worktrees sharing the parent’s Git common directory. Acquire admissions parent first, then in stable sibling order. Before releasing anything check every child and all independent parent gates, excluding only verified child subtrees from the parent scan. Any initial keep blocks the group. Otherwise retire children individually under admission, stop on failure and repeat all parent checks after child deregistration. Other nested repositories still block retirement.
 
-Inspection makes zero mutations. Set `GIT_OPTIONAL_LOCKS=0` for every inspection Git command so status cannot refresh the index on disk, take `index.lock` or reset idle age. Run `git --no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all`. Pin untracked visibility and disable fsmonitor during inspection and removal because stale monitor responses can hide edits and cached untracked files.
+Inspection makes zero mutations to the checkout or its Git administration; admission creates its external lock and final inspection persists the recovery record outside the checkout and its Git administration. Use plumbing such as `diff-files`, `diff-index` and `ls-files` for other index checks: porcelain `git diff` can refresh the index even with optional locks disabled. Set `GIT_OPTIONAL_LOCKS=0` for every inspection Git command so status cannot refresh the index on disk, take `index.lock` or reset idle age. Run `git --no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all`. Pin untracked visibility and disable fsmonitor during inspection and removal because stale monitor responses can hide edits and cached untracked files.
+
+For every host or container bind mount check, `overlap(source, checkout)` compares canonical paths by directory components: it is true when the source equals, is inside, or contains the checkout. Paths that only share an ancestor do not overlap: `/work/other` does not overlap `/work/wt/x`, nor does `/srv/data`; `/` does overlap it.
+
+Where `/proc` is unavailable, including macOS, process inspection is unavailable: keep with the exact retry command. Where mountinfo is unavailable, mount inspection is unavailable: keep with the exact retry command. Keep if the process view may be partial: `/proc` mounted with `hidepid` or `subset=pid`, or the inspector in a non-initial PID namespace. Compare each process mount namespace via `/proc/PID/ns/mnt` against the inspector. A readable different mount namespace is inspected with the translated process scan described below; the container-mount check only adds keeps. For each process whose cwd or mount namespace is unreadable, read each distinct readable `/proc/PID/mountinfo` table once and apply the mount re-exposure gate once per table, deduplicating identical contents when namespace identity is unavailable.
+
+Use the checkout mount selected from the inspector's mountinfo for every foreign table. Exclude only that mount ID from the foreign comparison. An identical table adds no keep for the checkout mount itself. Check every other entry, even after skipping a root comparison.
+
+Verify a directory on the canonical checkout path at inspection and again at final revalidation. It must belong to the checkout owner, deny group and other search, and have no extended ACL. Keep under the other-UID rule on an unknown or non-POSIX ACL or failed inspection.
+
+Derive the private directory's in-device path through the inspector's checkout mount. Require the canonical directory to be at or below that mountpoint. Append its components below the mountpoint to the mount root after removing a trailing `//deleted`. Require the result to contain or equal the in-device checkout path by components. A private directory above the checkout mountpoint does not qualify, even on the same device.
+
+For a foreign entry with the checkout mount's `major:minor`, skip only its same-device root comparison, and only if privacy and the in-device path are verified, its root is a strict component-wise ancestor of that private directory, and its comma-separated per-mount options (field 6) lack the exact token `idmapped`. Always apply ordinary overlap to an idmapped entry. Keep for a root equal to the private directory. Below it, keep for an ancestor of the checkout, the checkout itself, or a descendant. A disjoint sibling passes this comparison. Without verified privacy or a verified in-device path, apply ordinary overlap, so a same-device root copy with a different mount ID keeps. Keep on any unparseable entry. Always apply the independent overlay, stacking, FUSE and NFS checks.
+
+If the inspector's checkout mount has `idmapped` in field 6, disable the foreign root skip and do not use ownership seen through that mount as proof of privacy in another view. If either mount's mapping status is unknown, apply ordinary overlap.
+
+Apply the normal same-user allowlist or other-UID private-path rule too. If its mountinfo is unreadable, fall back to runtime socket inspection; keep if the runtime cannot be inspected, including absent or refusing sockets and configured skips. A successful non-overlapping runtime inspection passes this fallback. [Implementation: #490](https://github.com/swarm-ax/swarmready/issues/490). The container-mount check passes when every reachable runtime is inspected without an overlapping mount, no runtime is reachable because all sockets are absent or refuse connection, or inspection is explicitly skipped by `containers: none`. Inspect every visible process, including processes owned by other UIDs, in every readable mount namespace. A translated process reference inside the checkout keeps it. Read the same-user allowlist only from trusted user or host configuration, never repository-controlled configuration or environment. For an unreadable same-user process, read its name from `/proc/PID/status` or `comm` and proceed only if it exactly matches a name in a configurable allowlist of daemons known to change away from their launch directory; otherwise keep and name the process in the verdict. The default allowlist is `ssh-agent` and `gpg-agent` (session agents detach from their launch directory), `sshd-session` (the session daemon changes directory during setup), `systemd` only for the `--user` instance (the user service manager changes away from its launch directory), and `(sd-pam)` (the user service manager's PAM helper and child). Read `cmdline` to distinguish the `systemd --user` instance; keep if it cannot be verified. Match the name reported by the process source, including its truncation. The verdict names unlisted processes so users can extend the configured list; host-specific tunnel or VPN daemons are not defaults. Keep if the owner or required name cannot be determined. A process that vanishes between listing and reading (`ENOENT` or `ESRCH`) is ignored; treat other read failures as unreadable.
+
+Keep with `nested-mount` if any mountpoint in the inspector's mountinfo, including `nsfs`, is strictly inside the checkout or its worktree-specific Git admin directory, regardless of the process view. Repeat before final removal and before path-scoped recovery removal.
+
+For unreadable processes of other UIDs, proceed only if an owner-owned directory on the canonical checkout path denies group and other search and has no extended ACL, and the following mount inspection finds no re-exposure. Keep on an unknown or non-POSIX ACL or failed inspection. Repeat both checks at final revalidation.
+
+#### Mount re-exposure
+
+Parse every `/proc/self/mountinfo` line: mount ID, parent ID, `major:minor`, root, mountpoint, mount options, optional fields through the first `-`, then exactly type, source and superblock options. Decode octal escapes in root, mountpoint, type and source; split superblock options on raw commas before decoding values. Keep on any unparseable field or line.
+
+Select the checkout mount among entries whose mountpoint is the longest component-wise prefix of the canonical checkout. Among equally long candidates select the entry whose mount ID is not another candidate's parent ID; keep if none or more than one qualifies. Mountinfo line order is not stack order. Use the selected mount's `major:minor`, never `st_dev`. Its in-device checkout path is its root without a trailing `//deleted`, followed by the checkout components below its mountpoint.
+
+Keep if the checkout mount is `nsfs`, has a non-absolute root, or is a stacking filesystem. Ignore other `nsfs` entries after the unconditional nested-mount check. For all other entries, an unresolvable root means syntactically that its root, after removing a trailing `//deleted`, is not an absolute path; keep on such a root. Do not infer unresolvability from the absence of another mount covering it.
+
+Compare every other mount by mount ID, not mountpoint. Keep when its `major:minor` matches the checkout mount and its root overlaps the in-device checkout path by components, including a covered entry at the checkout mountpoint. This deliberately keeps aliases that still pass through the private directory, including snapshot and system-image layouts; narrowing that over-keep is a follow-up. An unrelated non-stacking mount on another device does not keep merely because its mountpoint is an ancestor.
+
+For overlay, split superblock options on raw commas before decoding values. Parse `lowerdir` into layers at unescaped colons, remove overlay backslash escapes after splitting, and skip the empty separator in `::`; each `lowerdir+` and `datadir+` value is one layer without colon splitting. Also inspect `upperdir` and `workdir`; keep on malformed options or no lower layer. Treat `overlay`, `fuse`, `fuse.*`, `fuseblk`, `ecryptfs`, `shiftfs` and `aufs` as stacking filesystems. For non-overlay stacking entries with a path source, inspect that source regardless of `allow_other`. A FUSE source that resolves to a non-directory, such as `/dev/fuse`, is treated as non-path; a block device source for `fuseblk` is an exception. Keep if the source type cannot be determined. Skip a FUSE entry without `allow_other` only when its source is not a path. Keep on another stacking entry with an unknown or non-path source.
+
+Canonicalize every absolute layer or path source in the inspector's namespace and keep if it overlaps the canonical checkout. Keep if a path is relative, missing, or otherwise cannot be resolved, except `EACCES`: when a component cannot be traversed, canonicalize the longest traversable prefix, append the remaining components and compare the normalized result lexically; keep if it overlaps; keep on unresolved `.` or `..` components. If a path vanishes during the scan, re-read it once and then keep.
+
+If the checkout mount is `nfs` or `nfs4`, keep for every other mount sharing its superblock: the same `major:minor`, or the same server with component-wise overlapping exports; parse bracketed IPv6 server addresses separately from the export path. There is no mountpoint exception. Name the shared mount in a one-line keep reason. Server aliases that cannot be resolved are an accepted risk.
+
+For a local checkout, check unprivileged active NFS or SMB export tables (`/var/lib/nfs/etab` or `exportfs -v` for NFS, and `testparm -s` or `net usershare info` for SMB, when readable or runnable without privilege); keep if an export overlaps the checkout. Never use a root-only probe. An unreadable export table is an accepted risk, recorded with its detection method below.
+
+#### Translated process scan
+
+Use a stubbed process source in fixtures; no real daemons or privileged mounts are required. For every readable mount namespace, translate checkout paths through that namespace's mountinfo using the same mount IDs, in-device path, layer parsing and canonical overlap rules. Use the inspector's table for its namespace and a live task rooted at `/` for each other namespace; if only chrooted tasks are available, account for their roots and mark the table partial; keep when coverage of a relevant path cannot be established. Read each table before and after its tasks; on change rescan once and keep if unstable or unavailable. Match references against the union of prefixes across all readable namespaces, including the inspector's, so inherited descriptors from another namespace remain visible. For `nfs`, `nfs4` or a non-absolute mount root, compare mount-root identity with the checkout and its ancestors; when it cannot be proven, treat the mountpoint as possibly covering the checkout and keep on a reference beneath it.
+
+Read each task's cwd and `/proc/PID/root`, each process's executable, file descriptors and `/proc/PID/maps`, including a live thread when its leader has exited. A matching cwd, root, executable, fd or mapped file keeps. An unreadable maps file follows the unreadable-process rule. Ignore non-path references such as pipes and sockets. For each non-deleted path reference verify the proc magic link identity against the resolved path in the inspector or task root; re-read once if it vanishes or does not match; then keep on any vanished path, or on unresolved identity that may belong to the checkout. This catches detached mounts after `umount -l`; a deleted reference still matches its translated path. Compare path components without lossy decoding. Revalidate the complete process and mount scan before removal.
+
+Unless `containers: none` is configured, query the configurable socket set: Docker at `/var/run/docker.sock` always, `$DOCKER_HOST` when set, and `$XDG_RUNTIME_DIR/docker.sock` when the directory is set; Podman rootless at `$XDG_RUNTIME_DIR/podman/podman.sock`, and Podman rootful at `/run/podman/podman.sock`. Honor `CONTAINER_HOST` when configured as a Unix socket; query it as well as the other configured endpoints. If `$XDG_RUNTIME_DIR` is unset, the rootless default is absent and the other sockets remain in scope. A non-Unix `$DOCKER_HOST` or `CONTAINER_HOST` keeps the checkout. A Docker or Podman socket is absent only when its path is absent or connection is refused (`ENOENT` or `ECONNREFUSED`); a socket that connects is reachable. Bound connection and query by configurable timeouts, 5 s by default. A timeout or any other connection error, including `EACCES`, is a failed runtime inspection and keeps the checkout. An inaccessible socket keeps even on a private path, regardless of socket ownership: a root-owned socket returning `EACCES` gives **Keep**; print one line such as `keep: container runtime socket <path> not accessible (EACCES); grant access or set containers: none to declare no container runtime`. Query every reachable runtime for running containers' mounts; a failure or timeout in any query keeps the checkout. Compare canonical source and checkout paths using the same overlap test for `bind` mounts only; keep on overlap or failed canonicalization. Read volume driver and options: a `local` volume whose `o` includes `bind` or `rbind` uses its `device` path as a bind source and must pass the same canonical overlap check. Keep if volume options or the required device cannot be read or canonicalized. For other named and anonymous volumes, obtain the runtime data root from the runtime and keep if it overlaps the canonical checkout or cannot be established; do not canonicalize individual volume sources. An unreadable ordinary volume source alone does not keep an unrelated checkout. If no runtime is reachable and all sockets are absent or refuse connection, proceed and report `container mounts not inspected` in the verdict, subject to the normal process checks above. Repeat process and mount checks at final revalidation. A shared Linux host sample found 775 of 982 processes unreadable, including 15 belonging to the invoking user ([#435 comment](https://github.com/swarm-ax/swarmready/issues/435#issuecomment-7791620396)).
 
 After successful inspection release verified project resources as needed. Immediately before `git -c status.showUntrackedFiles=normal -c core.fsmonitor=false worktree remove <path>` without force, revalidate canonical path, Git admin identity, branch or detached state, and HEAD against the initial inspection. Repeat tree inspection and recheck publication, forge, activity, process, evidence, policy, and ownership signals. Hold admission through removal and verification of deregistration. Preserve other registrations and branch refs.
 
 Admission serializes cooperating setup, retirement, and resource acquisition with a process-held lock outside the checkout. Admission expires automatically when the last lock holder exits or dies. Keep the lock held by the processes that can still mutate the checkout or its resources. Never take admission from a live holder based on age alone. Bound acquisition with a configurable monotonic deadline of 5 s by default. On expiry, keep the checkout with `admission-timeout` and print the exact configured explicit retire command for its canonical path. A batch takes its candidate admissions in a consistent order to avoid deadlock with other batches.
 
 Keep a durable completion record keyed by checkout identity for concurrent retries. Retain ownership records and release receipts following a failed check or partial release, and retry from live state after acquiring admission.
+
+### Bypass
+
+`containers: none` is an explicit declaration that no container runtime on this host can see the checkout. Read it only from trusted user or host configuration, never repository-controlled configuration or environment. It defaults to unset, which requires container inspection; any other value gives **Keep** with a configuration error. Setting it skips socket discovery and container mount inspection, so processes whose mountinfo is readable are judged without the container check, accepting the risk that an active container can access the checkout. An unreadable process mountinfo still requires a successful runtime fallback and therefore keeps when inspection is skipped. Report `container_inspection: skipped-by-config` in the verdict and JSON. Detect this bypass by searching configuration for `containers: none` and audit output for `container_inspection: skipped-by-config`.
 
 ### Recorded ownership recovery
 
@@ -517,12 +714,28 @@ Compare the entire live tree without following symlinks. Verify the recorded Git
 
 A setup-time ownership receipt establishes resource scope only. Recheck publication for that exact HEAD, protected paths and branches, idle state, processes, ownership, nested repositories, and export proof. If the project cannot substantiate any check, keep the directory and print its configured repair command. With complete proof, use a path-scoped recovery operation under the same admission and verify the target is gone. The normal Git removal path remains mandatory for registered checkouts with intact administration.
 
+### Cost
+
+The proposed scan has not yet been implemented in this catalog. In paired scan-only measurements over 20 checkouts and 1,043–1,097 processes, the baseline was 31.9 ms with privileges and 14.3 ms without. The recommended scan with `maps` measured 188.9 ms and 62.9 ms respectively: deltas of +157.0 ms and +48.5 ms. These are measured prototype costs, not timings of the future implementation; remeasure its CLI when implemented. A separate review measured 746 unreadable processes across 33 distinct mount tables: reading alone took a median 83.6 ms over seven runs, about 84 ms; applying the gate with path resolution added a median 120 ms in a Python model. Measure the complete gate in #490.
+
+In a separate sample of 33 distinct readable tables, the model kept 22/33 without verified privacy and 0/33 with a simulated verified owner-only directory. Processing the tables after reading took 92 ms and 157 ms respectively. No table contained an idmapped entry. These counts cover only the foreign-table comparison.
+
 ### Accepted risks
 
-- Unless a protected branch guarantees retention, the server can delete or rewrite the last branch containing a detached HEAD or worktree-local commit after verification. After retirement, pruning tracking refs, reflog expiry and garbage collection can then lose that commit.
+- Unless server-side branch protection forbids deletion and force-push of the branch, the server can delete or rewrite the last branch containing a detached HEAD or worktree-local commit after verification. After retirement, pruning tracking refs, reflog expiry and garbage collection can then lose that commit.
 - Removing a checkout drops its HEAD reflog. A commit reachable only through that reflog can become unreachable and be pruned, as with commits superseded by amend or rebase. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
-- A writer outside admission can race the final check. With `status.showUntrackedFiles=normal` and `core.fsmonitor=false` pinned, unforced Git removal rejects visible tracked changes, non-ignored untracked files and a Git lock. Recovery without Git administration lacks that last Git check. A new ignored file written after the final check can be deleted, including a newly written ignored artifact. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
+- A writer or a new nested mount outside admission can race the final check. With `status.showUntrackedFiles=normal` and `core.fsmonitor=false` pinned, unforced Git removal rejects visible tracked changes, non-ignored untracked files and a Git lock. Recovery without Git administration lacks that last Git check. A new ignored file written after the final check can be deleted, including a newly written ignored artifact. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
 - A checkout kept after project release may have lost its released volumes or ports. The release hook rechecks process activity and ownership immediately before destroying a volume. Final revalidation and Git removal can still fail after release. Durable receipts record which resources were released.
+- An untraversable layer can hide a symlink into the checkout: lexical fallback cannot resolve it. Detect by inspecting such layers with an authorized account that can traverse them.
+- An unreadable export table can hide a local NFS or SMB re-export. Detect with an authorized account reading the active export tables and comparing export paths to the checkout.
+- A checkout on another network filesystem can be accessed from another client or the server without a local reference; detect by checking the server and client mount inventories.
+- Unresolved NFS server aliases can hide a shared export. Detect by comparing server identities and overlapping export paths using trusted administrative inventory.
+- An inotify or fanotify watch can be the only reference, because a watch does not pin checkout files. Detect via `/proc/*/fdinfo/*` watch inode and device fields compared with the checkout.
+- An interpreter can close its script file while it runs, leaving no path reference. Detect candidate processes by searching `/proc/*/cmdline` for the checkout path.
+- An idle mount can expose the checkout without any task referencing it. In the inspector namespace the unreadable-other-UID re-exposure rule still applies. Detect with `findmnt -N <pid> -o TARGET,MAJ:MIN,FSROOT` for each readable mount namespace and compare its roots to the checkout.
+- A stale layer string can point at a replacement directory, and detached mounts seen only by unreadable processes or a chrooted inspector can hide exposure. Detect with authorized mount-namespace and inode inspection.
+- A root-run isolated service can traverse the private directory even when an ancestor-root foreign mount is skipped; this is the accepted root-process risk. Same-UID services remain covered by the translated process scan.
+- Root processes outside containers, containers whose mounts could not be inspected, and other users' unreadable processes when the path meets the privacy checks remain accepted risks. Mounts of processes whose mountinfo is unreadable and non-bind re-exposures whose sources are not visible in mountinfo may be invisible to inspection. A renamed binary can spoof an allowlisted `comm` and pass the same-user process check.
 - Unpublished edits can remain in the repository-wide `refs/stash` without a checkout-level diagnostic. Retirement leaves those entries in the shared stash, subject to the repository's normal stash retention.
 - Local ancestry checks assume the Git object store is intact. Inspection ignores grafts, replacement objects and the commit graph, but a corrupted or falsified commit object can still misrepresent its parents.
 
@@ -532,9 +745,9 @@ A setup-time ownership receipt establishes resource scope only. Recheck publicat
 
 Create or attach supplies the canonical checkout path, Git admin and repository identities, common directory, selected revision and branch or detached state, verified source checkout, and trusted project configuration. Use the same dispatch for tool-created and harness-registered checkouts. Resolve the hook even for revisions that predate the repository wrapper. T3 Code may skip create actions for worktrees initiated by agents below Full access. Check setup readiness before using the checkout. [T3 Code project actions](https://t3.codes/docs/t3-json#project-actions-scripts).
 
-Setup is retryable for the same identity. Report readiness and any project state, including port and profile assignments, when requested. Keep successful setup quiet. Failures name the repair command. Where dependency sync is enabled, record the successful install fingerprint per checkout. Projects define ordered setup steps, [per-file policies](#wl-setup-file-policy), directory merges and excluded record paths. Require a missing-source policy for each directory merge too. Preflight every required source before copying anything.
+Setup is retryable for the same identity. Report readiness and any project state, including port and profile assignments, when requested. Keep successful setup quiet. Failures name the repair command. Where dependency sync is enabled, record the successful install fingerprint per checkout. Projects define ordered setup steps, [per-file policies](#wl-setup-file-policy), directory merges and excluded record paths. Require a missing-source policy for each directory merge too. Preflight every required source before copying anything. For `preserve`, reject a source symlink resolving outside the primary tree before copying, including when the destination exists.
 
-For every copy or merge, walk from the verified checkout root without following destination symlinks, including parent components. Verify the canonical parent is inside the checkout and anchor writes to that directory. Publish files by creating an exclusive temporary file there and renaming it within the directory. Preserve existing destinations on merge or `preserve` with a no-replace rename. Overwrite only regular files. Leave links, directories and special files intact on an overwrite attempt and report a failed copy. A failed required copy blocks readiness and prints the repair command. Support lazy resource allocation. Copied config conveys no ownership.
+For every copy or merge, walk from the verified checkout root without following destination symlinks, including parent components. Verify the canonical parent is inside the checkout and anchor writes to that directory using directory descriptors and descriptor-relative operations. An `lstat` walk alone does not satisfy this requirement; use an implementation with the necessary primitives when the host language lacks them. Publish files by creating an exclusive temporary file there and renaming it within the directory. Preserve existing destinations on merge or `preserve` with a no-replace rename. Overwrite only regular files. Leave links, directories and special files intact on an overwrite attempt and report a failed copy. A failed required copy blocks readiness and prints the repair command. Support lazy resource allocation. Copied config conveys no ownership.
 
 Serialize slot selection through lease commit with a process-held lock shared by the allocation pool. Use the [admission](#retirement-protocol) deadline and holder lifetime rules. Never steal a live lock based on age. Report the exact acquisition retry command on timeout or exhaustion.
 
@@ -560,7 +773,7 @@ For an attached checkout, query the configured forge adapter with the repository
 
 The adapter also reports the upstream head ref state (`present`, `deleted`, or `unknown`) from a read-only lookup on the verified head repository. For `deleted`, it resolves the forge's retained PR head ref on that repository and returns the resulting `retained_head_sha` in the same fresh observation. For example, the GitHub adapter can query `refs/pull/<number>/head` with `git ls-remote` against the verified forge repository. Require that SHA to equal both the published PR head and the checkout's exact HEAD. Keep on an unknown upstream ref state or a required retained-head lookup that is missing, unreadable, or mismatched. [GitHub retained PR refs](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/checking-out-pull-requests-locally).
 
-For detached HEAD and independently for each commit X under `refs/worktree/` (even on attached checkouts), find a local remote-tracking ref containing X. Require an allowlisted remote whose current repository identity matches configuration. Resolve the corresponding full server ref through the fetch refspec. Run read-only `git ls-remote --refs <remote>` once per verified remote per inspection pass and match full ref names locally. Bound every lookup by a configurable timeout. Set `GIT_TERMINAL_PROMPT=0`, disable askpass helpers and use SSH `BatchMode=yes`. On timeout or credential failure keep affected checkouts and print the exact lookup command. Require the advertised tip to equal the tracking tip or prove locally that the advertised commit contains X. Keep on unavailable, missing, ambiguous or moved refs without that proof and print the exact lookup command. Never fetch or query the forge adapter for detached HEAD.
+For detached HEAD and independently for each commit X under `refs/worktree/` (even on attached checkouts), find a local remote-tracking ref containing X. Require an allowlisted remote whose current repository identity matches configuration. Resolve the corresponding full server ref through the fetch refspec. Run read-only `git ls-remote --refs <remote> <full-ref>...` once per verified remote per inspection pass, passing the needed full refs as patterns so the server can filter them, and match full ref names locally. Bound every lookup by a configurable timeout. Set `GIT_TERMINAL_PROMPT=0`, disable `GIT_ASKPASS`, `SSH_ASKPASS` and `core.askPass` helpers and use SSH `BatchMode=yes`. On timeout or credential failure keep affected checkouts and print the exact lookup command. Require the advertised tip to equal the tracking tip or prove locally that the advertised commit contains X. Keep on unavailable, missing, ambiguous or moved refs without that proof and print the exact lookup command. Never fetch or query the forge adapter for detached HEAD.
 
 ### Protected branches and switches
 
@@ -570,6 +783,6 @@ Read the default branch and the repository's additional exact protected refs or 
 
 The project supplies repository-relative patterns for evidence, disposable paths, and local configuration copied from the primary checkout. Evidence matches take precedence. Ambiguous rules keep the checkout pending classification. Unmatched paths are unknown. Sum the logical sizes of unknown ignored entries across the whole checkout and keep when the total exceeds the configured byte threshold. The default policy keeps any unknown ignored entry, including zero-byte files, until the project sets a threshold or classifies the entry. Count a symlink using its own metadata and leave its target uninspected. Use the configured export and classification commands in diagnostics.
 
-[Worktree retirement](../rules/process/worktree-retire-command.md) says “evidence globs require export before retirement”. [Owned resources](../rules/process/worktree-owned-resources.md) says “Retire only a worktree that is clean, pushed, not in use, and holds no unexported evidence”. A [manual discard](#wl-evidence-discard) is a separate action before retirement eligibility is evaluated. Only an explicit manual retire invocation may request it under admission. Verify checkout identity, relative path and current SHA-256 immediately before discard. Never persist or reuse confirmation. Automatic triggers never pass or honor it. Discard grants no export credit and cannot bypass a keep reason.
+[Worktree retirement](../rules/process/worktree-retire-command.md) says “evidence globs require export before retirement”. [Owned resources](../rules/process/worktree-owned-resources.md) says “Retire only a worktree that is clean, pushed, not in use, and holds no unexported evidence”. A [manual discard](#wl-evidence-discard) is a separate action before retirement eligibility is evaluated. Only an explicit manual retire invocation may request it under admission. Verify checkout identity and walk the relative path without following links, accepting only a regular file. Move it into quarantine outside the checkout on the same filesystem, hash the quarantined file, and unlink it only if its SHA-256 matches the confirmed digest; restore it on mismatch without overwriting an existing path. Preserve and report a quarantined file for recovery if restoration fails or the operation is interrupted. Never persist or reuse confirmation. Automatic triggers never pass or honor it, and bulk apply never carries discards. Discard grants no export credit and cannot bypass a keep reason.
 
 For each remaining evidence artifact verify a receipt from the configured evidence-store adapter. Bind the receipt to the repository and checkout identity, relative artifact path, SHA-256 digest of the current bytes, and a durable object reference outside the checkout. The adapter verifies that the object is available under its retention policy and has the same digest. Missing, unavailable, mismatched, or expired proof keeps the checkout. Revalidate proof after release, before removal.
