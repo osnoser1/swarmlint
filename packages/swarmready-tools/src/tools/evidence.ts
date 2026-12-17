@@ -27,11 +27,8 @@ export async function run(args: string[]): Promise<unknown> {
     const text = schedule(need("print-schedule"));
     return new ToolResult(text, text);
   }
-  const [{ createEvidenceStore }, { createCoreSensitivityPolicy }] = await Promise.all([
-    import("../evidence/index.ts"),
-    import("../evidence/guard/index.ts"),
-  ]);
-  const store = createEvidenceStore({ policy: createCoreSensitivityPolicy() });
+  const { createEvidenceStore } = await import("../evidence/index.ts");
+  const store = createEvidenceStore();
   const all = has("all");
   const selector = has("repo")
     ? need("repo")
