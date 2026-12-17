@@ -36,7 +36,7 @@
   "scripts": {
     "build": "node registry.ts && node build.ts --clean && tsrs -p tsconfig.build.json && node build.ts",
     "prepack": "pnpm run build",
-    "test:stress": "SWARMREADY_STRESS=1 node --test src/evidence/stress.process.test.ts",
+    "test:stress": "SWARMREADY_STRESS=1 node --import ../../tools/test-isolation.ts --test src/evidence/stress.process.test.ts",
     "check:native": "node registry.ts && node check-native.ts"
   },
   "devDependencies": {
