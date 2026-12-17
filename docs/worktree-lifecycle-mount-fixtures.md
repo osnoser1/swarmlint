@@ -1,10 +1,8 @@
 # Worktree mount re-exposure fixture inputs
 
-These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. In `foreign_fixtures`, compare each foreign table against the inspector-derived checkout identity; private-path verification and the private directory are explicit inputs. Stub filesystem state and process references as recorded; `Pass` means only this gate passes. `group` is an organizing label and does not change the verdict. Each fixture has an independent temporary process and mount source.
+These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. In `foreign_fixtures`, compare each foreign table against the inspector-derived checkout identity; private-path inputs exercise the separate other-UID process rule and never exempt a root from comparison. Stub filesystem state and process references as recorded; `Pass` means only this gate passes. `group` is an organizing label and does not change the verdict. Each fixture has an independent temporary process and mount source.
 
 When `checkout_lexical` and `private_dir_lexical` are present, start with those paths and resolve them using `fs.symlinks`. Check the result against `checkout` and the qualifying `private_dir` before comparing mounts. The mode, owner and ACL describe the candidate directory. Even a mode-0700 candidate fails verification if it lies outside the canonical checkout's ancestor chain. In that case expect `private_dir: null` and `private_verified: false`.
-
-The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspector`) or the foreign same-device entry (`foreign`) as unable to report ID mapping reliably. Otherwise field 6 reports mapping status.
 
 ```json
 {
@@ -1937,7 +1935,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y05",
-      "description": "systemd sandboxed service: namespace copy of / + PrivateTmp + ProtectHome",
+      "description": "Service namespace copies / with a different mount ID despite PrivateTmp and ProtectHome",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -1950,7 +1948,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
         "802 800 0:29 /systemd/inaccessible/dir /work rw - tmpfs tmpfs rw"
       ],
       "fs": null,
-      "expected": "Pass",
+      "expected": "Keep",
       "private_dir": "/work",
       "private_verified": true,
       "private_mode": "0700",
@@ -2064,7 +2062,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y15",
-      "description": "namespace root copy without verified private path",
+      "description": "Same-device root copy overlaps the checkout without a verified private path",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2107,7 +2105,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y17",
-      "description": "foreign root copy with an extended ACL",
+      "description": "Root copy overlaps the checkout regardless of an extended ACL",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2129,7 +2127,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y18",
-      "description": "foreign root copy with another owner",
+      "description": "Root copy overlaps the checkout regardless of directory ownership",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2151,7 +2149,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y19",
-      "description": "foreign root copy with an unreadable ACL",
+      "description": "Root copy overlaps the checkout regardless of ACL readability",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2275,7 +2273,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y25",
-      "description": "Private directory above btrfs checkout mount",
+      "description": "Top-level btrfs root overlaps the checkout subvolume",
       "inspector": [
         "43 1 259:2 / / rw shared:1 - ext4 /dev/nvme0n1p2 rw",
         "60 43 0:44 /@home /work/users rw shared:1 - btrfs /dev/nvme1n1p2 rw,subvol=/@home",
@@ -2293,7 +2291,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y26",
-      "description": "Identical table without privacy",
+      "description": "Identical table adds no distinct checkout mount ID without a private path",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2315,7 +2313,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y27",
-      "description": "Identical table with privacy",
+      "description": "Identical table adds no distinct checkout mount ID with a private path",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2553,7 +2551,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y38",
-      "description": "Canonical private target of /alias",
+      "description": "Root copy overlaps the canonical checkout reached through /alias",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2566,7 +2564,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
       "private_acl": "none",
       "private_mode": "0700",
       "foreign_table": ["800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw"],
-      "expected": "Pass",
+      "expected": "Keep",
       "fs": {
         "symlinks": {
           "/alias": "/work/users/u",
@@ -2603,7 +2601,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y40",
-      "description": "Other execute enabled",
+      "description": "Root copy overlaps the checkout regardless of other execute permission",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2664,7 +2662,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y43",
-      "description": "Idmapped sibling below private directory",
+      "description": "The root copy overlaps the checkout even though the idmapped sibling is disjoint",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2680,12 +2678,12 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
         "800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw",
         "911 800 259:2 /work/users/u/other /app rw,idmapped - ext4 /dev/nvme0n1p2 rw"
       ],
-      "expected": "Pass",
+      "expected": "Keep",
       "fs": null
     },
     {
       "id": "Y44",
-      "description": "Canonical private target with idmapped ancestor",
+      "description": "The root copy and the idmapped ancestor both overlap the canonical checkout",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2735,7 +2733,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y46",
-      "description": "Plain strict ancestor only",
+      "description": "Both the plain ancestor bind and the root copy overlap the checkout",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2751,12 +2749,12 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
         "800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw",
         "911 800 259:2 /work /app rw - ext4 /dev/nvme0n1p2 rw"
       ],
-      "expected": "Pass",
+      "expected": "Keep",
       "fs": null
     },
     {
       "id": "Y47",
-      "description": "Inspector checkout mount idmapped, plain foreign copy",
+      "description": "A plain foreign root copy overlaps the checkout on the same device as the idmapped inspector mount",
       "inspector": ["43 1 259:2 / / rw,idmapped,noatime shared:1 - ext4 /dev/nvme0n1p2 rw"],
       "checkout": "/work/users/u/repos/wt",
       "private_dir": "/work/users/u",
@@ -2770,7 +2768,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y48",
-      "description": "mapping status unknown on the foreign entry (stubbed)",
+      "description": "A plain bind of /work on a tmpfs container root includes the checkout",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2787,12 +2785,11 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
       "private_mode": "0700",
       "private_owner_matches": true,
       "private_acl": "none",
-      "expected": "Keep",
-      "mapping_unknown": "foreign"
+      "expected": "Keep"
     },
     {
       "id": "Y49",
-      "description": "mapping status unknown on the inspector checkout mount (stubbed)",
+      "description": "A bind of /work/users includes the checkout even at a different mountpoint",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -2801,7 +2798,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
       "checkout": "/work/users/u/repos/wt",
       "foreign_table": [
         "800 799 0:70 / / rw - tmpfs tmpfs rw",
-        "811 800 259:2 /work /app rw - ext4 /dev/nvme0n1p2 rw"
+        "811 800 259:2 /work/users /shared rw - ext4 /dev/nvme0n1p2 rw"
       ],
       "fs": null,
       "private_dir": "/work/users/u",
@@ -2809,8 +2806,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
       "private_mode": "0700",
       "private_owner_matches": true,
       "private_acl": "none",
-      "expected": "Keep",
-      "mapping_unknown": "inspector"
+      "expected": "Keep"
     },
     {
       "id": "Y50",
@@ -3031,7 +3027,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y59",
-      "description": "Overlay layer under the ancestor bind but outside the private directory",
+      "description": "The /work bind contains the checkout even though the overlay layer is disjoint",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -3053,11 +3049,11 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
       "private_mode": "0700",
       "private_owner_matches": true,
       "private_acl": "none",
-      "expected": "Pass"
+      "expected": "Keep"
     },
     {
       "id": "Y60",
-      "description": "Docker overlay root with host-coordinate layers on a different device and an unrelated ancestor bind",
+      "description": "The /work bind contains the checkout despite Docker layers on another device",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -3078,7 +3074,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
       "private_mode": "0700",
       "private_owner_matches": true,
       "private_acl": "none",
-      "expected": "Pass"
+      "expected": "Keep"
     },
     {
       "inspector": [
@@ -3196,7 +3192,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y66",
-      "description": "No foreign mount covers the lower layer and no root comparison is skipped",
+      "description": "No foreign mount covers the lower layer",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -3214,7 +3210,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y67",
-      "description": "Two unrelated top mounts cover the layer and no root comparison is skipped",
+      "description": "Two unrelated top mounts cover the layer",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -3237,7 +3233,7 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
     },
     {
       "id": "Y68",
-      "description": "The unique top mount hides the ancestor bind at the same mountpoint",
+      "description": "S1b: mount the overlay before covering /srv/data with tmpfs. The covered /work bind overlaps the checkout",
       "inspector": [
         "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
         "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
@@ -3256,7 +3252,166 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
       "private_mode": "0700",
       "private_owner_matches": true,
       "private_acl": "none",
-      "expected": "Pass"
+      "expected": "Keep"
+    },
+    {
+      "id": "Y69",
+      "description": "S1: overmount at the bind's mountpoint after the overlay (Y68 shape, EACCES path)",
+      "inspector": [
+        "9802 1 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9590 9802 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64"
+      ],
+      "checkout": "/t/work/users/u/repos/wt",
+      "private_dir": "/t/work/users/u",
+      "private_verified": true,
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "private_mode": "0700",
+      "foreign_table": [
+        "2941 2940 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9737 2941 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9739 2941 0:298 /work /root/work rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9742 2941 0:307 / /m_S1 rw,relatime - overlay overlay rw,lowerdir=/root/work/users/u/repos,upperdir=/s/S1/up,workdir=/s/S1/wk,uuid=on,xino=off,nouserxattr",
+        "9747 9739 0:373 / /root/work rw,relatime - tmpfs tmpfs rw,inode64"
+      ],
+      "expected": "Keep",
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      }
+    },
+    {
+      "id": "Y70",
+      "description": "S2: deeper overmount (/root/work/users) after the overlay",
+      "inspector": [
+        "9802 1 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9590 9802 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64"
+      ],
+      "checkout": "/t/work/users/u/repos/wt",
+      "private_dir": "/t/work/users/u",
+      "private_verified": true,
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "private_mode": "0700",
+      "foreign_table": [
+        "2941 2940 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9737 2941 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9739 2941 0:298 /work /root/work rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9742 2941 0:307 / /m_S2 rw,relatime - overlay overlay rw,lowerdir=/root/work/users/u/repos,upperdir=/s/S2/up,workdir=/s/S2/wk,uuid=on,xino=off,nouserxattr",
+        "9747 9739 0:373 / /root/work/users rw,relatime - tmpfs tmpfs rw,inode64"
+      ],
+      "expected": "Keep",
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      }
+    },
+    {
+      "id": "Y71",
+      "description": "S3: bind moved to /root/w2 after the overlay",
+      "inspector": [
+        "9802 1 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9590 9802 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64"
+      ],
+      "checkout": "/t/work/users/u/repos/wt",
+      "private_dir": "/t/work/users/u",
+      "private_verified": true,
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "private_mode": "0700",
+      "foreign_table": [
+        "2941 2940 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9737 2941 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9739 2941 0:298 /work /root/w2 rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9742 2941 0:307 / /m_S3 rw,relatime - overlay overlay rw,lowerdir=/root/work/users/u/repos,upperdir=/s/S3/up,workdir=/s/S3/wk,uuid=on,xino=off,nouserxattr"
+      ],
+      "expected": "Keep",
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      }
+    },
+    {
+      "id": "Y72",
+      "description": "S4: layer string /root/lnk4 is an absolute symlink to /root/work/users/u/repos (untraversable for the inspector)",
+      "inspector": [
+        "9802 1 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9590 9802 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64"
+      ],
+      "checkout": "/t/work/users/u/repos/wt",
+      "private_dir": "/t/work/users/u",
+      "private_verified": true,
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "private_mode": "0700",
+      "foreign_table": [
+        "2941 2940 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9737 2941 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9739 2941 0:298 /work /root/work rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9742 2941 0:307 / /m_S4 rw,relatime - overlay overlay rw,lowerdir=/root/lnk4,upperdir=/s/S4/up,workdir=/s/S4/wk,uuid=on,xino=off,nouserxattr"
+      ],
+      "expected": "Keep",
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      }
+    },
+    {
+      "id": "Y73",
+      "description": "S5: layer string /t/lnk5 on the checkout device is a symlink to the foreign-only /root/work/users/u/repos",
+      "inspector": [
+        "9802 1 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9590 9802 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64"
+      ],
+      "checkout": "/t/work/users/u/repos/wt",
+      "private_dir": "/t/work/users/u",
+      "private_verified": true,
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "private_mode": "0700",
+      "foreign_table": [
+        "2941 2940 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9737 2941 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9739 2941 0:298 /work /root/work rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9742 2941 0:307 / /m_S5 rw,relatime - overlay overlay rw,lowerdir=/t/lnk5,upperdir=/s/S5/up,workdir=/s/S5/wk,uuid=on,xino=off,nouserxattr"
+      ],
+      "expected": "Keep",
+      "fs": {
+        "symlinks": {
+          "/t/lnk5": "/root/work/users/u/repos"
+        },
+        "missing": [],
+        "eacces": ["/root"]
+      }
+    },
+    {
+      "id": "Y74",
+      "description": "S7: bind lazily unmounted after the overlay",
+      "inspector": [
+        "9802 1 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "9590 9802 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64"
+      ],
+      "checkout": "/t/work/users/u/repos/wt",
+      "private_dir": "/t/work/users/u",
+      "private_verified": true,
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "private_mode": "0700",
+      "foreign_table": [
+        "2941 2940 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "6866 2941 0:298 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "9672 2941 0:307 / /m_S7 rw,relatime - overlay overlay rw,lowerdir=/root/work/users/u/repos,upperdir=/s/S7/up,workdir=/s/S7/wk,uuid=on,xino=off,nouserxattr"
+      ],
+      "expected": "Keep",
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      }
     }
   ]
 }
