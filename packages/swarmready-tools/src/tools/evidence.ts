@@ -1,13 +1,7 @@
 import { parse, schema, usage } from "../evidence/cli-args.ts";
 import { openMetrics, schedule, snippet } from "../evidence/cli-print.ts";
 import { createCoreSensitivityPolicy } from "../evidence/guard/index.ts";
-import {
-  createEvidenceStore,
-  type PruneOptions,
-  type MaintenanceIssue,
-  type SizeOptions,
-  type PutOptions,
-} from "../evidence/index.ts";
+import type { MaintenanceIssue, PruneOptions, PutOptions, SizeOptions } from "../evidence/index.ts";
 import { ToolError, ToolResult } from "../shared/output.ts";
 
 export { schema };
@@ -32,6 +26,7 @@ export async function run(args: string[]): Promise<unknown> {
     const text = schedule(need("print-schedule"));
     return new ToolResult(text, text);
   }
+  const { createEvidenceStore } = await import("../evidence/index.ts");
   const store = createEvidenceStore({ policy: createCoreSensitivityPolicy() });
   const all = has("all");
   const selector = has("repo")

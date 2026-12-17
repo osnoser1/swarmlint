@@ -1,17 +1,23 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 import { runCommand } from "../../tools/git.ts";
 
 export function evidenceSmoke(bin: string, project: string): void {
+  const root = join(project, "evidence with % & '");
   const scope = ["--repo", "sample/project"];
-  function check(command: string, args: string[], status = 0, alias = false) {
+  function check<T = Record<string, unknown>>(
+    command: string,
+    args: string[],
+    status = 0,
+    alias = false,
+  ) {
     const result = runCommand(
       "env",
       [
-        "AGENT_EVIDENCE_ROOT=" + join(project, "evidence"),
-        "AGENT_EVIDENCE_CONFIG=" + join(project, "config.json"),
+        "AGENT_EVIDENCE_ROOT=" + root,
+        "AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1",
         ...(alias ? [bin + "-evidence"] : [bin, "evidence"]),
         command,
         ...args,
@@ -28,7 +34,7 @@ export function evidenceSmoke(bin: string, project: string): void {
       command: string;
       warnings: unknown[];
       error: null | { code: string; message: string; nextAction: string };
-      data: null | Record<string, unknown>;
+      data: null | T;
     };
     assert.deepEqual(Object.keys(output).sort(), [
       "command",
@@ -55,6 +61,29 @@ export function evidenceSmoke(bin: string, project: string): void {
   assert.equal(
     check("put", [...scope, ".env", "--producer", "test"], 1).error?.code,
     "EVIDENCE_RESTRICTED",
+  );
+  const subdir = join(project, "base");
+  mkdirSync(subdir);
+  for (const [path, base] of [
+    ["missing.txt", project],
+    ["missing-parent/result.txt", project],
+    [join(project, file), subdir],
+  ] as const) {
+    const missing = check("put", [...scope, path, "--base", base, "--producer", "test"], 1);
+    assert.equal(missing.error?.code, "EVIDENCE_INVALID_INPUT");
+    assert.equal(
+      missing.error.nextAction,
+      "Pass existing regular files inside " + resolve(base) + ".",
+    );
+  }
+  assert.match(
+    check("put", [...scope, file, "--max-bytes", "1", "--producer", "test"], 1).error?.nextAction ??
+      "",
+    /--max-bytes/u,
+  );
+  assert.match(
+    check("list", ["--worktree", join(project, "missing")], 2).error?.nextAction ?? "",
+    /--repo/u,
   );
   const put = check(
     "put",
@@ -101,6 +130,10 @@ export function evidenceSmoke(bin: string, project: string): void {
   const pinId = pin.data?.pinId;
   assert.ok(typeof pinId === "string");
   assert.equal(check("unpin", [...scope, pinId]).data?.pinId, pinId);
+  assert.match(
+    check("unpin", [...scope, pinId], 1).error?.nextAction ?? "",
+    /swarmready evidence verify/u,
+  );
   assert.equal(check("size", [...scope, "--refresh", "--by-producer"]).data?.runs, 1);
   assert.ok(Array.isArray(check("metrics", ["--all"]).data?.samples));
   const failure = check("prune", [...scope, "--resolver-cmd", '["false"]']);
@@ -114,9 +147,28 @@ export function evidenceSmoke(bin: string, project: string): void {
     assert.ok(host.data);
     assert.equal((host.data.repos as { applied: boolean }[])[0]?.applied, true);
   }
-  for (const kind of ["cron", "systemd", "launchd"])
-    assert.match(JSON.stringify(check("prune", ["--print-schedule", kind]).data), /prune/u);
-  assert.match(JSON.stringify(check("init", ["--print-agents-md"]).data), /agent-evidence/u);
+  const cron = check<string>("prune", ["--print-schedule", "cron"]).data;
+  assert.ok(typeof cron === "string" && cron.startsWith("17 * * * * AGENT_EVIDENCE_ROOT="));
+  assert.ok(!cron.includes("%"));
+  const scheduled = runCommand(
+    "env",
+    ["-i", "PATH=/usr/bin:/bin", "sh", "-c", cron.slice("17 * * * * ".length)],
+    dirname(project),
+  );
+  assert.equal(scheduled.status, 0, scheduled.stdout + scheduled.stderr);
+  assert.match(scheduled.stdout, /sample\/project, applied/u);
+  assert.match(
+    check<string>("prune", ["--print-schedule", "systemd"]).data ?? "",
+    /Environment="AGENT_EVIDENCE_ROOT=.*evidence with %% & '/u,
+  );
+  assert.match(
+    check<string>("prune", ["--print-schedule", "launchd"]).data ?? "",
+    /<key>EnvironmentVariables<\/key><dict><key>AGENT_EVIDENCE_ROOT<\/key><string>.*evidence with % &amp; '/u,
+  );
+  assert.match(
+    check<string>("init", ["--print-agents-md"]).data ?? "",
+    /node_modules\/@swarm-ax\/swarmready-tools\/skills\/agent-evidence\/SKILL\.md/u,
+  );
   assert.ok(Array.isArray(check("schema", []).data?.commands));
   check("put", [...scope, file, "--producer", "test"]);
   const cursor = check("list", [...scope, "--limit", "1"]).data?.nextCursor;

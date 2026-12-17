@@ -218,7 +218,7 @@ export function remoteKey(remote: string): string | undefined {
     refuse(
       "EVIDENCE_USAGE",
       "Origin URL has no representable repository key.",
-      'Open the repo by explicit key, for example openRepo("<host>/<owner>/<repo>").',
+      'Select a repository with --repo <host>/<owner>/<repo> or openRepo("<host>/<owner>/<repo>").',
     );
   return key;
 }
@@ -230,7 +230,7 @@ function checkout(worktree: string) {
     return refuse(
       "EVIDENCE_USAGE",
       "Cannot resolve a Git checkout at " + worktree + ".",
-      'Pass a path inside a checkout with a commit, or openRepo("<host>/<owner>/<repo>").',
+      'Pass a path inside a checkout with a commit, or select the repository with --repo <host>/<owner>/<repo> or openRepo("<host>/<owner>/<repo>").',
     );
   }
 }

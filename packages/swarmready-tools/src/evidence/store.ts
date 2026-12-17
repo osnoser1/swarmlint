@@ -128,7 +128,10 @@ function validate(state: State, options: PutOptions, paths: string[] | undefined
     limit < 0 ||
     limit > ceiling
   )
-    usage("Invalid run limit.", "Set maxBytes to nonnegative integer bytes within the ceiling.");
+    usage(
+      "Invalid run limit.",
+      "Set --max-bytes (API: maxBytes) to nonnegative integer bytes within the ceiling.",
+    );
   if (paths?.length === 0) usage("No input files.", "Supply at least one regular file.");
   return { limit, changeRequest, metadata, producer, pin, approvalReason };
 }

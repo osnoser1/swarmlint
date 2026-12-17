@@ -129,7 +129,7 @@ export async function unpin(ctx: Context, pinId: string, key?: string): Promise<
       refuse(
         "EVIDENCE_PIN_NOT_FOUND",
         "Pin " + pinId + " is absent.",
-        "Use an active pin ID returned by verifyRef.",
+        "Use an active pin ID from swarmready evidence pin or the pin or verifyRef API. Check the run with swarmready evidence verify (API: verify) before creating a replacement pin.",
       );
     if (!validPin(p) || p.pinId !== pinId) invalidRecord(path, ctx.base);
     if (r) r.plan(result);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { runCommand } from "../../../tools/git.ts";
-import { pruneEntry } from "./evidence/accounting.ts";
+import { pruneEntry } from "./evidence/prune-entry.ts";
 import { toolError } from "./main.ts";
 import { gitContext, ToolError } from "./shared/index.ts";
 import { codes } from "./tools/evidence.ts";

@@ -2,12 +2,12 @@ import { Buffer } from "node:buffer";
 import { existsSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { pruneEntry } from "./src/evidence/accounting.ts";
 import {
   composePolicies,
   createCoreSensitivityPolicy,
   createSensitivityPolicy,
 } from "./src/evidence/guard/index.ts";
+import { pruneEntry } from "./src/evidence/prune-entry.ts";
 import {
   atomicWrite,
   fingerprint,

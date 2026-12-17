@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { writeRecord, isTimestamp, ToolError, uuidv7 } from "../shared/index.ts";
 import { detached } from "../shared/process.ts";
 import { flush, present, subdir } from "./layout.ts";
+import { pruneEntry } from "./prune-entry.ts";
 import { record, invalidRecord } from "./records.ts";
 import { locked, RUN_ID, STAGE } from "./reservation.ts";
 import type { EvidenceWarning, StoreConfig } from "./types.ts";
@@ -496,12 +497,4 @@ export function usage(
     "Accounting changed repeatedly.",
     "Retry after the maintenance pass completes.",
   );
-}
-
-// scriptc sets argv[0] to its runtime name and execPath to the real binary,
-// including when invoked through the evidence alias.
-export function pruneEntry(runtime = process.argv[0], executable = process.execPath): string[] {
-  return runtime === "scriptc"
-    ? [executable]
-    : [executable, resolve(import.meta.dirname, "..", "cli.js")];
 }

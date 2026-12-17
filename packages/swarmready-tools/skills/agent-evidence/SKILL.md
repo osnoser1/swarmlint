@@ -9,10 +9,11 @@ Save results that another run needs to verify a claim. Keep caches and intermedi
 
 Run these commands from the source checkout. Replace the example paths, change request and IDs with the actual values. Check `ok` and `warnings` on every response. On failure, follow [recovery](references/recovery.md) for the returned `error.code`.
 
-1. Save the input and keep the returned `data.runId` and `data.manifest`.
+1. Save the input and keep the response for linking and citation. Set `capture_key` to a unique key for this capture and reuse it on retries.
 
    ```sh
-   swarmready evidence put results/log.txt --producer integration-test --json
+   swarmready evidence put results/log.txt --producer integration-test --idempotency-key "$capture_key" --json > put.json
+   run=$(jq -r .data.runId put.json)
    ```
 
 2. When the change request exists, link the run. If you already have its ID at capture time, add `--cr pr-42` to `put` instead.

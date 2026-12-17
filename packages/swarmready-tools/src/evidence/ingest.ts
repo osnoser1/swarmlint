@@ -130,7 +130,7 @@ function read(
         refuse(
           "EVIDENCE_RUN_TOO_LARGE",
           "Run exceeds the byte cap.",
-          "Reduce the input or set maxBytes within the configured ceiling.",
+          "Reduce the input or set --max-bytes (API: maxBytes) within the configured ceiling.",
         );
       consume(buffer.subarray(0, n));
     }
@@ -173,8 +173,7 @@ function inside(path: string, parent: string) {
   return path === parent || path.startsWith(parent === "/" ? "/" : parent + "/");
 }
 
-function directory(path: string): Dir {
-  const info = lstatSync(path, { bigint: true });
+function directory(path: string, info = lstatSync(path, { bigint: true })): Dir {
   if (!info.isDirectory()) unsafe(path);
   return { path, dev: info.dev, ino: info.ino };
 }
@@ -195,10 +194,17 @@ export async function importFiles(
   let remaining = limit;
   const sources = new Map<string, string>();
   const staging = resolve(dir);
+  const nextAction = "Pass existing regular files inside " + base + ".";
+  function inputInfo(path: string) {
+    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!info)
+      refuse("EVIDENCE_INVALID_INPUT", "Missing input " + relative(real, path) + ".", nextAction);
+    return info;
+  }
   async function visit(path: string, key: string, chain: readonly Dir[]) {
     await hooks.checkpoint?.("import");
     checkChain(chain);
-    const info = lstatSync(path, { bigint: true });
+    const info = inputInfo(path);
     if (info.isDirectory()) {
       if (inside(staging, path)) unsafe(path);
       const next = [...chain, { path, dev: info.dev, ino: info.ino }];
@@ -231,16 +237,12 @@ export async function importFiles(
       (candidate) => candidate !== ".." && !candidate.startsWith("../") && !isAbsolute(candidate),
     );
     if (key === undefined)
-      refuse(
-        "EVIDENCE_INVALID_INPUT",
-        "Input outside base: " + path + ".",
-        "Pass paths inside " + base + ", or set base to a directory that contains them.",
-      );
+      refuse("EVIDENCE_INVALID_INPUT", "Input outside base: " + path + ".", nextAction);
     const chain = [top];
     let parent = real;
     for (const segment of key.split("/").slice(0, -1)) {
       parent = join(parent, segment);
-      chain.push(directory(parent));
+      chain.push(directory(parent, inputInfo(parent)));
     }
     checkChain(chain);
     await visit(key === "" ? real : join(real, key), key, chain);
@@ -257,7 +259,7 @@ export function realBase(base: string): string {
     return refuse(
       "EVIDENCE_INVALID_INPUT",
       "Missing put base " + base + ".",
-      "Set base to an existing directory that contains the inputs.",
+      "Set --base (API: base) to an existing directory that contains the inputs.",
     );
   }
   directory(real);
