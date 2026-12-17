@@ -23,8 +23,9 @@ known network filesystems are refused. Close every writer before the
 which defaults to the selected worktree or the current directory, and refuses
 inputs outside it. The copy walks the real path of `base` and refuses a source
 directory that changes while it runs. Directories recurse and overlapping paths
-are refused. The policy sees each stored path and, for a put, each real source
-path.
+are refused. Consumer path rules see each stored key relative to the put base
+or producer directory. The core guard and optional `inspectSourcePath`
+callbacks also check the absolute real source path of put inputs.
 
 Use `query` to page through indexed summaries and `findRefs` to locate a
 worktree-relative input. Save a ref and call `verifyRef` on the repo handle
@@ -34,9 +35,10 @@ the run and `extract` for writable copies outside the store.
 Read operations report storage failures as `ToolError` with an `EVIDENCE_*`
 code and a `nextAction`. Producer errors can propagate unchanged. Writes can
 surface shared errors such as `UNREADABLE_RECORD` or `UNSUPPORTED_RECORD`.
-Policy refusals use `EVIDENCE_RESTRICTED` and name the policy's
-alternative. Only a put that names one regular file also gets the reviewed
-`--allow-sensitive` command.
+Policy refusals use `EVIDENCE_RESTRICTED` and give the rule's recovery guidance
+where available. The fallback is to submit a sanitized copy or omit the file.
+A manual single-file override requires the owner's explicit approval for that
+specific file. Cite the approval in the reason recorded in the manifest.
 
 The core sensitivity guard exempts database URI passwords whose entire value
 is a `<...>` documentation placeholder or a `${NAME}` reference, with `NAME`

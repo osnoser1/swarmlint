@@ -55,7 +55,11 @@ try {
   assert.match(fromNode.stdout, /^refused policy EVIDENCE_RESTRICTED probe$/mu);
   assert.match(
     fromNode.stdout,
-    /^runner .*"command":"probe evidence put".*"code":"EVIDENCE_RESTRICTED".*probe evidence put.*"exitCode":1/mu,
+    /^runner a .*"command":"probe evidence put".*"code":"EVIDENCE_RESTRICTED".*"nextAction":"Submit a sanitized copy or omit the file\. Don't submit customer data\.".*"exitCode":1/mu,
+  );
+  assert.match(
+    fromNode.stdout,
+    /^runner b .*"code":"EVIDENCE_RESTRICTED".*"message":"Sensitive evidence refused: b \(consumer\)\.".*"nextAction":"Submit a sanitized copy or omit the file\.".*"exitCode":1/mu,
   );
   const compiled = runCommand(configProbe, [data], cwd);
   assert.deepEqual(
@@ -71,6 +75,8 @@ try {
     assert.match(result.stderr, /^USAGE [^\r\n]*swarmready worktree inventory[^\r\n]*\n$/u);
   }
   if (process.platform === "linux") {
+    run(process.execPath, ["native-probe.ts", "observer-fds"]);
+    run(probe, ["observer-fds"]);
     const repo = join(dir, "repo");
     const topic = join(dir, "topic");
     run("git", ["init", "-q", "-b", "main", repo]);

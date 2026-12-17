@@ -3,20 +3,12 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { dirname, join, resolve } from "node:path";
 
 import { runCommand } from "../../tools/git.ts";
+import { assertInside } from "../../tools/path-identity.ts";
 import type { CommittedRun } from "./src/evidence/index.ts";
 
-export function evidenceSmoke(bin: string, project: string): void {
-  const root = join(project, "evidence with % & '");
-  const config = join(project, "config", "config.json");
-  mkdirSync(dirname(config), { mode: 0o700 });
-  const evidenceEnv = ["AGENT_EVIDENCE_ROOT=" + root, "AGENT_EVIDENCE_CONFIG=" + config];
-  writeFileSync(
-    config,
-    JSON.stringify({ schemaVersion: 1, sensitivity: { blockedPathGlobs: ["blocked.txt"] } }),
-    { mode: 0o600 },
-  );
-  const scope = ["--repo", "sample/project"];
-  function check<T = Record<string, unknown>>(
+// Each call runs one evidence command with storeEnv and asserts the JSON envelope.
+function checker(bin: string, project: string, evidenceEnv: string[]) {
+  return function check<T = Record<string, unknown>>(
     command: string,
     args: string[],
     status = 0,
@@ -65,13 +57,82 @@ export function evidenceSmoke(bin: string, project: string): void {
       if (status === 2) assert.equal(output.error.code, "EVIDENCE_USAGE");
     }
     return output;
-  }
+  };
+}
+type Check = ReturnType<typeof checker>;
+
+function checkCron(check: Check, project: string, storeEnv: string[]) {
+  const cron = check<string>("prune", ["--print-schedule", "cron"], 0, false, storeEnv).data;
+  assert.ok(typeof cron === "string" && cron.startsWith("17 * * * * AGENT_EVIDENCE_ROOT="));
+  assert.ok(!cron.includes("%"));
+  const scheduled = runCommand(
+    "env",
+    [
+      "-i",
+      "PATH=/usr/bin:/bin",
+      "HOME=" + join(project, "scheduler-home"),
+      "sh",
+      "-c",
+      cron.slice("17 * * * * ".length),
+    ],
+    dirname(project),
+  );
+  assert.equal(scheduled.status, 0, scheduled.stdout + scheduled.stderr);
+  assert.match(scheduled.stdout, /sample\/project, applied/u);
+}
+
+// Only the state directory varies here. Keep the fixture config and a private
+// XDG_CONFIG_HOME so a caller's config can never redirect this put. The
+// project must contain result.txt. Returns the store environment it used.
+export function evidenceSmokeXdg(bin: string, project: string, config: string): string[] {
+  const check = checker(bin, project, []);
+  const state = join(project, "xdg-state");
+  const xdgEnv = [
+    "-u",
+    "AGENT_EVIDENCE_ROOT",
+    "AGENT_EVIDENCE_CONFIG=" + config,
+    "XDG_CONFIG_HOME=" + join(project, "xdg-config"),
+    "XDG_STATE_HOME=" + state,
+  ];
+  const put = check<CommittedRun>(
+    "put",
+    ["--repo", "sample/project", "result.txt", "--producer", "test"],
+    0,
+    false,
+    xdgEnv,
+  );
+  assert.ok(put.data);
+  assertInside(put.data.directory, join(state, "agent-evidence"));
+  return xdgEnv;
+}
+
+export function evidenceSmoke(bin: string, project: string): void {
+  const root = join(project, "evidence with % & '");
+  const config = join(project, "config", "config.json");
+  mkdirSync(dirname(config), { mode: 0o700 });
+  const evidenceEnv = ["AGENT_EVIDENCE_ROOT=" + root, "AGENT_EVIDENCE_CONFIG=" + config];
+  writeFileSync(
+    config,
+    JSON.stringify({ schemaVersion: 1, sensitivity: { blockedPathGlobs: ["blocked.txt"] } }),
+    { mode: 0o600 },
+  );
+  const scope = ["--repo", "sample/project"];
+  const check = checker(bin, project, evidenceEnv);
   const file = "result.txt";
   writeFileSync(join(project, file), "verified");
   writeFileSync(join(project, ".env"), "fixture");
   assert.equal(
     check("put", [...scope, ".env", "--producer", "test"], 1).error?.code,
     "EVIDENCE_RESTRICTED",
+  );
+  const secrets = join(project, ".secrets");
+  mkdirSync(secrets);
+  writeFileSync(join(secrets, file), "fixture");
+  const sourceRefusal = check("put", [...scope, "--base", secrets, file, "--producer", "test"], 1);
+  assert.equal(sourceRefusal.error?.code, "EVIDENCE_RESTRICTED");
+  assert.equal(
+    sourceRefusal.error.nextAction,
+    "Drop the file from the submission or keep it ephemeral in the worktree.",
   );
   writeFileSync(join(project, "blocked.txt"), "fixture");
   assert.equal(
@@ -103,7 +164,10 @@ export function evidenceSmoke(bin: string, project: string): void {
     [...scope, ".env", file, "--producer", "test", "--allow-sensitive", "--reason", "test"],
     2,
   );
-  assert.match(approval.error?.nextAction ?? "", /--reason/u);
+  assert.match(
+    approval.error?.nextAction ?? "",
+    /--reason.*citing the owner's explicit approval for that file/u,
+  );
 
   function unreadable(path: string) {
     const result = check("put", [...scope, path, "--producer", "test"], 1);
@@ -194,29 +258,8 @@ export function evidenceSmoke(bin: string, project: string): void {
     assert.ok(host.data);
     assert.equal((host.data.repos as { applied: boolean }[])[0]?.applied, true);
   }
-  function checkCron(storeEnv: string[]) {
-    const cron = check<string>("prune", ["--print-schedule", "cron"], 0, false, storeEnv).data;
-    assert.ok(typeof cron === "string" && cron.startsWith("17 * * * * AGENT_EVIDENCE_ROOT="));
-    assert.ok(!cron.includes("%"));
-    const scheduled = runCommand(
-      "env",
-      [
-        "-i",
-        "PATH=/usr/bin:/bin",
-        "HOME=" + join(project, "scheduler-home"),
-        "sh",
-        "-c",
-        cron.slice("17 * * * * ".length),
-      ],
-      dirname(project),
-    );
-    assert.equal(scheduled.status, 0, scheduled.stdout + scheduled.stderr);
-    assert.match(scheduled.stdout, /sample\/project, applied/u);
-  }
-  checkCron(evidenceEnv);
-  const xdgEnv = ["-u", "AGENT_EVIDENCE_ROOT", "XDG_STATE_HOME=" + join(project, "xdg-state")];
-  check("put", [...scope, file, "--producer", "test"], 0, false, xdgEnv);
-  checkCron(xdgEnv);
+  checkCron(check, project, evidenceEnv);
+  checkCron(check, project, evidenceSmokeXdg(bin, project, config));
   assert.match(
     check<string>("prune", ["--print-schedule", "systemd"]).data ?? "",
     /Environment="AGENT_EVIDENCE_ROOT=.*evidence with %% & '/u,

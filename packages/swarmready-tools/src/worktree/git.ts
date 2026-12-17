@@ -238,22 +238,44 @@ function readGit(
 const groups = new Set<number>();
 
 function killGroup(pid: number) {
-  if (!groups.delete(pid)) return;
+  if (!groups.delete(pid)) return false;
   try {
     process.kill(-pid, "SIGKILL");
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    return false;
   }
 }
 
 function killGroups() {
-  for (const pid of groups) killGroup(pid);
+  for (const pid of groups) {
+    try {
+      killGroup(pid);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+      console.error(
+        "Process group " + pid + " survived (" + code + "). Stop it with: kill -KILL -- -" + pid,
+      );
+    }
+  }
 }
 
-// The CLI owns signal handling. Importing the inventory library installs none.
+// Concurrent observers and the CLI share one set of handlers.
+let protections = 0;
+let uninstall: () => void;
 // SIGHUP arrives when the terminal or SSH session closes. A transport has no
 // deadline of its own once the CLI is gone.
 export function protectTransports(): () => void {
+  if (protections++ === 0) uninstall = installHandlers();
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    if (--protections === 0) uninstall();
+  };
+}
+function installHandlers() {
   const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
     function stop() {
       killGroups();
@@ -414,22 +436,33 @@ export function observe(
   };
 }
 
-// Only the pass supervisor owns this child's lifetime and stdout.
 export function launchObserver(
   executable: ResolvedProgram,
   args: string[],
   output: number | "pipe",
-): ChildProcess {
+  input = false,
+  rejectStderr = false,
+): { child: ChildProcess; stop: () => boolean } {
+  const path = programPath(executable);
   const env = { LC_ALL: "C", PATH: inspectionPath };
-  if (output === "pipe")
-    return spawn(programPath(executable), args, {
+  // scriptc requires literal stdin and stderr slots.
+  let child: ChildProcess;
+  if (output !== "pipe")
+    child = spawn(path, args, {
       cwd: "/",
       env,
-      stdio: ["ignore", "pipe", "ignore"],
+      detached: true,
+      stdio: ["ignore", output, "ignore"],
     });
-  return spawn(programPath(executable), args, {
-    cwd: "/",
-    env,
-    stdio: ["ignore", output, "ignore"],
-  });
+  else if (input) {
+    child = rejectStderr
+      ? spawn(path, args, { cwd: "/", env, detached: true, stdio: ["pipe", "pipe", "pipe"] })
+      : spawn(path, args, { cwd: "/", env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+  } else
+    child = rejectStderr
+      ? spawn(path, args, { cwd: "/", env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn(path, args, { cwd: "/", env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  const pid = child.pid;
+  if (pid !== undefined && pid > 1) groups.add(pid);
+  return { child, stop: () => pid !== undefined && killGroup(pid) };
 }
