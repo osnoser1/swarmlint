@@ -115,6 +115,15 @@ const shapes: [string, Shape, Verdict][] = [
     "used",
   ],
   [
+    "mount at a sibling prefix of the checkout path",
+    {
+      own: tmpfs("40", "10", "0:60", "/ck") + ext4("50", "10", "8:1", "/ck2/wt/sub", "/app"),
+      cwd: "/app",
+      target: "/ck2/wt",
+    },
+    "used",
+  ],
+  [
     "mount --move lists the top mount before the mount it covers",
     {
       own:
