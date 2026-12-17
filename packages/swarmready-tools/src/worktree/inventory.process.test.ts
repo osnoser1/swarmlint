@@ -22,6 +22,7 @@ import { test, type TestContext } from "node:test";
 import { execFileSync, inspectGit } from "../test/worktree-process.ts";
 import { gates } from "./gates.generated.ts";
 import { gate as treeWalk } from "./gates/tree-walk.ts";
+import { gitProgram } from "./git-program.ts";
 import { inventory } from "./inventory.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -167,7 +168,9 @@ void test("WL-registered-path-symlink", async (t) => {
   // Both spellings reach one physical checkout and one admin directory.
   const { classifyAll, lookupIdentities } = await import("./identity-batch.ts");
   const common = join(repo, ".git");
-  const { rows: spellings } = classifyAll([topic, target], common, lookupIdentities);
+  const { rows: spellings } = classifyAll([topic, target], common, (data) =>
+    lookupIdentities(data, gitProgram() ?? null),
+  );
   assert.equal(spellings.length, 2);
   for (const row of spellings) assert.deepEqual(row, spellings[0]);
   assert.equal(spellings[0]?.target, target);
@@ -466,7 +469,7 @@ void test("WL-unreadable-git-identity fails discovery when the listing loses one
     patterns: [],
     identityLookup: (data: string[]) => {
       lookups++;
-      return lookupIdentities(data);
+      return lookupIdentities(data, gitProgram() ?? null);
     },
   };
   await inventory(options);

@@ -91,12 +91,26 @@
               },
               {
                 "name": "node:module",
-                "importNames": ["createRequire"],
                 "message": "Use the resolved-program launchers in worktree/git.ts."
               },
               {
                 "name": "module",
-                "importNames": ["createRequire"],
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "node:worker_threads",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "worker_threads",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "node:vm",
+                "message": "Use the resolved-program launchers in worktree/git.ts."
+              },
+              {
+                "name": "vm",
                 "message": "Use the resolved-program launchers in worktree/git.ts."
               },
               {

@@ -7,8 +7,40 @@ import { parseSync, Visitor, type Node } from "oxc-parser";
 import { repositoryRoot, runCommand } from "../git.ts";
 
 const src = "packages/swarmready-tools/src";
+const blocked = new Set(["module", "worker_threads", "vm"]);
 const launcher = "worktree/git.ts";
 const loaders = new Set(["createRequire", "getBuiltinModule", "binding", "Bun"]);
+
+// A consumer may use launch results, but must not expose the launcher
+// itself or a function that forwards its result unchanged.
+function forwards(node: Node | null, names: Set<string>): boolean {
+  if (!node) return false;
+  switch (node.type) {
+    case "Identifier":
+      return names.has(node.name);
+    case "MemberExpression":
+      return node.object.type !== "CallExpression" && forwards(node.object, names);
+    case "ObjectExpression":
+      return node.properties.some((p) =>
+        forwards(p.type === "SpreadElement" ? p.argument : p.value, names),
+      );
+    case "ArrowFunctionExpression":
+    case "FunctionExpression":
+    case "FunctionDeclaration":
+      return forwards(node.body, names);
+    case "BlockStatement":
+      return node.body.some((s) => s.type === "ReturnStatement" && forwards(s.argument, names));
+    case "AwaitExpression":
+      return forwards(node.argument, names);
+    case "CallExpression":
+      return forwards(node.callee, names);
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+      return forwards(node.expression, names);
+    default:
+      return false;
+  }
+}
 
 // Follow local imports, including barrels outside worktree/. The parser links
 // named imports exported under a different name back to their source module.
@@ -26,6 +58,9 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     const imports = new Set<string>();
     dependencies.set(file, imports);
     const launchers = new Set<string>();
+    const handles = new Set<string>();
+    const selectors = new Set(["gitProgram"]);
+    let selected = file !== "worktree/inventory.ts";
     function dependency(name: string, start: number, exported: boolean) {
       const target = name.startsWith(".")
         ? fileURLToPath(new URL(name, "file:///" + file)).slice(1)
@@ -35,6 +70,8 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       if (exported && spawn) report(file, source, start);
       else if (
         (child && file !== launcher) ||
+        blocked.has(target.replace(/^node:/u, "")) ||
+        target === "tools/git.ts" ||
         target.startsWith("test/") ||
         target.endsWith(".test.ts") ||
         target === "shared/process.ts" ||
@@ -44,9 +81,30 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       else if (files.has(target)) imports.add(target);
       return spawn;
     }
-    for (const { moduleRequest, entries } of parsed.module.staticImports)
-      if (dependency(moduleRequest.value, moduleRequest.start, false))
-        for (const entry of entries) launchers.add(entry.localName.value);
+    for (const { moduleRequest, entries } of parsed.module.staticImports) {
+      const spawn = dependency(moduleRequest.value, moduleRequest.start, false);
+      for (const { localName, importName } of entries) {
+        if (spawn) launchers.add(localName.value);
+        if (importName.name === "ResolvedProgram") handles.add(localName.value);
+        if (importName.name === "gitProgram") selectors.add(localName.value);
+      }
+    }
+    if (file !== launcher && launchers.size > 0) {
+      for (const statement of parsed.program.body) {
+        if (
+          statement.type === "ExportDefaultDeclaration" &&
+          forwards(statement.declaration, launchers)
+        )
+          report(file, source, statement.start);
+        const decl =
+          statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+        if (decl?.type === "VariableDeclaration") {
+          for (const { id, init } of decl.declarations)
+            if (id.type === "Identifier" && forwards(init, launchers)) launchers.add(id.name);
+        } else if (decl?.type === "FunctionDeclaration" && decl.id && forwards(decl, launchers))
+          launchers.add(decl.id.name);
+      }
+    }
     for (const { entries } of parsed.module.staticExports)
       for (const { moduleRequest, localName, start } of entries)
         if (moduleRequest) dependency(moduleRequest.value, moduleRequest.start, true);
@@ -72,11 +130,30 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       Property({ key }) {
         checkKey(key);
       },
-      TSAsExpression({ typeAnnotation: type }) {
+      CallExpression({ callee, start }) {
         if (
-          type.type === "TSTypeReference" &&
-          type.typeName.type === "Identifier" &&
-          type.typeName.name === "ResolvedProgram"
+          (callee.type === "Identifier" && selectors.has(callee.name)) ||
+          (callee.type === "MemberExpression" &&
+            callee.property.type === "Identifier" &&
+            callee.property.name === "gitProgram")
+        ) {
+          if (selected)
+            report(
+              file,
+              source,
+              start,
+              "Select Git once in worktree/inventory.ts and pass the selected handle.",
+            );
+          selected = true;
+        }
+      },
+      TSAsExpression({ typeAnnotation: type }) {
+        if (type.type === "TSNeverKeyword") offsets.add(type.start);
+        if (type.type !== "TSTypeReference") return;
+        const name = type.typeName.type === "TSQualifiedName" ? type.typeName.right : type.typeName;
+        if (
+          name.type === "Identifier" &&
+          (name.name === "ResolvedProgram" || handles.has(name.name))
         )
           offsets.add(type.start);
       },
@@ -86,11 +163,14 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     for (const target of dependencies.get(file) ?? []) reachable.add(target);
     for (const start of reports.get(file) ?? []) report(file, files.get(file) ?? "", start);
   }
-  function report(file: string, source: string, start: number) {
+  function report(
+    file: string,
+    source: string,
+    start: number,
+    message = "Import launchers directly from worktree/git.ts and pass resolver-issued programs.",
+  ) {
     const line = source.slice(0, start).split("\n").length;
-    problems.add(
-      `${src}/${file}:${line}: swarmready-lint(worktree-program): Import launchers directly from worktree/git.ts and pass resolver-issued programs.`,
-    );
+    problems.add(`${src}/${file}:${line}: swarmready-lint(worktree-program): ${message}`);
   }
   return [...problems].sort();
 }

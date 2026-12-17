@@ -207,6 +207,11 @@ void test("WL-unreadable-git-identity keeps the selected Git for sparse index an
     assert.match(calls, /sparse-checkout check-rules/u);
     assert.match(calls, /config --null --name-only --list/u);
     assert.match(calls, /ls-remote --refs/u);
+    assert.ok(
+      calls.includes(
+        shellQuote(programPath(selected)) + " -c credential.interactive=false credential fill",
+      ),
+    );
     assert.throws(() => readFileSync(join(second, "calls")), { code: "ENOENT" });
   } finally {
     process.env.PATH = original;
@@ -1496,4 +1501,8 @@ void test("a cast cannot issue a Git program", () => {
 void test("copying a resolved program does not copy its registration", () => {
   const copy = { ...requireProgram(gitProgram()) };
   assert.throws(() => readWithProgram(copy, "/", ["--version"]), /resolver-issued/u);
+});
+
+void test("resolver freezes the issued handle", () => {
+  assert.ok(Object.isFrozen(requireProgram(gitProgram())));
 });

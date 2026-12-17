@@ -1,10 +1,8 @@
 import { shellQuote } from "../shared/output.ts";
-import { gitProgram, nodeProgram } from "./git-program.ts";
+import { nodeProgram, type ResolvedProgram } from "./git-program.ts";
 import { superviseIdentity } from "./git.ts";
 import { worker } from "./identity-worker.ts";
 import type { Registration } from "./registrations.ts";
-
-export { gitProgram } from "./git-program.ts";
 
 export type Answer =
   | { kind: "found"; target: string; admin: string; dev: string; ino: string }
@@ -141,7 +139,7 @@ export function parseBatch(
   return { ok: false, open };
 }
 
-export function lookupIdentities(data: string[], git = gitProgram() ?? null): Transport {
+export function lookupIdentities(data: string[], git: ResolvedProgram | null): Transport {
   const node = nodeProgram();
   if (node !== undefined && git !== null) {
     const result = superviseIdentity(node, git, worker, data);
@@ -209,7 +207,7 @@ export function resolveIdentities(
   entries: readonly Registration[],
   common: string,
   gitRepo: string,
-  lookup: Lookup = lookupIdentities,
+  lookup: Lookup,
 ): { targets: (string | undefined)[]; shared: boolean[]; identities: Identity[] } {
   const result = classifyAll(
     entries.map((entry) => entry.raw),
