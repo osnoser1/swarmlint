@@ -2,8 +2,13 @@ name: Tools release
 on:
   push:
     tags: ["tools-v*"]
+  merge_group:
   pull_request:
     paths:
+      - .nvmrc
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - package.json
       - packages/swarmready-tools/**
       - .github/workflows/tools-release.yml
   workflow_dispatch:
@@ -22,6 +27,7 @@ env:
 
 jobs:
   build:
+    timeout-minutes: 30
     if: inputs.mode != 'reserved'
     runs-on: ubuntu-24.04
     outputs:
@@ -46,12 +52,23 @@ jobs:
           ref: ${{ env.SHARED_SHA }}
           path: shared
           persist-credentials: false
-      - run: test "$(git -C shared rev-parse HEAD)" = "$SHARED_SHA"
+      - name: Isolate npm from the workspace package manager policy
+        run: |
+          test "$(git -C shared rev-parse HEAD)" = "$SHARED_SHA"
+          mv shared "$RUNNER_TEMP/shared"
+          echo "SHARED=$RUNNER_TEMP/shared" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Test launcher layouts and static shells
+        run: |
+          if ! file -L /usr/bin/busybox | grep -Eq 'statically linked|static-pie linked'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y busybox-static
+          fi
+          bash "$TOOLS/test-launcher.sh"
       - name: Build six native targets
         run: |
           python3 -m venv "$RUNNER_TEMP/native"
@@ -63,12 +80,12 @@ jobs:
         env:
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
-          export PYTHONPATH="$PWD/shared"
+          export PYTHONPATH="$SHARED"
           python3 -B "$TOOLS/test_release.py" -q
           python3 "$TOOLS/release.py" stage "$VERSION"
           manifest="$PWD/$TOOLS/packages.json"
-          (cd shared && python3 -m tools.npm_publish check --manifest "$manifest")
-          (cd shared && GITHUB_REF="refs/tags/tools-v$VERSION" python3 -m tools.npm_publish release --dry-run --manifest "$manifest")
+          (cd "$SHARED" && python3 -m tools.npm_publish check --manifest "$manifest")
+          (cd "$SHARED" && GITHUB_REF="refs/tags/tools-v$VERSION" python3 -m tools.npm_publish release --dry-run --manifest "$manifest")
           python3 "$TOOLS/release.py" pack "$VERSION"
           (cd assets && sha256sum swarm* > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -78,6 +95,7 @@ jobs:
           if-no-files-found: error
 
   matrix:
+    timeout-minutes: 10
     needs: build
     strategy:
       matrix:
@@ -96,7 +114,7 @@ jobs:
         with:
           node-version: ${{ matrix.node == 'bun' && '26.15.0' || matrix.node }}
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: matrix.node == 'bun'
         with:
           bun-version: 1.4.3
@@ -115,6 +133,7 @@ jobs:
           fi
 
   release:
+    timeout-minutes: 10
     needs: matrix
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
@@ -128,7 +147,7 @@ jobs:
         with:
           name: tools
           path: assets
-      - uses: actions/attest@8328c6e79c9e5a3aad215ba0398509307198c365
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: assets/*
       - name: Publish immutable assets once
@@ -142,6 +161,7 @@ jobs:
           gh api "repos/$GH_REPO/releases/tags/$GITHUB_REF_NAME" --jq '.immutable' | grep -qx true
 
   npm:
+    timeout-minutes: 20
     needs: [build, release]
     if: |
       always() && !cancelled() && vars.TOOLS_NPM_PUBLISH == '1' &&
@@ -167,7 +187,11 @@ jobs:
           ref: ${{ env.SHARED_SHA }}
           path: shared
           persist-credentials: false
-      - run: test "$(git -C shared rev-parse HEAD)" = "$SHARED_SHA"
+      - name: Isolate npm from the workspace package manager policy
+        run: |
+          test "$(git -C shared rev-parse HEAD)" = "$SHARED_SHA"
+          mv shared "$RUNNER_TEMP/shared"
+          echo "SHARED=$RUNNER_TEMP/shared" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -175,7 +199,7 @@ jobs:
       - if: inputs.mode == 'reserved'
         run: |
           manifest="$PWD/$TOOLS/packages.json"
-          cd shared
+          cd "$SHARED"
           python3 -m tools.npm_publish reserved --manifest "$manifest"
       - if: github.event_name == 'push'
         env:
@@ -189,7 +213,7 @@ jobs:
             gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
               --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/tools-release.yml"
           done
-          PYTHONPATH="$PWD/shared" python3 "$TOOLS/release.py" publish "$VERSION"
+          PYTHONPATH="$SHARED" python3 "$TOOLS/release.py" publish "$VERSION"
           mapfile -t specs < <(node -e 'const m=require("./"+process.env.TOOLS+"/packages.json"); for (const p of [m.wrapper,...m.platforms]) console.log(p.name+"@"+process.env.VERSION)')
           cd "$(mktemp -d)"
           echo '{"private":true}' > package.json

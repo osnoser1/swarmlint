@@ -11,7 +11,7 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from tools.npm_bootstrap import Hold, NpmCommand, has_provenance, load_npm_manifest, view
+from tools.npm_bootstrap import Hold, NpmCommand, has_provenance, load_npm_manifest, view, view_records
 from tools.npm_publish import pack
 
 root = Path(__file__).resolve().parent
@@ -28,9 +28,10 @@ class ToolsNpm(NpmCommand):
             source = Path(args[1])
             manifest = source / "package.json"
             data = json.loads(manifest.read_text())
+            original = json.loads((root.parent / "package.json").read_text())
+            data["license"] = original["license"]
             if "optionalDependencies" in data:
-                original = json.loads((root.parent / "package.json").read_text())
-                for key in ("exports", "license", "os", "engines", "description"):
+                for key in ("exports", "os", "engines", "description"):
                     data[key] = original[key]
                 for name, path in data["bin"].items():
                     alias = "bin/" + name
@@ -39,8 +40,8 @@ class ToolsNpm(NpmCommand):
                         data["bin"][name] = alias
                 shutil.copytree(root.parent / "skills", source / "skills")
                 shutil.copy2(root.parent / "README.md", source)
-                shutil.copy2(root.parents[2] / "LICENSE", source)
-                manifest.write_text(json.dumps(data))
+            shutil.copy2(root.parents[2] / "LICENSE", source)
+            manifest.write_text(json.dumps(data))
         return super().command(*args)
 
 
@@ -98,6 +99,10 @@ def verified(name, version, digest):
     record = view(npm, spec)
     if record is None:
         return False
+    records = view_records(record)
+    if len(records) != 1 or not isinstance(records[0], dict):
+        raise ValueError(f"Check the single version with npm view {spec} --json")
+    record = records[0]
     if (record.get("version") != version or record.get("dist", {}).get("integrity") != digest
             or not has_provenance(record, release=True)
             or record.get("dist-tags", {}).get("latest") != version):

@@ -1,10 +1,35 @@
 """Exercise retries without a registry or GitHub credentials."""
+import json
 import os
+from types import SimpleNamespace
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import bootstrap
 import release
+
+
+class TagProtection(unittest.TestCase):
+    def test_apply_requires_protection_before_npm(self):
+        policy = {"name": "release tags", "target": "tag", "enforcement": "active",
+                  "conditions": {"ref_name": {"exclude": [], "include": ["refs/tags/v*"]}},
+                  "rules": [{"type": t} for t in ("creation", "deletion", "update")]}
+        with patch.object(bootstrap.subprocess, "check_output", side_effect=lambda _: json.dumps(policy)), \
+                patch.object(bootstrap, "run_shared") as run:
+            args = SimpleNamespace(apply=True)
+            with self.assertRaises(bootstrap.shared.Hold) as raised:
+                bootstrap.bootstrap(args, ["python3", "shared.py", "--apply"])
+            self.assertIn(bootstrap.fix, raised.exception.command)
+            policy["conditions"]["ref_name"]["include"].append("refs/tags/tools-v*")
+            for changes in ({"rules": []}, {"target": "branch"}, {"enforcement": "disabled"}):
+                with patch.dict(policy, changes), self.assertRaises(bootstrap.shared.Hold):
+                    bootstrap.bootstrap(args, [])
+            run.assert_not_called()
+            retry = ["python3", "shared.py", "--apply"]
+            bootstrap.bootstrap(args, retry)
+            run.assert_called_once_with(args, retry)
+            self.assertEqual(retry[-2:], [str(Path(bootstrap.__file__).resolve()), "--apply"])
 
 
 class Publication(unittest.TestCase):
@@ -53,6 +78,15 @@ class Publication(unittest.TestCase):
         for field in ("integrity", "attestations"):
             with patch.dict(last["dist"], {field: None}), self.assertRaises(ValueError):
                 release.publish(self.version)
+        self.assertEqual(self.calls, [])
+
+    def test_npm_12_singleton_list(self):
+        release.publish(self.version)
+        self.calls.clear()
+        self.records = {spec: [record] for spec, record in self.records.items()}
+        release.publish(self.version)
+        with patch.object(release, "view", return_value=[{}, {}]), self.assertRaises(ValueError):
+            release.publish(self.version)
         self.assertEqual(self.calls, [])
 
     def test_default_off(self):

@@ -1,22 +1,29 @@
 #!/bin/sh
 set -eu
-case ${0##*/} in
+name=${0##*/}
+case $name in
   swarmready-evidence) set -- evidence "$@" ;;
 esac
 
-# npm symlinks live in node_modules/.bin or <prefix>/bin. pnpm shims
-# invoke the script inside the package. Resolve directory links with cd -P.
+# Accept only a package root whose bin/<name> is the invoked file (-ef
+# follows the npm and bun bin symlinks). Never guess from the link location.
 dir=${0%/*}
+[ "$dir" != "$0" ] || dir=.
 case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
-case $dir in
-  */.bin) root=$dir/../@swarm-ax/swarmready-tools ;;
-  */swarmready-tools/bin) root=$dir/.. ;;
-  *) root=$dir/../lib/node_modules/@swarm-ax/swarmready-tools ;;
-esac
-root=$(CDPATH='' cd -P "$root" && pwd -P) || exit 1
+root=
+for candidate in "$dir/../@swarm-ax/swarmready-tools" \
+  "$dir/../lib/node_modules/@swarm-ax/swarmready-tools" \
+  "$dir/../install/global/node_modules/@swarm-ax/swarmready-tools" "$dir/.."; do
+  if [ -f "$candidate/dist/cli.js" ] && [ "$candidate/bin/$name" -ef "$0" ]; then
+    root=$(CDPATH='' cd -P "$candidate" && pwd -P)
+    break
+  fi
+done
+if [ -z "$root" ]; then
+  echo "swarmready: cannot find the package of $0; run its bin/$name from the installed package" >&2
+  exit 127
+fi
 
-# Read the running shell's loader. On macOS npm's cpu selector installs
-# the matching slice. Rosetta also supports the Intel slice on Apple Silicon.
 targets='darwin-arm64 darwin-x64'
 if [ -r /proc/self/maps ]; then
   targets=''
@@ -30,12 +37,11 @@ if [ -r /proc/self/maps ]; then
     esac
     break
   done < /proc/self/maps
-  # Alpine maps the real libc file behind the loader symlink.
+  # A static shell maps no loader: probe the loaders on disk instead.
   if [ -z "$targets" ]; then
-    for arch in x86_64 aarch64; do
-      if [ -e "/lib/ld-musl-$arch.so.1" ]; then
-        case $arch in x86_64) targets=linux-x64-musl ;; aarch64) targets=linux-arm64-musl ;; esac
-      fi
+    for pair in /lib/ld-musl-x86_64.so.1=linux-x64-musl /lib/ld-musl-aarch64.so.1=linux-arm64-musl \
+      /lib64/ld-linux-x86-64.so.2=linux-x64-gnu /lib/ld-linux-aarch64.so.1=linux-arm64-gnu; do
+      if [ -e "${pair%%=*}" ]; then targets="$targets ${pair#*=}"; fi
     done
   fi
 fi

@@ -7,14 +7,32 @@ or workflow run the same checks. Neither path can publish.
 
 ## One-time owner setup
 
-1. Enable immutable releases in the repository settings before pushing a
+1. Before bootstrap, extend the active **release tags** ruleset to protect
+   both tag families. As repository administrator, update only its conditions.
+   Verify that the result prints `true` for active creation, update and
+   deletion restrictions with both patterns and no exclusions.
+
+   ```sh
+   ruleset=repos/swarm-ax/swarmready/rulesets/29432030
+   gh api "$ruleset" | jq '{conditions} | .conditions.ref_name.include |= (. + ["refs/tags/tools-v*"] | unique)' |
+     gh api --method PUT "$ruleset" --input -
+   gh api "$ruleset" | jq -e '
+     .name == "release tags" and .target == "tag" and .enforcement == "active"
+     and .conditions.ref_name.exclude == []
+     and (.conditions.ref_name.include | index("refs/tags/v*") != null and index("refs/tags/tools-v*") != null)
+     and ([.rules[].type] | contains(["creation","update","deletion"]))'
+   ```
+
+   Enable immutable releases in the repository settings before pushing a
    tools tag. In the existing `npm-release` environment keep the `v*` tag
    policy for the original package. Add the `tools-v*` tag and `main`
    branch policies. Keep these three policies and any approval protections.
    Leave the repository variable `TOOLS_NPM_PUBLISH` unset during setup.
+
 2. From this checkout on merged main, authenticate gh and npm with access
    to the repository and scope. Fetch the same shared pipeline as CI into
-   a fresh directory. The local adapter checks the three policies because
+   a fresh directory outside this pnpm workspace. Keep the Git metadata
+   for the reservation lock. The local adapter checks the three policies because
    the upstream environment creator only accepts a dedicated environment.
    It calls the [shared bootstrap](https://github.com/swarm-ax/agent-orchestration/blob/54c4428431559d6f6df7aac156a9dc26deff2fb5/docs/npm-bootstrap.md)
    for reservation, deprecation and trust.
@@ -41,7 +59,8 @@ or workflow run the same checks. Neither path can publish.
    `bootstrap --apply --renew-trust`. Unvalidated trust expires after two
    days even when it still appears in the list.
 4. After the dry run and setup succeed, enable writes and validate trust
-   within 36 hours of reservation. Approve any environment deployments.
+   within 36 hours of reservation. The reserved job runs npm from the
+   verified Git checkout under the runner temporary directory. Approve any environment deployments.
 
    ```sh
    gh variable set TOOLS_NPM_PUBLISH --body 1
