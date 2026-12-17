@@ -11,7 +11,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { readOptional } from "../shared/files.ts";
-import { gitDirAtRawPath, type inspectGit } from "./git.ts";
+import { inspectGit } from "./git.ts";
 import type { Registration } from "./registrations.ts";
 
 export function canonicalCheckout(path: string): string {
@@ -73,7 +73,18 @@ function utf8Path(bytes: Buffer): string | undefined {
 // The native filesystem runtime requires UTF-8 paths. Git's absolute admin
 // path is canonical and can contain raw bytes.
 function rawCheckoutAdmin(path: Buffer): string {
-  return gitDirAtRawPath(path).toString("latin1").replace(/\n$/u, "");
+  // Pass raw bytes as octal data to a fixed Git alias. The dot preserves any
+  // final newlines when the shell captures the decoded path.
+  let octal = "";
+  for (const byte of path) octal += "\\0" + byte.toString(8).padStart(3, "0");
+  return inspectGit("/", [
+    "-c",
+    'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); exec git -C "${path%.}" rev-parse --absolute-git-dir; }; f',
+    "swarmready-admin",
+    octal,
+  ])
+    .toString("latin1")
+    .replace(/\n$/u, "");
 }
 
 export function sharedAdmins(entries: readonly { raw: string }[]): Set<number> {

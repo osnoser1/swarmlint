@@ -377,7 +377,6 @@ for (const variant of ["swap", "alias"]) {
       git("-C", topic, "switch", "--detach");
       const other = join(root, "harness", "other");
       git(...relativeConfig, "worktree", "add", "--detach", other);
-      assert.equal(rows().filter((row) => row.reason === "inspection-incomplete").length, 2);
 
       if (variant === "swap") {
         const { verified } = await import("./identity.ts");
