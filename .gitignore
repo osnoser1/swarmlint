@@ -5,3 +5,9 @@ node_modules/
 /packages/swarmready-tools/.pack/
 /packages/swarmready-tools/src/registry.generated.ts
 /packages/swarmready-tools/**/.*.tmp
+/packages/swarmready-tools/npm/dist/
+/packages/swarmready-tools/npm/platforms/
+/assets/
+/swarmready-tools-linux-*-gnu
+/swarmready-tools-linux-*-musl
+/swarmready-tools-darwin-*
