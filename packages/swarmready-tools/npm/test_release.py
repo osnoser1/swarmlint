@@ -1,13 +1,125 @@
 """Exercise retries without a registry or GitHub credentials."""
+import contextlib
+import io
 import json
 import os
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from tools import npm_publish
+
 import bootstrap
 import release
+
+
+class Rehearsal(unittest.TestCase):
+    def select_version(self, event, ref, cwd):
+        output = Path(cwd) / "output"
+        output.unlink(missing_ok=True)
+        subprocess.run(
+            ["bash", "-e", str(release.root / "version.sh")],
+            cwd=cwd, env={**os.environ, "GITHUB_EVENT_NAME": event,
+                          "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": str(output)},
+            check=True, capture_output=True, text=True,
+        )
+        return output.read_text().removeprefix("version=").strip()
+
+    def test_untagged_events(self):
+        with TemporaryDirectory() as cwd:
+            for event in ("pull_request", "merge_group", "workflow_dispatch"):
+                with self.subTest(event=event):
+                    self.assertEqual(self.select_version(event, "main", cwd), "999999.0.0")
+
+    def test_real_tag_preserves_version_and_requires_main_ancestry(self):
+        with TemporaryDirectory() as cwd:
+            def git(*args):
+                subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+            git("init", "--quiet")
+            git("-c", "user.name=Test", "-c", "user.email=test",
+                "commit", "--allow-empty", "--no-gpg-sign", "-m", "Test")
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.select_version("push", "tools-v0.1.0", cwd)
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            self.assertEqual(self.select_version("push", "tools-v0.1.0", cwd), "0.1.0")
+            self.assertEqual(self.select_version("push", "tools-v999998.0.0", cwd), "999998.0.0")
+            for tag in ("tools-v0.0.0", "tools-v0.1.0-preview", "tools-v999999.0.0",
+                        "tools-v999999.1.0", "tools-v1000000.0.0", "tools-v18446744073709551616.0.0"):
+                with self.subTest(tag=tag), self.assertRaises(subprocess.CalledProcessError):
+                    self.select_version("push", tag, cwd)
+
+    def test_dry_runs_with_published_versions(self):
+        name = release.packages[0]["name"]
+        published = {"0.0.0": True, "0.1.0": False,
+                     "1000000.0.0": True, "1000000.0.0-rc.0": False}
+        attempts = []
+
+        def pack(_npm, _packages, _target, folder, _dry, _root, version, **_kwargs):
+            path = folder / f"{name[1:].replace('/', '-')}-{version}.tgz"
+            data = json.dumps({"name": name, "version": version}).encode()
+            entry = tarfile.TarInfo("package/package.json")
+            entry.size = len(data)
+            with tarfile.open(path, "w:gz") as archive:
+                archive.addfile(entry, io.BytesIO(data))
+            return {name: (path, "sha512-test")}
+
+        def registry(command, *, check=False):
+            self.assertEqual(command[:2], ["npm", "publish"])
+            self.assertIn("--dry-run", command)
+            with tarfile.open(command[2]) as archive:
+                version = json.load(archive.extractfile("package/package.json"))["version"]
+            explicit_tag = "--tag" in command
+            attempts.append((version, explicit_tag))
+            stable = {tuple(map(int, v.split("."))) for v, deprecated in published.items()
+                      if not deprecated and "-" not in v}
+            candidate = tuple(map(int, version.split(".")))
+            duplicate = candidate in stable
+            implicit_latest = not explicit_tag and any(v >= candidate for v in stable)
+            status = int(duplicate or implicit_latest)
+            result = subprocess.CompletedProcess(command, status, "", "")
+            if check:
+                result.check_returncode()
+            return result
+
+        def shared_dry_run(version):
+            with patch.dict(os.environ, GITHUB_REF=f"refs/tags/tools-v{version}"), \
+                    patch.object(npm_publish, "pack", side_effect=pack), \
+                    patch.object(npm_publish.NpmCommand, "read", side_effect=registry), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                status = npm_publish.main(["release", "--dry-run", "--manifest",
+                                           str(release.root / "packages.json")])
+            return status, output.getvalue()
+
+        with TemporaryDirectory() as cwd:
+            rehearsal = self.select_version("pull_request", "123/merge", cwd)
+            with patch.object(release, "out", Path(cwd)), \
+                    patch.object(release, "packages", release.packages[:1]), \
+                    patch.object(release, "pack", side_effect=pack), \
+                    patch.object(release.subprocess, "run", side_effect=registry):
+                release.prepare(rehearsal)
+                self.assertEqual(attempts[-1], (rehearsal, False))
+                for version in ("0.0.0", "0.1.0"):
+                    with self.subTest(version=version), self.assertRaises(subprocess.CalledProcessError):
+                        release.prepare(version)
+
+            status, output = shared_dry_run("0.0.0")
+            self.assertEqual(status, 0)
+            self.assertIn(f"dry-run: {name}@0.0.0", output)
+            published["0.0.0"] = False
+            for version in ("0.0.0", "0.1.0"):
+                with self.subTest(version=version):
+                    status, output = shared_dry_run(version)
+                    self.assertEqual(status, 1)
+                    self.assertIn("dry-run failed", output)
+            status, output = shared_dry_run(rehearsal)
+            self.assertEqual(status, 0)
+            self.assertIn(f"dry-run: {name}@{rehearsal}", output)
+            self.assertEqual(attempts[-1], (rehearsal, True))
 
 
 class TagProtection(unittest.TestCase):
@@ -93,6 +205,14 @@ class Publication(unittest.TestCase):
         del os.environ["TOOLS_NPM_PUBLISH"]
         with self.assertRaises(ValueError):
             release.publish(self.version)
+        self.assertEqual(self.calls, [])
+
+    def test_reserved_versions_cannot_be_published(self):
+        for version in ("0.0.0", "999999.0.0", "999999.1.0", "1000000.0.0", "18446744073709551616.0.0"):
+            with self.subTest(version=version), \
+                    patch.dict(os.environ, GITHUB_REF=f"refs/tags/tools-v{version}"), \
+                    self.assertRaisesRegex(ValueError, "below 999999.0.0"):
+                release.publish(version)
         self.assertEqual(self.calls, [])
 
 

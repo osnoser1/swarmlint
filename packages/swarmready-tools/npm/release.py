@@ -114,6 +114,9 @@ def verified(name, version, digest):
 
 
 def publish(version):
+    major = version.split(".", 1)[0]
+    if version == "0.0.0" or major == "999999" or len(major) > 6:
+        raise ValueError("Use a stable tools-vX.Y.Z tag above 0.0.0 and below 999999.0.0")
     if (os.environ.get(trust["enable_switch"]) != "1"
             or os.environ.get("GITHUB_EVENT_NAME") != "push"
             or os.environ.get("GITHUB_REPOSITORY") != trust["repository"]
@@ -132,8 +135,8 @@ def publish(version):
 if __name__ == "__main__":
     try:
         mode, version = sys.argv[1:]
-        if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version) or version == "0.0.0":
-            raise ValueError("Use a stable tools-vX.Y.Z tag above 0.0.0")
+        if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version):
+            raise ValueError("Use a stable X.Y.Z version without leading zeros")
         if mode == "stage":
             stage()
         else:
