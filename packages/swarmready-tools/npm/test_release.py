@@ -18,12 +18,12 @@ import release
 
 
 class Rehearsal(unittest.TestCase):
-    def select_version(self, event, ref, cwd):
+    def select_version(self, event, ref, cwd, ref_type="tag"):
         output = Path(cwd) / "output"
         output.unlink(missing_ok=True)
         subprocess.run(
             ["bash", "-e", str(release.root / "version.sh")],
-            cwd=cwd, env={**os.environ, "GITHUB_EVENT_NAME": event,
+            cwd=cwd, env={**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": ref_type,
                           "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": str(output)},
             check=True, capture_output=True, text=True,
         )
@@ -34,6 +34,7 @@ class Rehearsal(unittest.TestCase):
             for event in ("pull_request", "merge_group", "workflow_dispatch"):
                 with self.subTest(event=event):
                     self.assertEqual(self.select_version(event, "main", cwd), "999999.0.0")
+            self.assertEqual(self.select_version("push", "main", cwd, ref_type="branch"), "999999.0.0")
 
     def test_real_tag_preserves_version_and_requires_main_ancestry(self):
         with TemporaryDirectory() as cwd:

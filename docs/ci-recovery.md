@@ -37,6 +37,14 @@ Both signatures recognize diagnostics with ANSI terminal colors.
 
 GitHub Actions emits `The runner has received a shutdown signal` as a job-level annotation. The job log and step timeline cannot reliably attribute it to a failed step, so the shutdown notice alone does not qualify for a retry. The GitHub adapter skips cancelled runs before downloading logs.
 
+### Tools validation
+
+On pull requests and merge groups, the tools build and matrix repeat failed Node, Bun, and pnpm setup and tools artifact downloads once. Zig installation gets a second invocation after a failure, with pip and APT using their normal network retry defaults. Tests and smoke checks run once. Tag builds and manual releases use their original setup behavior.
+
+For tool changes, pull requests and pushes to main validate Linux and macOS. Merge groups schedule only Linux. The main workflow posts macOS step failures, execution timeouts, and failures it cannot classify to one open issue, with one report per commit. A macOS job with a confirmed runner failure gets a rerun command in the workflow summary. Tag releases still require Linux and macOS.
+
+A runner that never starts or loses its connection can only be recovered after the workflow reports its result. Review the job annotations and logs. For a confirmed infrastructure failure that qualifies for automatic recovery, let the adapter rerun the failed jobs once. If the adapter cannot classify the failure and the run is still current, use `gh run rerun <run-id> --failed` once. If a required check already ejected the merge group, re-queue the PR to validate a fresh merge group. A runner failure can cost one queue entry, as it can for `validate` today.
+
 ### Add consumer signatures
 
 Keep a JSON signature file in the consumer repository and pass it with `--signatures ci-signatures.json`. The entries extend the built-ins. Each has a unique kebab-case `id`, a `classification` from the four classes above, and a JavaScript regular expression string `pattern`. Patterns use Unicode mode and match one line at a time after removing the GitHub Actions timestamp and `##[error]` prefix. An intermittent test pattern must extract the stable ID in a named group `testId`. Keep patterns narrow and test them with sanitized matching and non-matching samples.

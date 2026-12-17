@@ -1,0 +1,90 @@
+name: Build tools
+on:
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
+
+env:
+  SHARED_SHA: 11a1d73ec8e653dfdeaf5bad15893f536b968642
+  TOOLS: packages/swarmready-tools/npm
+  TOOLS_VALIDATION: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'true' || 'false' }}
+
+jobs:
+  build:
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: tag
+        run: bash -e "$TOOLS/version.sh"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: swarm-ax/agent-orchestration
+          ref: ${{ env.SHARED_SHA }}
+          path: shared
+          persist-credentials: false
+      - name: Isolate npm from the workspace package manager policy
+        run: |
+          test "$(git -C shared rev-parse HEAD)" = "$SHARED_SHA"
+          mv shared "$RUNNER_TEMP/shared"
+          echo "SHARED=$RUNNER_TEMP/shared" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        id: build-node
+        continue-on-error: ${{ env.TOOLS_VALIDATION == 'true' }}
+        with: &build-node
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        name: Retry Node setup
+        if: steps.build-node.outcome == 'failure'
+        with: *build-node
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        id: build-pnpm
+        continue-on-error: ${{ env.TOOLS_VALIDATION == 'true' }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        name: Retry pnpm setup
+        if: steps.build-pnpm.outcome == 'failure'
+      - name: Test launcher layouts and static shells
+        run: |
+          if ! file -L /usr/bin/busybox | grep -Eq 'statically linked|static-pie linked'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y busybox-static
+          fi
+          bash "$TOOLS/test-launcher.sh"
+      - name: Build six native targets
+        run: |
+          python3 -m venv "$RUNNER_TEMP/native"
+          source "$RUNNER_TEMP/native/bin/activate"
+          if [[ $TOOLS_VALIDATION == true ]]; then
+            pip install ziglang==0.16.0 || pip install ziglang==0.16.0
+          else
+            pip install ziglang==0.16.0
+          fi
+          ln -s "$(python -c 'import pathlib,ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')" "$VIRTUAL_ENV/bin/zig"
+          bash "$TOOLS/build.sh"
+      - name: Rehearse and compare packed executables
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          export PYTHONPATH="$SHARED"
+          python3 -B "$TOOLS/test_release.py" -q
+          python3 "$TOOLS/release.py" stage "$VERSION"
+          manifest="$PWD/$TOOLS/packages.json"
+          (cd "$SHARED" && python3 -m tools.npm_publish check --manifest "$manifest")
+          (cd "$SHARED" && GITHUB_REF="refs/tags/tools-v$VERSION" python3 -m tools.npm_publish release --dry-run --manifest "$manifest")
+          python3 "$TOOLS/release.py" pack "$VERSION"
+          (cd assets && sha256sum swarm* > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: assets/
+          if-no-files-found: error

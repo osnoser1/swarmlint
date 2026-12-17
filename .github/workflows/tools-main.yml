@@ -1,0 +1,57 @@
+name: Tools on main
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      tools: ${{ steps.paths.outputs.tools }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tools paths against the push base
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: bash -e tools/tools-changed.sh
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.tools == 'true'
+    uses: ./.github/workflows/tools-build.yml
+
+  matrix:
+    needs: build
+    uses: ./.github/workflows/tools-matrix.yml
+
+  report-macos:
+    if: always() && (needs.matrix.result == 'failure' || needs.matrix.result == 'cancelled')
+    needs: matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Report macOS failures on main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/tools-matrix.ts report-macos
