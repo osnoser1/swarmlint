@@ -940,3 +940,41 @@ void test("WL-detached-trusted-remote ignores a planted server below the top lev
   assert.equal(row?.reason, "unpublished-commit");
   assert.equal(row.next, lookup(f, "forged"));
 });
+
+for (const url of ["git@host:org/repo.git", "ssh://git@host/org/repo.git"]) {
+  void test("WL-detached-trusted-remote accepts SSH " + url, async (t) => {
+    const { parseOptions } = await import("../tools/worktree.ts");
+    const f = fixture(t);
+    f.checkoutGit("switch", "--detach");
+    f.main("remote", "set-url", "origin", url);
+    const options = parseOptions(["--trusted-remote", "origin=" + url]);
+    assert.ok(options.trustedRemotes);
+    f.options.trustedRemotes = options.trustedRemotes;
+    f.options.remoteLookup = async () => Buffer.from(f.head + "\trefs/heads/topic\n");
+    assert.equal(await f.reason(), pending);
+    f.options.remoteLookup = async () => Buffer.alloc(0);
+    assert.equal((await f.row()).next, lookup(f).replace(f.remote, url));
+  });
+}
+void test("publication rejects URL passwords and HTTP or FTP tokens across schemes", async () => {
+  const { parseOptions } = await import("../tools/worktree.ts");
+  for (const prefix of [
+    "http://",
+    "HTTPS://",
+    "ftp://",
+    "ftps://",
+    "ext::git-remote-https https://",
+  ]) {
+    assert.throws(
+      () => parseOptions(["--trusted-remote", "origin=" + prefix + "fixture@host/repo"]),
+      { nextAction: /credential helper/u },
+    );
+  }
+  for (const scheme of ["https", "ftps", "ssh", "git", "custom"]) {
+    assert.throws(
+      () =>
+        parseOptions(["--trusted-remote", "origin=" + scheme + "://" + "u:p%40ss" + "@host/repo"]),
+      { nextAction: /credential helper/u },
+    );
+  }
+});
