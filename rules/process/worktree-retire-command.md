@@ -69,7 +69,7 @@ with three steps of this change: the parent alone (the child's answer
 replayed), the child without Git, and the full lookup. At load average 38
 falling to 23, the paired median cost was +63.7, +45.3 and +43.6 ms: +0.5 to
 +4.9 ms in the parent, +23.4 to +24.5 ms for the child without Git, and +21.1
-to +28.4 ms for 21 Git calls, 1.0 to 1.4 ms each. At load average 44 to 38,
+to +28.4 ms for 21 Git calls, 1.0 to 1.4 ms each. At load average 38 to 48,
 the mean cost was +151.3, +108.7 and +83.0 ms, of which −2.6 to +14.9,
 +36.6 to +54.1 and +38.3 to +82.3 ms per step; means add up exactly. An
 empty supervised Node child took 23.5 to 36.5 ms across these runs. The cost
