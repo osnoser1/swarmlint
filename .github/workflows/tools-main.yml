@@ -7,7 +7,25 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      tools: ${{ steps.paths.outputs.tools }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tools paths against the push base
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: bash -e tools/tools-changed.sh
+
   build:
+    needs: changes
+    if: needs.changes.outputs.tools == 'true'
     uses: ./.github/workflows/tools-build.yml
 
   matrix:
@@ -21,6 +39,7 @@ jobs:
     timeout-minutes: 3
     permissions:
       actions: read
+      checks: read
       contents: read
       issues: write
     steps:
@@ -35,31 +54,4 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          reports=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
-            node tools/tools-matrix.ts classify-macos)
-          if jq -e '.runnerFailures | length > 0' <<< "$reports" >/dev/null; then
-            {
-              echo 'macOS jobs cancelled or failed before recording a failed step:'
-              jq -r '.runnerFailures[] | "- " + .' <<< "$reports"
-              echo "Inspect runner status and run \`gh run rerun $GITHUB_RUN_ID --failed\` once for a confirmed infrastructure failure."
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if jq -e '.failed | length == 0' <<< "$reports" >/dev/null; then exit 0; fi
-
-          title="macOS tools validation failed on main ($GITHUB_SHA)"
-          body="$RUNNER_TEMP/tools-macos-issue.md"
-          {
-            echo "Tools validation failed on merged commit \`$GITHUB_SHA\`."
-            echo
-            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-            echo
-            jq -r '.failed[] | "- " + .' <<< "$reports"
-          } > "$body"
-          issue=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" |
-            jq -r --arg title "$title" 'first(.[][] | select(.pull_request == null and .title == $title) | .number) // empty')
-          if [[ -n $issue ]]; then
-            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$body"
-          else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body"
-          fi
+        run: node tools/tools-matrix.ts report-macos
