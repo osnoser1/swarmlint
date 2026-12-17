@@ -316,20 +316,26 @@ export function mountMatcher(
         else check(m, translate(key.root, m.root, m.point), key);
       }
       for (const { mount, root } of layers.get(key.device) ?? []) {
-        const prefix = translate(key.root, root, mount.point);
+        const sbPath = translate(key.root, root, "/");
+        if (sbPath === undefined) continue;
+        if (!mount.root.startsWith("/")) {
+          match.uncertain ??= mount.point;
+          match.exposed = true;
+          continue;
+        }
+        const prefix = translate(sbPath, mount.root, mount.point);
         if (prefix === undefined) continue;
-        const nextRoot = append(mount.root, suffix(prefix, mount.point));
-        const identity = mount.device + "\0" + nextRoot;
+        const identity = mount.device + "\0" + sbPath;
         check(mount, prefix, key);
         if (seen.has(identity)) continue;
         const depth = key.depth + 1;
-        if (depth === maxStackedHops || !mount.root.startsWith("/")) {
+        if (depth === maxStackedHops) {
           match.uncertain ??= mount.point;
           match.exposed = true;
           continue;
         }
         seen.add(identity);
-        queue.push({ device: mount.device, root: nextRoot, home: false, depth });
+        queue.push({ device: mount.device, root: sbPath, home: false, depth });
       }
     }
     for (const m of unknown) opaque(m);

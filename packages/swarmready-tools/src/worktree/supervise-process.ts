@@ -8,22 +8,31 @@ import {
   readdirSync,
   rmSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { launchObserver } from "./git.ts";
 
 const limit = 16 * 1024 * 1024;
 
-// The child writes its result to a private file that is unlinked before it
-// starts. No pipe ties the caller to the child: a filesystem request can block
-// the child after SIGKILL, and a pipe stays readable until every holder exits.
+// The native runtime cannot release a pipe before EOF. Check the kernel's
+// mount table before touching the directory. Even statfs on an arbitrary
+// temporary directory can stall. Reject missing or stacked mounts.
 function resultFile(): number {
-  const dir = mkdtempSync(join(tmpdir(), "swarmready-"));
+  const mounts = readFileSync("/proc/self/mountinfo", "latin1")
+    .split("\n")
+    .filter((line) => line.split(" ")[4] === "/dev/shm");
+  if (mounts.length !== 1 || mounts[0]?.split(" - ")[1]?.startsWith("tmpfs ") !== true)
+    throw new Error("Missing tmpfs");
+  const dir = mkdtempSync("/dev/shm/swarmready-");
+  let fd: number | undefined;
   try {
-    return openSync(join(dir, "result"), "wx+", 0o600);
-  } finally {
+    fd = openSync(join(dir, "result"), "wx+", 0o600);
     rmSync(dir, { recursive: true, force: true });
+    return fd;
+  } catch (error) {
+    if (fd !== undefined) closeSync(fd);
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
   }
 }
 function contents(fd: number): Buffer | undefined {
@@ -39,67 +48,78 @@ function contents(fd: number): Buffer | undefined {
   return data;
 }
 
-// Run one inspection pass in a child from / with LC_ALL=C only. stdin and
-// stderr are /dev/null; stdout is the result file. Resolve with the output
-// after a zero exit before the deadline, else undefined, which callers treat
-// as an incomplete observation. At the deadline, send SIGKILL and resolve
-// without waiting for the exit. Descendants are never waited for.
+// Accept only a complete result and a successful exit within one deadline.
+// A blocked child can retain stdout after SIGKILL. Release it without waiting.
 export function superviseProcess(
   executable: string,
   args: string[],
   timeout = 2000,
+  native = process.argv[0] === "scriptc",
 ): Promise<Buffer | undefined> {
   const deadline = performance.now() + timeout;
-  let output: number;
-  try {
-    output = resultFile();
-  } catch {
-    return Promise.resolve(undefined);
-  }
   return new Promise<Buffer | undefined>((resolve) => {
-    let done = false;
+    let file: number | undefined;
+    let child: ReturnType<typeof launchObserver> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    function finish(read: boolean) {
+    let done = false;
+    let exited = false;
+    let ended = native;
+    let size = 0;
+    const chunks: Buffer[] = [];
+    function finish(success: boolean) {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      let result: Buffer | undefined;
-      try {
-        result = read ? contents(output) : undefined;
-      } catch {
-        result = undefined;
-      }
-      try {
-        closeSync(output);
-      } catch {
-        // The result is already decided.
-      }
-      resolve(result);
-    }
-    let child: ReturnType<typeof launchObserver>;
-    try {
-      child = launchObserver(executable, args, output);
-    } catch {
-      finish(false);
-      return;
-    }
-    timer = setTimeout(
-      () => {
+      child?.stdout?.destroy();
+      if (child && !exited) {
         child.unref();
         try {
           child.kill("SIGKILL");
         } catch {
-          // Report an incomplete observation even if signalling fails.
+          // The scan still fails if signalling fails.
         }
-        finish(false);
-      },
-      Math.max(0, deadline - performance.now()),
-    );
-    child.once("error", () => {
-      child.unref();
+      }
+      let result: Buffer | undefined;
+      try {
+        if (success && performance.now() < deadline)
+          result = file === undefined ? Buffer.concat(chunks) : contents(file);
+      } catch {
+        result = undefined;
+      }
+      try {
+        if (file !== undefined) closeSync(file);
+      } catch {
+        result = undefined;
+      }
+      resolve(performance.now() < deadline ? result : undefined);
+    }
+    try {
+      if (native) file = resultFile();
+      child = launchObserver(executable, args, file ?? "pipe");
+    } catch {
       finish(false);
+      return;
+    }
+    timer = setTimeout(() => finish(false), Math.max(0, deadline - performance.now()));
+    child.once("error", () => finish(false));
+    child.once("exit", (code) => {
+      exited = true;
+      if (code !== 0 || ended) finish(code === 0);
     });
-    child.once("exit", (code) => finish(code === 0 && performance.now() < deadline));
+    if (!native) {
+      const stream = child.stdout;
+      if (!stream) return finish(false);
+      stream.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > limit) finish(false);
+        else chunks.push(chunk);
+      });
+      stream.once("error", () => finish(false));
+      stream.once("end", () => {
+        ended = true;
+        if (exited) finish(true);
+      });
+    }
   });
 }
 

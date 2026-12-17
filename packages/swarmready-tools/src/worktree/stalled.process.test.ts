@@ -62,7 +62,7 @@ def serve():
         (base / "upper").mkdir()
         (base / "work").mkdir()
         mount("overlay", view, b"overlay", os.fsencode("lowerdir=" + str(remote / "proj") + ",upperdir=" + str(base / "upper") + ",workdir=" + str(base / "work")))
-    if shape in ("no allow_other", "path source"):
+    if shape in ("no allow_other", "path source", "TMPDIR"):
         os.chdir(remote)
     frozen.set()
     print("ready", flush=True)
@@ -87,6 +87,7 @@ if shape == "foreign bindfs":
 server = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, SERVER="1"))
 try:
     assert select.select([server.stdout], [], [], 5)[0] and server.stdout.readline() == b"ready\n"
+    if shape == "TMPDIR": os.environ["TMPDIR"] = str(remote)
     held, inherited = os.pipe()
     child = subprocess.Popen([*cli, "worktree", "inventory", "--default-branch", "main",
         "--ownership", "none", "--min-idle-hours", "0"], cwd="repo", stdout=subprocess.PIPE,
@@ -105,9 +106,16 @@ finally:
         child.kill()
         child.wait()
 `;
-for (const shape of ["no allow_other", "path source", "bindfs", "overlay", "foreign bindfs"])
+for (const shape of [
+  "TMPDIR",
+  "no allow_other",
+  "path source",
+  "bindfs",
+  "overlay",
+  "foreign bindfs",
+])
   void test(
-    "WL-checkout-process stalled FUSE " + shape,
+    "WL-stalled-fuse WL-checkout-process stalled FUSE " + shape,
     {
       skip:
         process.platform !== "linux" ||

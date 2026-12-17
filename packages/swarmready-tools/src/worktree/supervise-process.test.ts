@@ -3,11 +3,11 @@ import { test } from "node:test";
 
 import { closeInherited, superviseProcess } from "./supervise-process.ts";
 
-void test("superviseProcess isolates the result file, arguments and environment", async () => {
+void test("superviseProcess isolates the pipe, arguments and environment", async () => {
   const source = `
     const fs = require("node:fs");
     for (const fd of [0, 2]) if (!fs.fstatSync(fd).isCharacterDevice()) process.exit(1);
-    if (!fs.fstatSync(1).isFile()) process.exit(2);
+    if (fs.fstatSync(1).isFile()) process.exit(2);
     if (process.env.HOME || process.env.NODE_OPTIONS || process.cwd() !== "/") process.exit(3);
     process.stdout.write(process.argv[1]);
   `;
@@ -15,7 +15,7 @@ void test("superviseProcess isolates the result file, arguments and environment"
   assert.equal(result?.toString(), "--literal");
 });
 void test(
-  "superviseProcess passes no descriptor beyond the result file",
+  "superviseProcess passes no descriptor beyond stdout",
   { skip: process.platform !== "linux" },
   async () => {
     const result = await superviseProcess("/bin/sh", ["-c", "ls /proc/$$/fd"]);
@@ -37,15 +37,6 @@ void test(
     assert.equal(await superviseProcess(process.execPath, ["-e", source], 200), undefined);
   },
 );
-// A pipe would stay open until the descendant exits, after the deadline.
-void test(
-  "superviseProcess does not wait for descendants that keep the result file",
-  { timeout: 5000 },
-  async () => {
-    const result = await superviseProcess("/bin/sh", ["-c", "echo done; sleep 5 &"], 1000);
-    assert.equal(result?.toString(), "done\n");
-  },
-);
 void test("closeInherited closes descriptors above stderr without close-on-exec", () => {
   const flags: Record<string, string> = {
     "0": "pos:\t0\nflags:\t02\n",
@@ -61,3 +52,48 @@ void test("closeInherited closes descriptors above stderr without close-on-exec"
   });
   assert.deepEqual(closed, [7, 9]);
 });
+
+void test("superviseProcess pins PATH for inspection tools", async () => {
+  const result = await superviseProcess(process.execPath, ["-p", "process.env.PATH"]);
+  assert.equal(result?.toString().trim(), "/usr/bin:/bin");
+});
+
+for (const native of [false, true]) {
+  void test(
+    "superviseProcess bounds " + (native ? "native file" : "pipe") + " output",
+    { skip: native && process.platform !== "linux" },
+    async () => {
+      const run = (size: number) =>
+        superviseProcess(
+          process.execPath,
+          ["-e", "process.stdout.write(Buffer.alloc(" + String(size) + "))"],
+          5000,
+          native,
+        );
+      const limit = 16 * 1024 * 1024;
+      assert.equal((await run(limit))?.length, limit);
+      assert.equal((await run(limit + 1))?.length, undefined);
+    },
+  );
+}
+void test(
+  "native file is anonymous on tmpfs before launch",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const result = await superviseProcess(
+      process.execPath,
+      [
+        "-e",
+        `
+    const fs = require("node:fs");
+    const info = fs.fstatSync(1);
+    if (info.nlink !== 0 || !info.isFile() || fs.statfsSync("/proc/self/fd/1").type !== 0x01021994) process.exit(1);
+    console.log("ok");
+  `,
+      ],
+      2000,
+      true,
+    );
+    assert.equal(result?.toString(), "ok\n");
+  },
+);

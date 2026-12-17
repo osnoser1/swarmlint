@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  openSync,
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -52,6 +61,52 @@ try {
   );
   run("scriptc", ["build", "src/cli.ts", ...native, "-o", bin]);
   symlinkSync(bin, bin + "-evidence");
+  if (process.platform === "linux") {
+    const repo = join(dir, "repo");
+    const topic = join(dir, "topic");
+    run("git", ["init", "-q", "-b", "main", repo]);
+    run("git", [
+      "-C",
+      repo,
+      "-c",
+      "user.name=T",
+      "-c",
+      "user.email=test@localhost",
+      "commit",
+      "-qm",
+      "init",
+      "--allow-empty",
+    ]);
+    run("git", ["-C", repo, "worktree", "add", "-q", "--detach", topic]);
+    // The inspector ignores its own references. Hold the checkout in this
+    // process so only a successful native scan can report the active user.
+    const fd = openSync(join(topic, ".git"), "r");
+    try {
+      const result = await runCommandAsync(
+        "/bin/sh",
+        [
+          "-c",
+          'exec 3>&1; exec "$@"',
+          "inventory",
+          bin,
+          "worktree",
+          "inventory",
+          "--default-branch",
+          "main",
+          "--ownership",
+          "none",
+          "--min-idle-hours",
+          "0",
+        ],
+        repo,
+        10000,
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /keep topic checkout-process/u);
+    } finally {
+      closeSync(fd);
+    }
+  }
   for (const [args, status] of [
     [["schema"], 0],
     [["evidence", "put", "--json"], 2],

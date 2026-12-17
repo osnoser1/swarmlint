@@ -366,11 +366,14 @@ export function observe(command: string[], timeout: number): { pid: number; outp
   };
 }
 
-// Only the pass supervisor owns this child's lifetime and result file.
-export function launchObserver(executable: string, args: string[], output: number): ChildProcess {
-  return spawn(executable, args, {
-    cwd: "/",
-    env: { LC_ALL: "C" },
-    stdio: ["ignore", output, "ignore"],
-  });
+// Only the pass supervisor owns this child's lifetime and stdout.
+export function launchObserver(
+  executable: string,
+  args: string[],
+  output: number | "pipe",
+): ChildProcess {
+  const env = { LC_ALL: "C", PATH: "/usr/bin:/bin" };
+  if (output === "pipe")
+    return spawn(executable, args, { cwd: "/", env, stdio: ["ignore", "pipe", "ignore"] });
+  return spawn(executable, args, { cwd: "/", env, stdio: ["ignore", output, "ignore"] });
 }

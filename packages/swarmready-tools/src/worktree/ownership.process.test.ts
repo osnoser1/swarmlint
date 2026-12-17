@@ -21,7 +21,7 @@ import { gates } from "./gates.generated.ts";
 import { gate as processGate } from "./gates/checkout-process.ts";
 import { inspectGit } from "./git.ts";
 import { inventory } from "./inventory.ts";
-import { linuxPaths } from "./observation.ts";
+import { linuxPaths, processObservation } from "./observation.ts";
 import { ownershipPass } from "./ownership.ts";
 import { registrations } from "./registrations.ts";
 
@@ -1041,3 +1041,25 @@ for (const [name, fixture, reason] of cases)
     assert.equal(row.reason, reason);
     if (name.startsWith("22")) assert.match(row.next, /\/shared/u);
   });
+
+void test(busy + "failed launch preserves the deadline reason through inventory", async () => {
+  const view = await processObservation()([{ target: "/invalid\0argument" }]);
+  const row = candidate(await inspect({}, { processes: () => view }));
+  assert.equal(row.reason, "unknown-checkout-process");
+  assert.match(row.next, /Process scan failed or exceeded 2000 ms/u);
+});
+
+// The supervisor itself must exit while the descendant still holds stdout.
+void test(busy + "superviseProcess does not wait for descendants that keep the result pipe", () => {
+  const source = `
+    const { superviseProcess } = await import(process.argv[1]);
+    const result = await superviseProcess("/bin/sh", ["-c", "echo done; sleep 5 &"], 300);
+    if (result !== undefined) process.exitCode = 1;
+  `;
+  const child = spawnSync(
+    process.execPath,
+    ["-e", source, new URL("./supervise-process.ts", import.meta.url).href],
+    { timeout: 3000, encoding: "utf8" },
+  );
+  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+});

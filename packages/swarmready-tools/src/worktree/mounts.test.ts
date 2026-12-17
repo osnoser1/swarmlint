@@ -606,3 +606,12 @@ for (const [name, shape, expected] of [
   ["nine stacked hops exceed the cap without a visible user", { own: stacked(9) }, "uncertain"],
 ] as const)
   void test(busy + name, () => assert.equal(verdict({ target: "/ck/wt", ...shape }), expected));
+
+for (const layer of ["overlay overlay rw,lowerdir=/ck", "fuse.bindfs /ck rw,allow_other"])
+  for (const namespace of ["own", "foreign"])
+    void test(busy + namespace + " subdirectory bind after unmounting " + layer, () => {
+      const table = "90 10 0:95 /wt /alias rw - " + layer + "\n";
+      const shape = { [namespace]: table, target: "/ck/wt", cwd: "/alias/sub" };
+      assert.equal(verdict(shape), "used");
+      assert.equal(run({ ...shape, target: "/ck/other" }).exposed, false);
+    });
