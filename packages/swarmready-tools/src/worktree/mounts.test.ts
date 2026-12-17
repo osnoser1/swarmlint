@@ -1,0 +1,617 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { linuxPaths } from "./linux-process.ts";
+
+// Mount shapes from the #481 review. Every procfs link verifies, so the mount
+// tables alone decide the verdict. Paths are synthetic; nothing touches disk.
+const busy = "WL-checkout-process ";
+const self = String(process.pid);
+const pid = self === "4242" ? "4243" : "4242";
+const base = "/proc/" + pid;
+const reader = base + "/task/" + pid + "/root";
+const rootMount = "10 1 8:1 / / rw - ext4 disk rw\n";
+const procMount = "52 10 0:25 / /proc rw - proc proc rw\n";
+type Verdict = "used" | "uncertain" | "clear" | "incomplete";
+interface Shape {
+  own?: string;
+  foreign?: string;
+  cwd?: string;
+  fds?: string[];
+  target: string;
+  mount?: string;
+  mountError?: string;
+  // Symlinks for layer resolution: "own:/path" or "ns:/path" maps to the link text.
+  links?: Record<string, string>;
+  missing?: string[];
+  denied?: string[];
+  initRoot?: bigint;
+}
+const fail = (code: string): never => {
+  throw Object.assign(new Error(code), { code });
+};
+function fixture(s: Shape) {
+  const calls: string[] = [];
+  const fs = {
+    read(path: string) {
+      calls.push(path);
+      if (path.endsWith("/status"))
+        return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self;
+      if (path.endsWith("/maps")) return "";
+      if (path.endsWith("/mountinfo"))
+        return path.startsWith(base) && s.foreign !== undefined
+          ? rootMount + s.foreign
+          : rootMount + procMount + (s.own ?? "");
+      return fail("ENOENT");
+    },
+    list(path: string) {
+      calls.push(path);
+      if (path === "/proc") return ["1", self, pid];
+      if (path === "/proc/1/task") return ["1"];
+      if (path === base + "/task") return [pid];
+      if (path.endsWith("/fd"))
+        return path.startsWith(base) ? (s.fds ?? []).map((_, i) => String(i)) : [];
+      return fail("ENOENT");
+    },
+    link(path: string) {
+      calls.push(path);
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path.endsWith("/ns/mnt"))
+        return path.startsWith(base) && s.foreign !== undefined ? "mnt:[2]" : "mnt:[1]";
+      if (!path.startsWith(base)) return "/";
+      if (path.endsWith("/cwd")) return s.cwd ?? "/";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/exe")) return "/usr/bin/example";
+      if (path.includes("/fd/")) return s.fds?.[Number(path.split("/").at(-1))] ?? fail("ENOENT");
+      return fail("ENOENT");
+    },
+    stat(path: string) {
+      calls.push(path);
+      return { dev: 1n, ino: path === "/proc/1/root" ? (s.initRoot ?? 1n) : 1n };
+    },
+    ...(s.mount === undefined && s.mountError === undefined
+      ? {}
+      : { mount: () => (s.mountError === undefined ? (s.mount ?? "") : fail(s.mountError)) }),
+    ...(s.links === undefined
+      ? {}
+      : {
+          symlink(path: string) {
+            calls.push(path);
+            const key = path.startsWith(reader) ? "ns:" + path.slice(reader.length) : "own:" + path;
+            const inside = (prefix: string) => key === prefix || key.startsWith(prefix + "/");
+            if (s.missing?.some(inside) === true) return fail("ENOENT");
+            if (s.denied?.some(inside) === true) return fail("EACCES");
+            return s.links?.[key];
+          },
+        }),
+  };
+  return { fs, calls };
+}
+function run(s: Shape) {
+  const view = linuxPaths(fixture(s).fs);
+  const match = view.match?.(s.target);
+  assert.ok(match);
+  return match;
+}
+function verdict(s: Shape): Verdict {
+  const view = linuxPaths(fixture(s).fs);
+  const match = view.match?.(s.target);
+  if (match === undefined) return "incomplete";
+  if (match.active) return "used";
+  if (match.uncertain !== undefined) return "uncertain";
+  return view.complete ? "clear" : "incomplete";
+}
+const ext4 = (id: string, parent: string, device: string, root: string, point: string) =>
+  [id, parent, device, root, point, "rw - ext4 data rw\n"].join(" ");
+const tmpfs = (id: string, parent: string, device: string, point: string) =>
+  [id, parent, device, "/", point, "rw - tmpfs t rw\n"].join(" ");
+const fuse = (point: string, source: string, options: string, type = "fuse") =>
+  "90 10 0:95 / " + point + " rw,nosuid,nodev - " + type + " " + source + " rw," + options + "\n";
+
+const shapes: [string, Shape, Verdict][] = [
+  [
+    "control subdirectory bind",
+    { own: ext4("50", "10", "8:1", "/ck/wt/sub", "/app"), cwd: "/app", target: "/ck/wt" },
+    "used",
+  ],
+  [
+    "mount at a sibling prefix of the checkout path",
+    {
+      own: tmpfs("40", "10", "0:60", "/ck") + ext4("50", "10", "8:1", "/ck2/wt/sub", "/app"),
+      cwd: "/app",
+      target: "/ck2/wt",
+    },
+    "used",
+  ],
+  [
+    "mount --move lists the top mount before the mount it covers",
+    {
+      own:
+        ext4("30", "40", "8:2", "/", "/srv") +
+        tmpfs("40", "10", "0:60", "/srv") +
+        ext4("50", "10", "8:2", "/repo/wt/sub", "/app"),
+      cwd: "/app",
+      target: "/srv/repo/wt",
+    },
+    "used",
+  ],
+  [
+    "MOVE_MOUNT_BENEATH alias in another namespace",
+    {
+      own: ext4("30", "40", "8:2", "/", "/srv") + tmpfs("40", "10", "0:60", "/srv"),
+      foreign: ext4("90", "10", "8:2", "/repo/wt/sub", "/app"),
+      cwd: "/app",
+      target: "/srv/repo/wt",
+    },
+    "used",
+  ],
+  [
+    "later mount over an ancestor hides the checkout mount",
+    {
+      own:
+        tmpfs("80", "10", "0:90", "/h") +
+        tmpfs("81", "80", "0:91", "/h/b") +
+        tmpfs("82", "80", "0:92", "/h") +
+        "83 10 0:92 /b/wt/sub /app rw - tmpfs c rw\n",
+      cwd: "/app",
+      target: "/h/b/wt",
+    },
+    "used",
+  ],
+  [
+    "two mounts at one point without a kernel mount ID",
+    {
+      own:
+        ext4("30", "10", "8:2", "/", "/srv") +
+        tmpfs("40", "10", "0:60", "/srv") +
+        ext4("50", "10", "8:2", "/repo/wt/sub", "/app"),
+      cwd: "/app",
+      target: "/srv/repo/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "kernel mount ID selects among mounts at one point",
+    {
+      own:
+        ext4("30", "10", "8:2", "/", "/srv") +
+        tmpfs("40", "10", "0:60", "/srv") +
+        ext4("50", "10", "8:2", "/repo/wt/sub", "/app"),
+      cwd: "/app",
+      target: "/srv/repo/wt",
+      mount: "30",
+    },
+    "used",
+  ],
+  [
+    "kernel mount ID absent from the table",
+    { own: ext4("50", "10", "8:1", "/ck/wt/sub", "/app"), target: "/ck/wt", mount: "99" },
+    "uncertain",
+  ],
+  [
+    "checkout mount ID unreadable",
+    { own: ext4("50", "10", "8:1", "/ck/wt/sub", "/app"), target: "/ck/wt", mountError: "ENOENT" },
+    "uncertain",
+  ],
+  [
+    "nested mount inside the checkout used through an alias",
+    {
+      own: tmpfs("70", "10", "0:80", "/ck/wt/cache") + tmpfs("71", "10", "0:80", "/alias"),
+      cwd: "/alias/x",
+      target: "/ck/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "nested mount inside the checkout used from another namespace",
+    {
+      own: tmpfs("70", "10", "0:80", "/ck/wt/cache"),
+      foreign: tmpfs("91", "10", "0:80", "/c"),
+      cwd: "/c",
+      target: "/ck/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "unreferenced nested mount inside the checkout",
+    { own: tmpfs("70", "10", "0:80", "/ck/wt/cache"), target: "/ck/wt" },
+    "uncertain",
+  ],
+  [
+    "checkout on an overlay used through its upper directory",
+    {
+      own: "60 10 0:70 / /ow rw - overlay ov rw,lowerdir=/olow,upperdir=/oup/u,workdir=/oup/w\n",
+      cwd: "/oup/u/wt/sub",
+      target: "/ow/wt",
+    },
+    "used",
+  ],
+  [
+    "checkout on an overlay with a descriptor only in a lower layer",
+    {
+      own: "60 10 0:70 / /ow rw - overlay ov rw,lowerdir=/olow,upperdir=/oup/u,workdir=/oup/w\n",
+      fds: ["/olow/wt/sub/f"],
+      target: "/ow/wt",
+    },
+    "clear",
+  ],
+  [
+    "checkout on a read-only overlay",
+    {
+      own: "60 10 0:70 / /ow rw - overlay ov ro,lowerdir=/olow:/olow2\n",
+      cwd: "/oup/u/wt",
+      target: "/ow/wt",
+    },
+    "clear",
+  ],
+  [
+    "checkout on an overlay with a relative upper directory",
+    {
+      own: "60 10 0:70 / /ow rw - overlay ov rw,lowerdir=/olow,upperdir=u,workdir=w\n",
+      target: "/ow/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "upper directory on a mount without a path root",
+    {
+      own:
+        "70 10 0:4 net:[1] /up rw - nsfs nsfs rw\n" +
+        "60 10 0:70 / /ow rw - overlay ov rw,lowerdir=/olow,upperdir=/up/u,workdir=/w\n",
+      target: "/ow/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "checkout on a bindfs view used through its source",
+    {
+      own: fuse("/view", "/srv/real", "user_id=1000,group_id=1000,allow_other"),
+      cwd: "/srv/real/wt/sub",
+      target: "/view/wt",
+    },
+    "used",
+  ],
+  [
+    "bindfs view of a checkout ancestor",
+    {
+      own: fuse("/b", "/ck", "user_id=1000,group_id=1000,allow_other"),
+      cwd: "/b/wt/sub",
+      target: "/ck/wt",
+    },
+    "used",
+  ],
+  [
+    "bindfs without allow_other still translates its source",
+    { own: fuse("/b", "/ck", "user_id=1000,group_id=1000"), cwd: "/b/wt/sub", target: "/ck/wt" },
+    "used",
+  ],
+  [
+    "FUSE allow_other with a source that is not a path",
+    {
+      own: fuse("/mnt/s", "root@localhost:/", "user_id=0,group_id=0,allow_other", "fuse.sshfs"),
+      cwd: "/mnt/s/ck/wt/sub",
+      target: "/ck/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "FUSE allow_root with a source that is not a path",
+    {
+      own: fuse("/mnt/s", "remote:", "user_id=0,group_id=0,allow_root", "fuse.rclone"),
+      cwd: "/mnt/s/x",
+      target: "/ck/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "FUSE without allow_other and a source that is not a path",
+    {
+      own: fuse("/run/user/1000/doc", "portal", "user_id=1000,group_id=1000", "fuse.portal"),
+      cwd: "/run/user/1000/doc/x",
+      target: "/ck/wt",
+    },
+    "clear",
+  ],
+  [
+    "unreferenced FUSE allow_other mount",
+    {
+      own: fuse("/mnt/s", "root@localhost:/", "user_id=0,group_id=0,allow_other", "fuse.sshfs"),
+      target: "/ck/wt",
+    },
+    "clear",
+  ],
+  [
+    "checkout on FUSE without a path source",
+    {
+      own: fuse("/mnt/s", "root@localhost:/", "user_id=1000,group_id=1000", "fuse.sshfs"),
+      target: "/mnt/s/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "checkout on ecryptfs",
+    {
+      own: "93 10 0:97 / /srv/u rw - ecryptfs /srv/.ecryptfs/u/.Private rw,ecryptfs_sig=0\n",
+      target: "/srv/u/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "aufs branches are not listed",
+    { own: "94 10 0:98 / /union rw - aufs none rw,si=1\n", cwd: "/union/x", target: "/ck/wt" },
+    "uncertain",
+  ],
+  [
+    "overlay redirect_dir option is not a layer",
+    {
+      own: "62 10 0:51 / /app rw - overlay overlay rw,lowerdir=/base,upperdir=/u,workdir=/w,redirect_dir=nofollow\n",
+      cwd: "/app/x",
+      target: "/ck/wt",
+    },
+    "clear",
+  ],
+  [
+    "overlay layer is a symlink to the checkout",
+    {
+      own: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/k/lnk,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/k/ck/wt",
+      links: { "own:/k/lnk": "/k/ck/wt" },
+    },
+    "used",
+  ],
+  [
+    "overlay layer symlink resolves under the mounting namespace root",
+    {
+      foreign: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/k/lnk,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/ck/wt",
+      links: { "ns:/k/lnk": "/ck/wt", "own:/k/lnk": "/elsewhere" },
+    },
+    "used",
+  ],
+  [
+    "overlay layer that exists only in the inspector's namespace",
+    {
+      foreign:
+        "62 10 0:51 / / rw - overlay ov rw,lowerdir=/var/lib/c/l1,upperdir=/var/lib/c/u,workdir=/var/lib/c/w\n",
+      cwd: "/srv",
+      target: "/ck/wt",
+      links: {},
+      missing: ["ns:/var/lib/c"],
+    },
+    "clear",
+  ],
+  [
+    "relative overlay layer symlink",
+    {
+      own: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/k/lnk,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/k/ck/wt",
+      links: { "own:/k/lnk": "ck/./wt/" },
+    },
+    "used",
+  ],
+  [
+    "upper directory behind a symlink",
+    {
+      own: "60 10 0:70 / /ow rw - overlay ov rw,lowerdir=/olow,upperdir=/up,workdir=/oup/w\n",
+      cwd: "/oup/u/wt/sub",
+      target: "/ow/wt",
+      links: { "own:/up": "/oup/u" },
+    },
+    "used",
+  ],
+  [
+    "missing overlay layer",
+    {
+      own: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/k/moved,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/k/ck/wt",
+      links: {},
+      missing: ["own:/k/moved"],
+    },
+    "uncertain",
+  ],
+  [
+    "overlay layer symlink loop",
+    {
+      own: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/k/a,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/k/ck/wt",
+      links: { "own:/k/a": "/k/b", "own:/k/b": "/k/a" },
+    },
+    "uncertain",
+  ],
+  [
+    "overlay layer with dot-dot",
+    {
+      own: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/x/../ck/wt,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/ck/wt",
+    },
+    "uncertain",
+  ],
+  [
+    "resolved overlay layer with dot-dot",
+    {
+      own: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/x/../ck/wt,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/ck/wt",
+      links: {},
+    },
+    "used",
+  ],
+  [
+    "unreadable overlay layer path keeps its text",
+    {
+      own: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/k/ck/wt,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/k/ck/wt",
+      links: {},
+      denied: ["own:/k"],
+    },
+    "used",
+  ],
+  [
+    "checkout path with a comma in an overlay layer",
+    {
+      own: "62 10 0:51 / /ovm rw - overlay ov rw,lowerdir=/x\\054y/wt,upperdir=/k/u,workdir=/k/w\n",
+      cwd: "/ovm/sub",
+      target: "/x,y/wt",
+    },
+    "used",
+  ],
+  [
+    "bind of a deleted ancestor",
+    { own: ext4("50", "10", "8:1", "/ck//deleted", "/app"), cwd: "/app/wt/x", target: "/ck/wt" },
+    "used",
+  ],
+];
+for (const [name, shape, expected] of shapes)
+  void test(busy + name, () => assert.equal(verdict(shape), expected));
+
+void test(busy + "nested mount names its mountpoint", () =>
+  assert.equal(
+    run({ own: tmpfs("70", "10", "0:80", "/ck/wt/cache"), target: "/ck/wt" }).uncertain,
+    "/ck/wt/cache",
+  ),
+);
+
+void test(busy + "inspector root differs from PID 1 root", () =>
+  assert.equal(linuxPaths(fixture({ target: "/ck/wt", initRoot: 2n }).fs).complete, false),
+);
+
+// A namespace whose first task is chrooted. Its table omits mounts outside the chroot.
+void test(busy + "prefer a namespace reader at its root over an earlier chroot", () => {
+  const [jailed, free] =
+    self === "3001" ? ["3002", "3003"] : self === "3002" ? ["3001", "3003"] : ["3001", "3002"];
+  const fs = {
+    read(path: string) {
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t0\nNSpid:\t" + self;
+      if (path.endsWith("/maps")) return "";
+      if (path === "/proc/" + jailed + "/task/" + jailed + "/mountinfo")
+        return "20 1 8:1 /jail / rw - ext4 data rw\n";
+      if (path === "/proc/" + free + "/task/" + free + "/mountinfo")
+        return rootMount + ext4("61", "10", "8:1", "/ck/wt/sub", "/app");
+      if (path.endsWith("/mountinfo")) return rootMount + procMount;
+      return fail("ENOENT");
+    },
+    list(path: string) {
+      if (path === "/proc") return ["1", self, jailed, free];
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    link(path: string) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      const ns = path.startsWith("/proc/" + jailed + "/") || path.startsWith("/proc/" + free + "/");
+      if (path.endsWith("/ns/mnt")) return ns ? "mnt:[2]" : "mnt:[1]";
+      if (path.endsWith("/root")) return path.startsWith("/proc/" + jailed + "/") ? "/jail" : "/";
+      if (path.endsWith("/cwd")) return path.startsWith("/proc/" + free + "/") ? "/app" : "/";
+      if (path.endsWith("/exe")) return "/usr/bin/example";
+      return fail("ENOENT");
+    },
+    stat: () => ({ dev: 1n, ino: 1n }),
+  };
+  assert.equal(linuxPaths(fs).match?.("/ck/wt").active, true);
+});
+
+// Threads normally share the leader's fs_struct.
+function threads(worker: { cwd: string; same: boolean }, leaderError?: string) {
+  const leader = base + "/task/" + pid;
+  const thread = base + "/task/9999";
+  const reads: string[] = [];
+  const fs = {
+    read(path: string) {
+      if (path.endsWith("/status"))
+        return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self;
+      if (path.endsWith("/maps")) return "";
+      if (path.endsWith("/mountinfo")) return rootMount + procMount;
+      return fail("ENOENT");
+    },
+    list(path: string) {
+      if (path === "/proc") return ["1", self, pid];
+      if (path === base + "/task") return [pid, "9999"];
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    link(path: string) {
+      if (path.startsWith(thread)) reads.push("link:" + path.slice(thread.length));
+      if (leaderError !== undefined && path.startsWith(leader + "/")) return fail(leaderError);
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === thread + "/cwd") return worker.cwd;
+      if (path.endsWith("/exe")) return "/usr/bin/example";
+      return "/";
+    },
+    stat(path: string) {
+      if (path.startsWith(thread)) reads.push("stat:" + path.slice(thread.length));
+      // A detached directory can have the leader's path text.
+      return { dev: 1n, ino: path === thread + "/cwd" && !worker.same ? 7n : 1n };
+    },
+  };
+  return { view: linuxPaths(fs), reads };
+}
+void test(busy + "thread sharing the leader's directories is not read again", () => {
+  const { view, reads } = threads({ cwd: "/", same: true });
+  assert.equal(view.match?.("/ck/wt").uncertain, undefined);
+  assert.deepEqual(reads, ["link:/ns/mnt", "stat:/cwd", "stat:/root"]);
+});
+void test(busy + "thread with the leader's path text in another directory", () => {
+  const { view } = threads({ cwd: "/", same: false });
+  assert.equal(view.match?.("/ck/wt").uncertain, "/ck/wt");
+});
+void test(busy + "threads of an unreadable leader are not read", () => {
+  const { view, reads } = threads({ cwd: "/", same: true }, "EACCES");
+  assert.deepEqual(reads, []);
+  assert.equal(view.complete, false);
+});
+
+function stacked(count: number) {
+  let table = "";
+  for (let i = 1; i <= count; i++) {
+    const lower = i === 1 ? "/ck" : "/view" + (i - 1);
+    table += [
+      100 + i,
+      10,
+      "0:" + (100 + i),
+      "/",
+      "/view" + i,
+      "rw - overlay overlay rw,lowerdir=" + lower + "\n",
+    ].join(" ");
+  }
+  return table;
+}
+const alias = ext4("99", "10", "0:101", "/wt", "/alias");
+for (const [name, shape, expected] of [
+  ["C1 bind of an overlay view", { own: stacked(1) + alias, cwd: "/alias/sub" }, "used"],
+  ["C2 overlay on an overlay view", { own: stacked(2), cwd: "/view2/wt/sub" }, "used"],
+  [
+    "C3 foreign bind of an overlay view",
+    { own: stacked(1), foreign: alias, cwd: "/alias/sub" },
+    "used",
+  ],
+  [
+    "bind of a sibling directory in an overlay view stays clear",
+    { own: stacked(1) + ext4("98", "10", "0:101", "/other", "/side"), cwd: "/side/sub" },
+    "clear",
+  ],
+  ["seven stacked hops without a user stay clear", { own: stacked(7) }, "clear"],
+  [
+    "eight stacked hops at the cap with a visible user",
+    { own: stacked(8), cwd: "/view8/wt/sub" },
+    "used",
+  ],
+  ["eight stacked hops at the cap without a visible user", { own: stacked(8) }, "uncertain"],
+  ["nine stacked hops exceed the cap without a visible user", { own: stacked(9) }, "uncertain"],
+] as const)
+  void test(busy + name, () => assert.equal(verdict({ target: "/ck/wt", ...shape }), expected));
+
+for (const layer of ["overlay overlay rw,lowerdir=/ck", "fuse.bindfs /ck rw,allow_other"])
+  for (const namespace of ["own", "foreign"])
+    void test(busy + namespace + " subdirectory bind after unmounting " + layer, () => {
+      const table = "90 10 0:95 /wt /alias rw - " + layer + "\n";
+      const shape = { [namespace]: table, target: "/ck/wt", cwd: "/alias/sub" };
+      assert.equal(verdict(shape), "used");
+      assert.equal(run({ ...shape, target: "/ck/other" }).exposed, false);
+    });

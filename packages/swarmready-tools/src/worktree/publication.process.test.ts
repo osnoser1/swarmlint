@@ -32,6 +32,26 @@ import { inspectGit as readWithProgram, remoteCommand } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
 const pending = "inspection-incomplete";
+// The CLI scans real processes. On a host where another mount namespace shows
+// the fixture's filesystem and a root process is unreadable, the process gate
+// keeps every checkout. These tests reach the publication gate, so the CLI
+// loads an idle, complete process view, as in-process tests do with processes.
+const idle =
+  "data:text/javascript," +
+  encodeURIComponent(
+    "export const processObservation = () => () => ({ paths: [], complete: true });",
+  );
+const idleProcesses =
+  "data:text/javascript," +
+  encodeURIComponent(`import { registerHooks } from "node:module";
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "./observation.ts" && context.parentURL?.endsWith("/worktree/inventory.ts"))
+      return { url: ${JSON.stringify(idle)}, shortCircuit: true };
+    return next(specifier, context);
+  },
+});`);
+const cliArgs = ["--import", idleProcesses, join(import.meta.dirname, "../cli.ts")];
 const repository = "org/project";
 function fixture(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "publication-")));
@@ -88,6 +108,9 @@ function fixture(t: TestContext) {
   const options: Options = {
     // Tree inspection runs first and treats fresh fixture files as recent activity.
     now: () => Date.now() + 48 * 3600 * 1000,
+    // Ownership and process gates run before publication; these fixtures have neither.
+    ownership: "none",
+    processes: () => [],
     remoteLookup: async (cwd, args, timeout) => {
       commands.push(args);
       deadlines.push(timeout);
@@ -914,9 +937,11 @@ exec sleep 60
     const cli = spawn(
       process.execPath,
       [
-        join(import.meta.dirname, "../cli.ts"),
+        ...cliArgs,
         "worktree",
         "inventory",
+        "--ownership",
+        "none",
         "--min-idle-hours",
         "0",
         "--default-branch",
@@ -979,9 +1004,11 @@ void test("WL-detached-trusted-remote ignores a planted server below the top lev
   const output = execFileSync(
     process.execPath,
     [
-      join(import.meta.dirname, "../cli.ts"),
+      ...cliArgs,
       "worktree",
       "inventory",
+      "--ownership",
+      "none",
       "--min-idle-hours",
       "0",
       "--json",
@@ -1170,9 +1197,11 @@ exec "${real}" "$@"
     const output = execFileSync(
       process.execPath,
       [
-        join(import.meta.dirname, "../cli.ts"),
+        ...cliArgs,
         "worktree",
         "inventory",
+        "--ownership",
+        "none",
         "--min-idle-hours",
         "0",
         "--json",
@@ -1302,7 +1331,7 @@ void test("WL-protected-checkout retry keeps the publication flags", (t) => {
   f.main("worktree", "add", "--detach", detached, f.head);
   const bin = join(f.root, "bin");
   mkdirSync(bin);
-  const cli = [process.execPath, join(import.meta.dirname, "../cli.ts")].map(shellQuote);
+  const cli = [process.execPath, ...cliArgs].map(shellQuote);
   writeFileSync(join(bin, "swarmready"), "#!/bin/sh\nexec " + cli.join(" ") + ' "$@"\n', {
     mode: 0o755,
   });
@@ -1331,6 +1360,8 @@ void test("WL-protected-checkout retry keeps the publication flags", (t) => {
     [
       "worktree",
       "inventory",
+      "--ownership",
+      "none",
       "--json",
       "--min-idle-hours",
       "0",

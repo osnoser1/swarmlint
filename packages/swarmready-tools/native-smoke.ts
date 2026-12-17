@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  openSync,
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -52,6 +61,63 @@ try {
   );
   run("scriptc", ["build", "src/cli.ts", ...native, "-o", bin]);
   symlinkSync(bin, bin + "-evidence");
+  for (const args of [[], ["{"], ["{}"], ["[1]"], ["null", "relative"]]) {
+    const result = run(bin, ["--worktree-process-scan", ...args], 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /^USAGE [^\r\n]*swarmready worktree inventory[^\r\n]*\n$/u);
+  }
+  if (process.platform === "linux") {
+    const repo = join(dir, "repo");
+    const topic = join(dir, "topic");
+    run("git", ["init", "-q", "-b", "main", repo]);
+    run("git", [
+      "-C",
+      repo,
+      "-c",
+      "user.name=T",
+      "-c",
+      "user.email=test@localhost",
+      "commit",
+      "-qm",
+      "init",
+      "--allow-empty",
+    ]);
+    run("git", ["-C", repo, "worktree", "add", "-q", "--detach", topic]);
+    async function withPipe(command: string, args: string[]) {
+      const result = await runCommandAsync(
+        "/bin/sh",
+        ["-c", 'exec 3>&1; "$@"; exit $?', "inventory", command, ...args],
+        repo,
+        10000,
+      );
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    }
+    const inventory = await withPipe(bin, [
+      "worktree",
+      "inventory",
+      "--default-branch",
+      "main",
+      "--ownership",
+      "none",
+      "--min-idle-hours",
+      "0",
+    ]);
+    assert.match(inventory, /keep topic unreadable-git-identity/u);
+    // The native identity gate stops before the process gate. Hold a live
+    // reference and check both the CLI worker and the supervised re-entry.
+    const fd = openSync(join(topic, ".git"), "r");
+    try {
+      assert.match(
+        await withPipe(bin, ["--worktree-process-scan", "null", topic]),
+        /"active":true/u,
+      );
+      assert.match(await withPipe(probe, ["check-fds", "null", topic]), /"active":true/u);
+      assert.match(await withPipe(probe, ["scan", topic]), /"active":true/u);
+    } finally {
+      closeSync(fd);
+    }
+  }
   for (const [args, status] of [
     [["schema"], 0],
     [["evidence", "put", "--json"], 2],

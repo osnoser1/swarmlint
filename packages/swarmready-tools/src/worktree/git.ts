@@ -1,8 +1,14 @@
-import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import {
+  execFileSync,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type SpawnSyncReturns,
+} from "node:child_process";
 import { dirname, isAbsolute } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
-import { shellProgram, type ResolvedProgram } from "./git-program.ts";
+import { inspectionPath, shellProgram, type ResolvedProgram } from "./git-program.ts";
 
 const settings = [
   "--no-optional-locks",
@@ -345,4 +351,37 @@ export async function inspectGithub(
       GH_NO_UPDATE_NOTIFIER: "1",
     })
   ).toString();
+}
+
+// Run read-only inspection adapters without a shell. Discard stderr and bound output and runtime.
+export function observe(
+  exe: ResolvedProgram,
+  args: string[],
+  timeout: number,
+): { pid: number; output: string } {
+  const result = spawnSync(exe, args, {
+    killSignal: "SIGKILL",
+    timeout,
+    stdio: ["ignore", "pipe", "ignore"],
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...callerEnvironment(), GIT_OPTIONAL_LOCKS: "0" },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error("Inspection command failed");
+  return {
+    pid: result.pid,
+    output: new TextDecoder("utf8", { fatal: true }).decode(result.stdout),
+  };
+}
+
+// Only the pass supervisor owns this child's lifetime and stdout.
+export function launchObserver(
+  executable: ResolvedProgram,
+  args: string[],
+  output: number | "pipe",
+): ChildProcess {
+  const env = { LC_ALL: "C", PATH: inspectionPath };
+  if (output === "pipe")
+    return spawn(executable, args, { cwd: "/", env, stdio: ["ignore", "pipe", "ignore"] });
+  return spawn(executable, args, { cwd: "/", env, stdio: ["ignore", output, "ignore"] });
 }

@@ -491,6 +491,8 @@ void test("WL-unreadable-git-identity bounds Git discovery in each checkout", as
   // An idle detached checkout reaches every gate, the ones that run Git at its registered path too.
   git("-C", topic, "switch", "--detach");
   const options = {
+    ownership: "none",
+    processes: () => [],
     repo,
     cwd: repo,
     defaultBranch: "main",

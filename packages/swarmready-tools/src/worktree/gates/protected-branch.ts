@@ -82,6 +82,15 @@ export function policyRetry(options: Options): string {
     ...(options.lookupTimeoutMs === undefined
       ? []
       : ["--lookup-timeout-ms", String(options.lookupTimeoutMs)]),
+    // Without --ownership the retry stops at the ownership gate. Without the
+    // allowlist it would accept the default unreadable daemons.
+    ...(options.ownership === undefined ? [] : ["--ownership", shellQuote(options.ownership)]),
+    ...(options.processAllowlist === undefined
+      ? []
+      : [
+          "--process-allowlist",
+          options.processAllowlist.length ? shellQuote(options.processAllowlist.join(",")) : "none",
+        ]),
     "--json",
   ].join(" ");
 }
