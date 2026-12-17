@@ -4,7 +4,7 @@ import { shellQuote, ToolError } from "../shared/output.ts";
 import type { Options, Context, Failure, Pass } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
-import { inspectGit } from "./git.ts";
+import { checkoutCeiling, inspectGit } from "./git.ts";
 import { resolveIdentities } from "./identity-batch.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
@@ -60,6 +60,14 @@ async function inspect(contexts: Context[]) {
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+// Git in a checkout never looks above it for a repository, so a checkout
+// without .git cannot borrow an ancestor's admin directory.
+function scoped(git: typeof inspectGit, path: string, target: string | undefined) {
+  if (target === undefined) return git;
+  return (cwd: string, args: string[]) =>
+    cwd === target || cwd === path ? git(cwd, args, checkoutCeiling(target)) : git(cwd, args);
+}
+
 type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
   verdict: "keep";
   reason: string;
@@ -102,7 +110,7 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
     entry,
     options: effective,
     common,
-    git,
+    git: scoped(git, entry.path, targets[index]),
     target: targets[index],
     sharedTarget: shared[index] === true,
     candidate: identities[index]?.candidate,

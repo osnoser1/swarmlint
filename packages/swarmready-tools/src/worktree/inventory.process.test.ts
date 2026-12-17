@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -478,6 +478,30 @@ void test("WL-unreadable-git-identity fails discovery when the listing loses one
   };
   await assert.rejects(inventory(options, lost), { code: "WORKTREE_DISCOVERY" });
   assert.equal(lookups, 1);
+});
+
+void test("WL-unreadable-git-identity bounds Git discovery in each checkout", async (t) => {
+  const { repo, root, topic } = fixture(t);
+  const { inventory } = await import("./inventory.ts");
+  const { checkoutCeiling, inspectGit } = await import("./git.ts");
+  const calls: (string | undefined)[] = [];
+  const record = (cwd: string, args: string[], ceiling?: string) => {
+    if (cwd === topic) calls.push(ceiling);
+    return inspectGit(cwd, args, ceiling);
+  };
+  await inventory({ repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] }, record);
+  // Every Git call in the checkout, from the identity check on, stops at its parent.
+  assert.ok(calls.length > 0);
+  for (const ceiling of calls) assert.equal(ceiling, dirname(topic));
+  // Without the ceiling Git climbs from a checkout without .git to a pointer above it.
+  const admin = join(repo, ".git", "worktrees", "child");
+  rmSync(join(topic, ".git"));
+  writeFileSync(join(root, "harness", ".git"), "gitdir: " + admin + "\n");
+  const query = ["rev-parse", "--absolute-git-dir"];
+  assert.equal(inspectGit(topic, query).toString().trim(), admin);
+  assert.throws(() => inspectGit(topic, query, checkoutCeiling(topic)));
+  assert.equal(checkoutCeiling("/a/b"), "/a");
+  for (const path of ["/", "relative/b", "/a:b/c"]) assert.throws(() => checkoutCeiling(path));
 });
 
 void test("worktree next commands identify the inspection or policy retry", (t) => {
