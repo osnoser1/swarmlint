@@ -5,7 +5,7 @@ export interface Options {
   ownership?: string;
   now?: () => number;
   releasedAt?: number;
-  processes?: () => string[];
+  processes?: () => string[] | import("./observation.ts").View;
   repo: string;
   cwd: string;
   defaultBranch?: string;

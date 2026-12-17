@@ -17,12 +17,14 @@ function fixture({
     if (path === denied) throw Object.assign(new Error(), { code: "EACCES" });
   }
   return {
+    stat: () => ({ dev: 1n, ino: 2n }),
     read: (path: string) =>
       path.endsWith("status")
         ? status
         : "52 43 0:25 / /proc rw,nosuid - proc proc " + options + "\n",
     list: (path: string) => {
       check(path);
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
       return path === "/proc" ? [self, other, ...(init ? ["1"] : [])] : ["5"];
     },
     link: (path: string) => {
@@ -39,9 +41,9 @@ for (const [name, settings] of Object.entries({
   "hidepid numeric": { options: "rw,hidepid=2" },
   "hidepid invisible": { options: "rw,hidepid=invisible" },
   "subset pid": { options: "rw,subset=pid" },
-  "same user cwd EACCES": { denied: "/proc/" + other + "/cwd" },
-  "same user fd EACCES": { denied: "/proc/" + other + "/fd" },
-  "same user fd link EACCES": { denied: "/proc/" + other + "/fd/5" },
+  "same user cwd EACCES": { denied: "/proc/" + other + "/task/" + other + "/cwd" },
+  "same user fd EACCES": { denied: "/proc/" + other + "/task/" + other + "/fd" },
+  "same user fd link EACCES": { denied: "/proc/" + other + "/task/" + other + "/fd/5" },
 }))
   void test(busy + name, () =>
     assert.equal(observation.linuxPaths(fixture(settings)).complete, false),
@@ -70,3 +72,27 @@ for (const missing of [true, false])
     assert.deepEqual(result.paths, ["/", "/checkout/sub", "/checkout/open"]);
     assert.equal(result.complete, !missing);
   });
+
+for (const [name, info] of [
+  ["stacked procfs", "52 43 0:25 / /proc rw - proc proc rw\n53 43 0:25 / /proc rw - proc proc rw"],
+  ["wrong mount type", "52 43 0:25 / /proc rw - tmpfs tmpfs rw"],
+] as const)
+  void test(busy + name, () => {
+    const fs = fixture();
+    assert.equal(
+      observation.linuxPaths({
+        ...fs,
+        read: (path) => (path.endsWith("mountinfo") ? info : fs.read(path)),
+      }).complete,
+      false,
+    );
+  });
+void test(busy + "macOS reports permission denied", () => {
+  assert.equal(
+    observation.macPaths((argv) => ({
+      pid: 2999,
+      output: argv[0] === "/bin/ps" ? "2149\n" : lsof + "n/hidden (Permission denied)\0\n",
+    })).complete,
+    false,
+  );
+});

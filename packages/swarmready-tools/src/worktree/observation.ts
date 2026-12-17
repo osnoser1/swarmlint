@@ -1,17 +1,35 @@
-import { readFileSync, readdirSync, readlinkSync } from "node:fs";
+import { readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 
 import { observe } from "./git.ts";
 
-interface View {
+export interface View {
   paths: string[];
+  identities?: Set<string>;
   complete: boolean;
 }
+interface Identity {
+  dev: bigint;
+  ino: bigint;
+}
+function readIdentity(path: string): Identity {
+  const stat = statSync(path, { bigint: true });
+  return { dev: stat.dev, ino: stat.ino };
+}
+export function checkoutId(path: string): string {
+  return fileId(readIdentity(path));
+}
+function fileId({ dev, ino }: Identity): string {
+  return String(dev) + ":" + String(ino);
+}
 interface Proc {
+  stat: (path: string) => Identity;
   read: (path: string) => string;
   list: (path: string) => string[];
   link: (path: string) => string;
 }
 const proc: Proc = {
+  stat: readIdentity,
   read: (path) => readFileSync(path, "utf8"),
   list: (path) => readdirSync(path),
   link: (path) => readlinkSync(path),
@@ -55,27 +73,57 @@ function fullView(fs: Proc, pids: string[]): boolean {
 }
 export function linuxPaths(fs: Proc = proc): View {
   const paths: string[] = [];
+  const identities = new Set<string>();
   const pids = fs.list("/proc");
   let complete = fullView(fs, pids);
-  function link(path: string) {
-    try {
-      const name = fs.link(path);
-      if (name.startsWith("/")) paths.push(name);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") complete = false;
+
+  function inspectTask(dir: string, scanFiles: boolean): boolean {
+    const seen = new Set<string>();
+    function inspectLink(path: string): boolean {
+      try {
+        const name = fs.link(path);
+        if (!name.startsWith("/")) return true;
+        paths.push(name);
+        // Resolve ancestors in the task's mount namespace. Repeated descriptors
+        // in the same task often share a directory or even the same file.
+        for (let ancestor = name; !seen.has(ancestor); ancestor = dirname(ancestor)) {
+          identities.add(fileId(fs.stat(dir + "/root" + ancestor)));
+          seen.add(ancestor);
+          if (ancestor === "/") break;
+        }
+        return true;
+      } catch {
+        complete = false;
+        return false;
+      }
     }
+    const live = inspectLink(dir + "/cwd");
+    if (scanFiles) {
+      try {
+        for (const fd of fs.list(dir + "/fd")) inspectLink(dir + "/fd/" + fd);
+      } catch {
+        complete = false;
+        return false;
+      }
+    }
+    return live;
   }
+
   for (const pid of pids) {
     if (!/^\d+$/u.test(pid) || Number(pid) === process.pid) continue;
-    const dir = "/proc/" + pid;
-    link(dir + "/cwd");
+    const tasks = "/proc/" + pid + "/task";
     try {
-      for (const fd of fs.list(dir + "/fd")) link(dir + "/fd/" + fd);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") complete = false;
+      const tids = fs.list(tasks);
+      // A dead leader can expose an empty fd table while workers still use it.
+      // Inspect every surviving task's descriptors when the leader is unavailable.
+      const leader = tids.includes(pid) && inspectTask(tasks + "/" + pid, true);
+      if (!leader) complete = false;
+      for (const tid of tids) if (tid !== pid) inspectTask(tasks + "/" + tid, !leader);
+    } catch {
+      complete = false;
     }
   }
-  return { paths, complete };
+  return { paths, identities, complete };
 }
 
 export function macPaths(run: typeof observe = observe): View {
@@ -97,15 +145,14 @@ export function macPaths(run: typeof observe = observe): View {
   };
 }
 
-export function processObservation(source?: () => string[]): () => View {
+export function processObservation(source?: () => string[] | View): () => View {
   let result: View | undefined;
   return () => {
     try {
-      result ??= source
-        ? { paths: source(), complete: true }
-        : process.platform === "linux"
-          ? linuxPaths()
-          : macPaths();
+      if (!result) {
+        const view = source ? source() : process.platform === "linux" ? linuxPaths() : macPaths();
+        result = Array.isArray(view) ? { paths: view, complete: true } : view;
+      }
     } catch {
       result = { paths: [], complete: false };
     }

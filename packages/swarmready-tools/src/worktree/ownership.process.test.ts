@@ -19,6 +19,9 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { shellQuote } from "../shared/output.ts";
 import { inspectGit } from "./git.ts";
 import { inventory } from "./inventory.ts";
+import { linuxPaths } from "./observation.ts";
+import { ownershipPass } from "./ownership.ts";
+import { registrations } from "./registrations.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "ownership-")));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -418,6 +421,7 @@ const validateShape = new Ajv2020({ strict: false, validateFormats: false }).com
 const goodSource = { id: "plan-store", status: "ok" };
 for (const [name, valid, change] of [
   ["valid envelope", true, {}],
+  ["newline owner_ref", false, { claims: [{ ...active, branch, owner_ref: "bad\nref" }] }],
   [
     "leap day",
     true,
@@ -479,3 +483,135 @@ for (const [name, valid, change] of [
     assert.equal(validateShape(envelope), valid, "schema");
     assert.equal(row.ownership === "snapshot", valid, "consumer");
   });
+
+void test(unknown + "invalid policy points to the configuration", () => {
+  assert.equal(candidate(inspect({}, {}, { maxAgeMs: 0 })).next, "cat " + shellQuote(config));
+});
+void test(unknown + "admin claim without verified admin identity", () => {
+  inspect({ claims: [{ ...active, admin_dir: admin(topic) }] });
+  const pass = ownershipPass(options, head.length);
+  const [entry] = registrations(inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]));
+  assert.ok(entry);
+  assert.equal(pass.check({ entry, target: topic, admin: undefined }), "unknown");
+});
+void test(unknown + "producer ignores inherited Git environment", () => {
+  const previous = process.env.GIT_DIR;
+  try {
+    process.env.GIT_DIR = "/unrelated";
+    const command = [
+      process.execPath,
+      "-e",
+      "if(!process.env.GIT_DIR && process.env.GIT_OPTIONAL_LOCKS==='0') process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
+      file,
+    ];
+    assert.equal(
+      candidate(inspect({}, {}, { file: undefined, command, timeoutMs: 5000 })).reason,
+      "inspection-incomplete",
+    );
+  } finally {
+    if (previous === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previous;
+  }
+});
+
+const device = (path: string) => statSync(path, { bigint: true });
+const leader = process.pid === 2149 ? "2148" : "2149";
+const task = "/proc/" + leader + "/task/";
+const worker = task + "2150";
+function threadView(cwd: string, fd: string, exited = false, unreadable = "") {
+  const check = (path: string) => {
+    if (path === unreadable || (exited && path === task + leader + "/cwd"))
+      throw Object.assign(new Error(), { code: "ENOENT" });
+  };
+  const fs = {
+    read: (path: string) =>
+      path.endsWith("status") ? "NSpid:\t" + process.pid : "52 43 0:25 / /proc rw - proc proc rw\n",
+    list: (path: string) => {
+      check(path);
+      if (path === "/proc") return ["1", String(process.pid), leader];
+      if (path + "/" === task) return [leader, "2150"];
+      if (path === "/proc/1/task") return ["1"];
+      return path === worker + "/fd" || (!exited && path === task + leader + "/fd") ? ["9"] : [];
+    },
+    link: (path: string) => {
+      check(path);
+      if (path.endsWith("ns/pid")) return "pid:[4026531836]";
+      if (path.endsWith("/fd/9")) return fd;
+      return path === worker + "/cwd" ? cwd : "/";
+    },
+    stat: (path: string) => {
+      check(path);
+      const local = path
+        .replace(/^\/proc\/\d+\/task\/\d+\/root/u, "")
+        .replace(/^\/workspace/u, topic);
+
+      return device(local);
+    },
+  };
+  const processes = () => linuxPaths(fs);
+  return candidate(inspect({}, { processes })).reason;
+}
+void test(busy + "complete idle thread view passes", () =>
+  assert.equal(threadView("/", "/"), "inspection-incomplete"),
+);
+void test(busy + "mount namespace remaps cwd under a checkout", () =>
+  assert.equal(threadView("/workspace/sub", "/"), "checkout-process"),
+);
+void test(busy + "mount namespace remaps an open descriptor", () =>
+  assert.equal(threadView("/", "/workspace/.git"), "checkout-process"),
+);
+void test(busy + "CLONE_FS worker cwd differs from leader", () =>
+  assert.equal(threadView(sub, "/"), "checkout-process"),
+);
+void test(busy + "pthread_exit leaves a worker holding an fd", () =>
+  assert.equal(threadView("/", join(topic, ".git"), true), "checkout-process"),
+);
+void test(busy + "unreadable worker fails closed", () =>
+  assert.equal(threadView("/", "/", false, worker + "/cwd"), "unknown-checkout-process"),
+);
+void test(busy + "unreadable namespace ancestor fails closed", () =>
+  assert.equal(
+    threadView("/workspace/sub", "/", false, worker + "/root/workspace"),
+    "unknown-checkout-process",
+  ),
+);
+void test(
+  busy + "real private bind mount",
+  { skip: process.platform !== "linux" || process.getuid?.() !== 0 },
+  async (t) => {
+    const child = spawn(
+      "bwrap",
+      [
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--tmpfs",
+        "/mnt",
+        "--ro-bind",
+        topic,
+        "/mnt/work",
+        "--chdir",
+        "/mnt/work/sub",
+        process.execPath,
+        "-e",
+        "console.log(process.cwd());process.stdin.resume()",
+      ],
+      { cwd: repo },
+    );
+    t.after(() => {
+      child.stdin.end();
+    });
+    const ready = await new Promise<boolean>((resolve) => {
+      child.once("error", () => resolve(false));
+      child.once("exit", () => resolve(false));
+      child.stdout.once("data", () => resolve(true));
+    });
+    if (!ready) {
+      // quarantine: #423 The kernel must allow bwrap to create a private mount namespace.
+      t.skip("Private mounts require bwrap and mount privileges");
+      return;
+    }
+    assert.equal(candidate(inspect({}, { processes: undefined })).reason, "checkout-process");
+  },
+);

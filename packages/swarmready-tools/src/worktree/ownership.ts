@@ -110,7 +110,9 @@ function validate(data: unknown, repo: string, required: string[], length: numbe
 export interface Ownership {
   mode: "none" | "snapshot" | "unknown";
   next: string;
-  check(context: Context): "active" | "unknown" | "clear";
+  check(
+    context: Pick<Context, "entry" | "target"> & { admin: string | undefined },
+  ): "active" | "unknown" | "clear";
 }
 
 export function ownershipPass(options: Options, length: number): Ownership {
