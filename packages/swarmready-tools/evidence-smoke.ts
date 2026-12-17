@@ -214,8 +214,24 @@ export function evidenceSmoke(bin: string, project: string): void {
     assert.match(scheduled.stdout, /sample\/project, applied/u);
   }
   checkCron(evidenceEnv);
-  const xdgEnv = ["-u", "AGENT_EVIDENCE_ROOT", "XDG_STATE_HOME=" + join(project, "xdg-state")];
-  check("put", [...scope, file, "--producer", "test"], 0, false, xdgEnv);
+  // Only the state directory may vary here: keep the fixture config so a
+  // host config or XDG_CONFIG_HOME can never redirect this put.
+  const xdgEnv = [
+    "-u",
+    "AGENT_EVIDENCE_ROOT",
+    "AGENT_EVIDENCE_CONFIG=" + config,
+    "XDG_CONFIG_HOME=" + join(project, "xdg-config"),
+    "XDG_STATE_HOME=" + join(project, "xdg-state"),
+  ];
+  const xdgRun = check<CommittedRun>(
+    "put",
+    [...scope, file, "--producer", "test"],
+    0,
+    false,
+    xdgEnv,
+  );
+  assert.ok(xdgRun.data);
+  assert.ok(xdgRun.data.directory.startsWith(join(project, "xdg-state", "agent-evidence") + "/"));
   checkCron(xdgEnv);
   assert.match(
     check<string>("prune", ["--print-schedule", "systemd"]).data ?? "",
