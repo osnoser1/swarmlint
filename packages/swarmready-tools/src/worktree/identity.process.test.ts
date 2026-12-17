@@ -448,27 +448,84 @@ for (const locked of [false, true])
     },
   );
 
+// Git rejects a .git directory whose HEAD is not a ref or an object name, or
+// whose common directory lacks objects or refs, and searches above it.
+const rejections: [string, (own: string, root: string) => void][] = [
+  ["HEAD", (own) => writeFileSync(join(own, "HEAD"), "broken\n")],
+  ["commondir", (own) => rmSync(join(own, "commondir"))],
+  [
+    "commondir naming a directory without objects",
+    (own, root) => {
+      mkdirSync(join(root, "empty"));
+      writeFileSync(join(own, "commondir"), join(root, "empty") + "\n");
+    },
+  ],
+];
+for (const locked of [false, true])
+  for (const [damage, apply] of rejections)
+    void test(
+      "WL-unreadable-git-identity Git skips a linked directory with broken " +
+        damage +
+        (locked ? " under lock" : " without lock"),
+      (t) => {
+        const { root, topic, other, admin, git, rows, row } = fixture(t);
+        const own = git("-C", topic, "rev-parse", "--absolute-git-dir");
+        if (locked) git("worktree", "lock", topic);
+        rmSync(join(topic, ".git"));
+        symlinkSync(own, join(topic, ".git"));
+        apply(own, root);
+        copyFileSync(join(other, ".git"), join(root, "harness", ".git"));
+        assert.equal(git("-C", topic, "rev-parse", "--absolute-git-dir"), admin);
+        const peer = row(rows(), other);
+        assert.equal(peer.reason, "unreadable-git-identity");
+        assert.ok(peer.next.includes(topic), peer.next);
+      },
+    );
+
+void test("WL-unreadable-git-identity keeps peers when Git rejects the admin a gitfile names", (t) => {
+  const { root, topic, other, git, rows, row } = fixture(t);
+  const own = git("-C", topic, "rev-parse", "--absolute-git-dir");
+  writeFileSync(join(own, "HEAD"), "broken\n");
+  copyFileSync(join(other, ".git"), join(root, "harness", ".git"));
+  // Git stops at a gitfile it cannot use: the checkout resolves no admin.
+  assert.throws(() => git("-C", topic, "rev-parse", "--absolute-git-dir"), /not a git repository/u);
+  const peer = row(rows(), other);
+  assert.equal(peer.reason, "unreadable-git-identity");
+  assert.ok(peer.next.includes(topic), peer.next);
+});
+
+void test("WL-unreadable-git-identity passes a peer when Git keeps a linked directory", (t) => {
+  const { root, topic, other, git, rows, row } = fixture(t);
+  const own = git("-C", topic, "rev-parse", "--absolute-git-dir");
+  rmSync(join(topic, ".git"));
+  symlinkSync(own, join(topic, ".git"));
+  copyFileSync(join(other, ".git"), join(root, "harness", ".git"));
+  // Git accepts the linked directory and never reads the pointer above it.
+  assert.equal(realpathSync(git("-C", topic, "rev-parse", "--absolute-git-dir")), own);
+  assert.notEqual(row(rows(), other).reason, "unreadable-git-identity");
+});
+
 void test("WL-worktree-lock keeps peers of a checkout that Git treats as foreign", (t) => {
   const { root, topic, other, admin, git, cliEnv, rows, row } = fixture(t);
   writeFileSync(join(topic, ".git"), readFileSync(join(other, ".git")));
   git("worktree", "lock", topic);
-  // Make Git refuse the locked checkout as another user's, wherever it runs.
+  // Make Git refuse the locked checkout as another user's, wherever it runs,
+  // the classifier's empty environment included.
   const bin = join(root, "bin");
   mkdirSync(bin);
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   writeFileSync(
     join(bin, "git"),
     [
       "#!/bin/sh",
-      'for arg in "$PWD" "$@"; do',
-      '  case "$arg" in "$FIXTURE_TOPIC"*) export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 ;; esac',
+      'for arg in "$(pwd -P)" "$@"; do',
+      '  case "$arg" in \'' + topic + "'*) export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 ;; esac",
       "done",
-      'exec "$FIXTURE_GIT" "$@"',
+      "exec '" + real + '\' "$@"',
       "",
     ].join("\n"),
     { mode: 0o755 },
   );
-  cliEnv.FIXTURE_GIT = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  cliEnv.FIXTURE_TOPIC = topic;
   cliEnv.PATH = bin + ":" + (process.env.PATH ?? "");
   const foreign = (...args: string[]) =>
     execFileSync(join(bin, "git"), ["-C", topic, ...args], {
@@ -479,11 +536,13 @@ void test("WL-worktree-lock keeps peers of a checkout that Git treats as foreign
   // Only an ownership exception lets Git confirm the shared admin.
   assert.throws(() => foreign("rev-parse", "--absolute-git-dir"), /dubious ownership/u);
   assert.equal(foreign("-c", "safe.directory=*", "rev-parse", "--absolute-git-dir"), admin);
+  // Git confirms no admin for the checkout it refuses, so every peer is kept
+  // and the next command names that checkout.
   const inventory = rows();
   assert.equal(row(inventory, topic).reason, "worktree-lock");
   const peer = row(inventory, other);
   assert.equal(peer.reason, "unreadable-git-identity");
-  assert.ok(peer.next.includes(other) && !peer.next.includes(topic), peer.next);
+  assert.ok(peer.next.includes(topic), peer.next);
 });
 
 void test("WL-unreadable-git-identity changes no checkout or admin file", (t) => {

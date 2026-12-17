@@ -1,11 +1,14 @@
 // Fixed CommonJS text that the supervised child runs with `node -e`. Only argv
-// carries repository data: the common directory, then each registered path, as
-// lowercase hex of the original bytes. It reads metadata and gitfiles only. It
-// runs no Git, reads no Git configuration and starts no process.
+// carries data: the absolute Git executable, the common directory, then each
+// registered path, as lowercase hex of the original bytes. It reads metadata
+// and gitfiles, and starts one process per found checkout: Git's own answer
+// for the admin directory, from an environment with LC_ALL=C and no global or
+// system configuration.
 //
 // Output protocol SR1. Each line ends in LF:
 //   SR1 BEGIN i                 before entry i is touched
-//   SR1 FOUND i T A D I         physical checkout T and admin A (hex), admin dev and ino
+//   SR1 FOUND i T A D I         physical checkout T and admin A (hex), admin dev and ino;
+//                               Git in T resolves the same admin
 //   SR1 ABSENT i ROOT C -       lstat of the registered path failed with C
 //   SR1 ABSENT i DOT C T        lstat of <path>/.git failed with C, and no
 //                               .git or HEAD is in or above T or <path>
@@ -14,8 +17,12 @@
 // C is ENOENT or ENOTCONN. classify() is the only place that decides absence.
 export const worker = String.raw`"use strict";
 const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
 const big = { bigint: true };
 const limit = 1048576n;
+// Git answers within this budget, or the batch is unknown, before the
+// supervisor's two-second deadline ends this process.
+const deadline = process.hrtime.bigint() + 1500000000n;
 
 function check(ok) {
   if (!ok) throw new Error("uncertain identity");
@@ -92,7 +99,32 @@ function unclaimed(paths) {
     }
   }
 }
-function classify(value, common) {
+// Git may reject the entry the pointer names, a .git directory with a broken
+// HEAD or without commondir for example, and search above the checkout. Only
+// the directory Git itself resolves, physical path and identity, counts.
+function resolve(program, target) {
+  const left = (deadline - process.hrtime.bigint()) / 1000000n;
+  check(left > 0n);
+  const result = spawnSync(program, ["rev-parse", "--absolute-git-dir"], {
+    cwd: target,
+    env: { LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    timeout: Number(left),
+    killSignal: "SIGKILL",
+    maxBuffer: 65536,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  check(result.error === undefined && result.status === 0 && result.signal === null);
+  check(result.stderr.length === 0);
+  const output = result.stdout;
+  check(output.length > 1 && output[output.length - 1] === 10);
+  const reported = output.subarray(0, output.length - 1);
+  check(text(reported)[0] === "/");
+  return {
+    path: text(fs.realpathSync.native(reported, { encoding: "buffer" })),
+    stat: fs.statSync(reported, big),
+  };
+}
+function classify(value, common, program) {
   let target;
   // The only proof of absence: lstat of the full registered path, or of that
   // path with /.git appended, fails with ENOENT or ENOTCONN. Every other
@@ -145,6 +177,9 @@ function classify(value, common) {
     // An empty or foreign directory is not an admin. Never follow a special HEAD.
     const head = admin + "/HEAD";
     read(head, fs.lstatSync(head, big));
+    const used = resolve(program, target);
+    check(used.path === admin);
+    same(resolved, used.stat);
     if (kind.isDirectory()) same(kind, fs.statSync(dot, big));
     else unchanged(kind, fs.statSync(dot, big));
     same(resolved, fs.statSync(source, big));
@@ -162,13 +197,15 @@ function emit(...fields) {
     offset += count;
   }
 }
-const [root, ...paths] = process.argv.slice(1);
+const [git, root, ...paths] = process.argv.slice(1);
+const program = text(bytes(git));
+check(program[0] === "/");
 const common = text(bytes(root));
 check(common[0] === "/");
 let count = 0;
 for (const value of paths) {
   emit("BEGIN", count);
-  const answer = classify(value, common);
+  const answer = classify(value, common, program);
   emit(answer[0], count, ...answer.slice(1));
   count++;
   if (answer[0] === "UNKNOWN") break;

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import * as child from "node:child_process";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import vm from "node:vm";
 
 import { superviseNode } from "./git.ts";
 import {
   classifyAll,
+  gitProgram,
   lookupIdentities,
   parseBatch,
   resolveIdentities,
@@ -20,6 +22,7 @@ import type { Registration } from "./registrations.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const hex = (path: string | Buffer) => Buffer.from(path).toString("hex");
+const program = gitProgram() ?? "";
 
 // Checkout a reaches checkout b's admin through a .git symlink to b's gitfile.
 function fixture(t: TestContext) {
@@ -56,9 +59,16 @@ function rebase(value: unknown, from: string, to: string): unknown {
   const moved = to + text.slice(from.length);
   return Buffer.isBuffer(value) ? Buffer.from(moved) : moved;
 }
-// Run the exact worker text with a filesystem that can fail any one call or
-// change what it returns.
-function evaluate(args: string[], fault?: (call: number) => Fault, change?: Change, bind?: Bind) {
+// Run the exact worker text, after the Git executable argument, with a
+// filesystem and a Git launcher that can fail any one call or change what it
+// returns. A Git call's subject is its working directory.
+function evaluate(
+  args: string[],
+  fault?: (call: number) => Fault,
+  change?: Change,
+  bind?: Bind,
+  clock: () => bigint = () => process.hrtime.bigint(),
+) {
   const output: string[] = [];
   const calls: { name: string; subject: string; args: unknown[] }[] = [];
   const descriptors = new Map<number, string>();
@@ -66,7 +76,12 @@ function evaluate(args: string[], fault?: (call: number) => Fault, change?: Chan
     (name: string, real: (...args: never[]) => unknown) =>
     (...args: unknown[]) => {
       const first = args[0];
-      const subject = typeof first === "number" ? (descriptors.get(first) ?? "") : String(first);
+      const subject =
+        name === "spawnSync"
+          ? String((args[2] as { cwd?: unknown } | undefined)?.cwd)
+          : typeof first === "number"
+            ? (descriptors.get(first) ?? "")
+            : String(first);
       calls.push({ name, subject, args });
       const error = fault?.(calls.length - 1);
       if (error !== undefined) throw error;
@@ -92,10 +107,12 @@ function evaluate(args: string[], fault?: (call: number) => Fault, change?: Chan
       return length;
     },
   };
+  const launcher = { spawnSync: call("spawnSync", child.spawnSync) };
   vm.runInNewContext(worker, {
     Buffer,
-    process: { argv: ["node", ...args] },
+    process: { argv: ["node", hex(program), ...args], hrtime: { bigint: clock } },
     require: (id: string) => {
+      if (id === "node:child_process") return launcher;
       assert.equal(id, "node:fs");
       return fake;
     },
@@ -222,13 +239,16 @@ void test("WL-unreadable-git-identity classifier stops at the first unknown entr
   assert.throws(() =>
     vm.runInNewContext(worker, {
       Buffer,
-      process: { argv: ["node", hex(common), hex(a)] },
-      require: () => ({
-        ...fs,
-        writeSync() {
-          throw Object.assign(new Error("EPIPE"), { code: "EPIPE" });
-        },
-      }),
+      process: { argv: ["node", hex(program), hex(common), hex(a)], hrtime: process.hrtime },
+      require: (id: string) =>
+        id === "node:child_process"
+          ? child
+          : {
+              ...fs,
+              writeSync() {
+                throw Object.assign(new Error("EPIPE"), { code: "EPIPE" });
+              },
+            },
     }),
   );
   assert.equal(
@@ -237,6 +257,14 @@ void test("WL-unreadable-git-identity classifier stops at the first unknown entr
   );
   assert.throws(() => evaluate(["2F", hex(a)]));
   assert.throws(() => evaluate([hex("relative"), hex(a)]));
+  // The Git executable must be an absolute path too.
+  assert.throws(() =>
+    vm.runInNewContext(worker, {
+      Buffer,
+      process: { argv: ["node", hex("git"), hex(common), hex(a)], hrtime: process.hrtime },
+      require: (id: string) => (id === "node:child_process" ? child : fs),
+    }),
+  );
 });
 
 // A stat result with one field changed, as if the file changed between calls.
@@ -310,6 +338,93 @@ void test("WL-unreadable-git-identity classifier rejects a pointer that changes 
     ).output,
     unknown,
   );
+});
+
+void test("WL-unreadable-git-identity classifier confirms the admin with Git", (t) => {
+  const { root, b, common } = fixture(t);
+  const admin = join(common, "worktrees", "b");
+  const args = [hex(common), hex(b)];
+  const healthy = evaluate(args);
+  assert.match(healthy.output, /^SR1 BEGIN 0\nSR1 FOUND 0 /u);
+  // One Git call in the physical checkout, from a minimal environment.
+  const runs = healthy.calls.filter((entry) => entry.name === "spawnSync");
+  assert.equal(runs.length, 1);
+  const [file, argv, options] = (runs[0]?.args ?? []) as [string, string[], child.SpawnSyncOptions];
+  assert.equal(file, program);
+  // Copies leave the worker's realm, so the comparison sees values only.
+  assert.deepEqual([...argv], ["rev-parse", "--absolute-git-dir"]);
+  assert.equal(options.cwd, b);
+  assert.deepEqual(
+    { ...options.env },
+    {
+      LC_ALL: "C",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    },
+  );
+  assert.equal(options.killSignal, "SIGKILL");
+  assert.ok(typeof options.timeout === "number" && options.timeout > 0 && options.timeout <= 1500);
+  const unknown = "SR1 BEGIN 0\nSR1 UNKNOWN 0 " + hex(b) + "\nSR1 END 1\n";
+  type Result = child.SpawnSyncReturns<Buffer>;
+  const answer =
+    (edit: (result: Result) => Partial<Result>): Change =>
+    (_call, result, site) =>
+      site.name === "spawnSync" ? { ...(result as Result), ...edit(result as Result) } : result;
+  const cases: [string, (result: Result) => Partial<Result>][] = [
+    ["another admin", () => ({ stdout: Buffer.from(common + "\n") })],
+    ["a refused checkout", () => ({ status: 128 })],
+    ["a warning", () => ({ stderr: Buffer.from("warning: dubious\n") })],
+    ["a signal", () => ({ signal: "SIGKILL" })],
+    ["a timeout", () => ({ error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) })],
+    ["no final newline", (result) => ({ stdout: result.stdout.subarray(0, -1) })],
+    ["another final byte", () => ({ stdout: Buffer.from(admin + "x") })],
+    // Relative to this process, the path names the admin.
+    ["a relative path", () => ({ stdout: Buffer.from(relative(process.cwd(), admin) + "\n") })],
+    ["two lines", (result) => ({ stdout: Buffer.concat([result.stdout, result.stdout]) })],
+  ];
+  for (const [label, edit] of cases)
+    assert.equal(evaluate(args, undefined, answer(edit)).output, unknown, label);
+  // Another spelling of the same admin passes; another identity at its path does not.
+  fs.symlinkSync(admin, join(root, "spelled"));
+  const spelled = answer(() => ({ stdout: Buffer.from(join(root, "spelled") + "\n") }));
+  assert.equal(evaluate(args, undefined, spelled).output, healthy.output);
+  const both =
+    (a: Change, b: Change): Change =>
+    (call, result, site) =>
+      b(call, a(call, result, site), site);
+  const elsewhere = nth("statSync", join(root, "spelled"), [1], (stat) => changed(stat, "ino"));
+  assert.equal(evaluate(args, undefined, both(spelled, elsewhere)).output, unknown);
+  // Another path with the admin's identity, as a mount alias would show it.
+  const alias = both(
+    answer(() => ({ stdout: Buffer.from(common + "\n") })),
+    nth("statSync", common, [1], () => fs.statSync(admin, { bigint: true })),
+  );
+  assert.equal(evaluate(args, undefined, alias).output, unknown);
+  // A pointer replaced while Git runs fails the final checks.
+  const dot = join(b, ".git");
+  const swap = (_call: number, result: unknown, site: { name: string }) => {
+    if (site.name === "spawnSync") {
+      fs.renameSync(dot, dot + ".old");
+      fs.copyFileSync(dot + ".old", dot);
+    }
+    return result;
+  };
+  assert.equal(evaluate(args, undefined, swap).output, unknown);
+  fs.rmSync(dot);
+  fs.renameSync(dot + ".old", dot);
+  // Git runs in the physical checkout, whatever spelling registered it.
+  fs.symlinkSync(b, join(root, "link"));
+  const linked = evaluate([hex(common), hex(join(root, "link"))]);
+  assert.match(linked.output, /^SR1 BEGIN 0\nSR1 FOUND 0 /u);
+  assert.deepEqual(
+    linked.calls.filter((entry) => entry.name === "spawnSync").map((entry) => entry.subject),
+    [b],
+  );
+  // A spent budget starts no Git.
+  let now = process.hrtime.bigint();
+  const late = evaluate(args, undefined, undefined, undefined, () => (now += 2000000000n));
+  assert.equal(late.output, unknown);
+  assert.ok(!late.calls.some((entry) => entry.name === "spawnSync"));
 });
 
 void test("WL-unreadable-git-identity classifier answers for each pointer shape", (t) => {
@@ -782,6 +897,23 @@ void test("WL-unreadable-git-identity keeps every registration without a Node ru
   process.execPath = join(fs.realpathSync(tmpdir()), "swarmready");
   const result = lookupIdentities([hex("/r/.git"), hex("/w/a")]);
   assert.match(String(result.error), /No Node runtime/u);
+  assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
+});
+
+void test("WL-unreadable-git-identity keeps every registration without Git on PATH", (t) => {
+  const path = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  // Only absolute directories count: a relative one names a different
+  // executable from each working directory.
+  const bin = fs.mkdtempSync(join(tmpdir(), "identity-path-"));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(join(bin, "git"), "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = relative(process.cwd(), bin) + ":" + join(bin, "missing");
+  assert.equal(gitProgram(), undefined);
+  const result = lookupIdentities([hex("/r/.git"), hex("/w/a")]);
+  assert.match(String(result.error), /No Git executable/u);
   assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
 });
 

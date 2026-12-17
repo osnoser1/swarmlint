@@ -126,11 +126,18 @@ two seconds per batch. On timeout its supervisor kills it. A child stuck in
 uninterruptible I/O exits when the mount responds. Only a checkout or `.git`
 that is missing (`ENOENT`) or disconnected (`ENOTCONN`) counts as absent, and a
 missing `.git` only when no `.git` or `HEAD` exists in the checkout or above it,
-where Git would look for a repository instead. Git calls in a checkout set
-`GIT_CEILING_DIRECTORIES` to its parent, so Git never looks above it. Any
-other failure, a timeout, or invalid UTF-8 in any registered path keeps every
-registration, and `next` names the checkout to inspect. A runtime other than
-the `node` executable, including the native build, keeps every registration.
+where Git would look for a repository instead. A present `.git` counts only
+when Git agrees: the child runs `git rev-parse --absolute-git-dir` in the
+checkout, with only `LC_ALL=C` and no global or system configuration, and its
+answer must have the admin path and identity the pointer names. Git skips a
+`.git` directory it rejects, for example with a broken `HEAD` or without
+`commondir`, and searches above the checkout. Git calls in a checkout from
+the inventory itself set `GIT_CEILING_DIRECTORIES` to its parent, so they
+never look above it. Any other failure, a refused or mismatched Git answer, a
+timeout, or invalid UTF-8 in any registered path keeps every registration, and
+`next` names the checkout to inspect. A runtime other than
+the `node` executable, including the native build, or a `PATH` without an
+absolute directory holding `git`, keeps every registration.
 
 Use `swarmready worktree contract --json` to read the version, capabilities,
 reason codes and invalid UTF-8 encoding. Inventory returns one row per Git

@@ -1,4 +1,5 @@
-import { basename, isAbsolute } from "node:path";
+import { accessSync, constants, statSync } from "node:fs";
+import { basename, isAbsolute, join } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
 import { superviseNode } from "./git.ts";
@@ -146,10 +147,27 @@ function interpreter(): string | undefined {
   return isAbsolute(node) && basename(node) === "node" ? node : undefined;
 }
 
+// The child starts from an empty environment, so it runs the Git that the
+// caller's PATH names, by absolute path.
+export function gitProgram(): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(":")) {
+    if (!isAbsolute(dir)) continue;
+    const candidate = join(dir, "git");
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Not here; keep searching PATH as exec does.
+    }
+  }
+  return undefined;
+}
+
 export function lookupIdentities(data: string[]): Transport {
   const node = interpreter();
-  if (node !== undefined) {
-    const result = superviseNode(node, worker, data);
+  const git = gitProgram();
+  if (node !== undefined && git !== undefined) {
+    const result = superviseNode(node, worker, [Buffer.from(git).toString("hex"), ...data]);
     return {
       status: result.status,
       signal: result.signal,
@@ -162,7 +180,7 @@ export function lookupIdentities(data: string[]): Transport {
   return {
     status: null,
     signal: null,
-    error: new Error("No Node runtime"),
+    error: new Error(node === undefined ? "No Node runtime" : "No Git executable"),
     stdout: empty,
     stderr: empty,
   };
