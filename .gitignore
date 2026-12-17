@@ -1,3 +1,7 @@
 node_modules/
 /packages/swarmready/dist/
 /packages/swarmready/.pack/
+/packages/swarmready-tools/dist/
+/packages/swarmready-tools/.pack/
+/packages/swarmready-tools/src/registry.generated.ts
+/packages/swarmready-tools/**/.*.tmp

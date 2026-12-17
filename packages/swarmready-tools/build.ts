@@ -1,0 +1,17 @@
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+
+import { stripPackageManifest } from "../../tools/package-assets.ts";
+
+if (process.argv.includes("--clean")) {
+  for (const path of ["dist", ".pack"]) await rm(path, { recursive: true, force: true });
+} else {
+  const manifest = JSON.parse(await readFile("package.json", "utf8")) as Record<string, unknown>;
+  await mkdir(".pack", { recursive: true });
+  await writeFile(
+    ".pack/package.json",
+    JSON.stringify(stripPackageManifest(manifest), null, 2) + "\n",
+  );
+  await cp("dist", ".pack/dist", { recursive: true });
+  await cp("../../LICENSE", ".pack/LICENSE");
+  await cp("README.md", ".pack/README.md");
+}
