@@ -1,6 +1,6 @@
 # Worktree mount re-exposure fixture inputs
 
-These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. Stub filesystem state and process references as recorded; `Pass` means only this gate passes. `group` is an organizing label and does not change the verdict. Each fixture has an independent temporary process and mount source.
+These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. In `foreign_fixtures`, compare each foreign table against the inspector-derived checkout identity; a null expected result is a pending decision. Stub filesystem state and process references as recorded; `Pass` means only this gate passes. `group` is an organizing label and does not change the verdict. Each fixture has an independent temporary process and mount source.
 
 ```json
 {
@@ -1816,6 +1816,160 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       },
       "note": "symlink is traversable; only the tail is unsearchable",
       "group": "coordinator"
+    },
+    {
+      "id": "X10",
+      "desc": "passthrough FUSE with allow_other, source /dev/fuse",
+      "checkout": "/work/wt",
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": [],
+        "nondir": ["/dev/fuse"]
+      },
+      "st_dev": null,
+      "expected": "Keep",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "96 43 0:164 / /srv/mirror rw,relatime shared:1 - fuse /dev/fuse rw,user_id=1000,group_id=1000,allow_other"
+        ]
+      },
+      "note": "",
+      "group": "coordinator"
+    },
+    {
+      "id": "X10b",
+      "desc": "same FUSE /dev/fuse source WITHOUT allow_other (decided: non-path, skipped)",
+      "checkout": "/work/wt",
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": [],
+        "nondir": ["/dev/fuse"]
+      },
+      "st_dev": null,
+      "expected": "Pass",
+      "lines": {
+        "base_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "append": [
+          "96 43 0:164 / /srv/mirror rw,relatime shared:1 - fuse /dev/fuse rw,user_id=1000,group_id=1000"
+        ]
+      },
+      "note": "",
+      "group": "coordinator"
+    }
+  ],
+  "foreign_fixtures": [
+    {
+      "id": "Y01",
+      "description": "LXD container, rootfs on a ZFS dataset, host disk device = checkout at /app",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "600 599 0:77 / / rw,relatime - zfs default/containers/c1 rw,xattr,posixacl",
+        "601 600 259:2 /work/wt /app rw,relatime - ext4 /dev/nvme0n1p2 rw",
+        "602 600 0:78 / /proc rw - proc proc rw"
+      ],
+      "fs": null,
+      "expected": "Keep",
+      "pending": null
+    },
+    {
+      "id": "Y02",
+      "description": "systemd-nspawn directory container on the same ext4, --bind=<checkout>:/app",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "700 699 259:2 /var/lib/machines/c / rw - ext4 /dev/nvme0n1p2 rw",
+        "701 700 259:2 /work/wt /app rw - ext4 /dev/nvme0n1p2 rw"
+      ],
+      "fs": null,
+      "expected": "Keep",
+      "pending": null
+    },
+    {
+      "id": "Y04",
+      "description": "rootful Docker container (overlay root), no checkout bind",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "500 499 0:300 / / rw,relatime - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/AAA:/var/lib/docker/overlay2/l/BBB,upperdir=/var/lib/docker/overlay2/ccc/diff,workdir=/var/lib/docker/overlay2/ccc/work",
+        "510 500 259:2 /var/lib/docker/containers/ddd/resolv.conf /etc/resolv.conf rw - ext4 /dev/nvme0n1p2 rw",
+        "511 500 259:2 /var/lib/docker/containers/ddd/hosts /etc/hosts rw - ext4 /dev/nvme0n1p2 rw",
+        "502 500 0:301 / /proc rw - proc proc rw"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/var/lib/docker"]
+      },
+      "expected": "Pass",
+      "pending": null
+    },
+    {
+      "id": "Y05",
+      "description": "systemd sandboxed service: namespace copy of / + PrivateTmp + ProtectHome",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw",
+        "801 800 259:2 /tmp/systemd-private-x-svc/tmp /tmp rw - ext4 /dev/nvme0n1p2 rw",
+        "802 800 0:29 /systemd/inaccessible/dir /work rw - tmpfs tmpfs rw"
+      ],
+      "fs": null,
+      "expected": null,
+      "pending": "coordinator decision"
+    },
+    {
+      "id": "Y06",
+      "description": "NFS checkout; LXD container (ZFS root) mounts the same export (own superblock) at /data",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw",
+        "60 43 0:55 / /work/users rw,relatime shared:1 - nfs4 fs1:/export/work/users rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2"
+      ],
+      "checkout": "/work/users/u/wt",
+      "foreign_table": [
+        "600 599 0:77 / / rw - zfs default/containers/c1 rw",
+        "603 600 0:90 / /data rw - nfs4 fs1:/export/work/users rw,vers=4.2,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.0.2.5,local_lock=none,addr=192.0.2.2"
+      ],
+      "fs": null,
+      "expected": "Keep",
+      "pending": null
+    },
+    {
+      "id": "Y07",
+      "description": "btrfs: nspawn container on subvolume @machines/c, --bind=<checkout>:/app",
+      "inspector": [
+        "43 1 259:2 / / rw shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "60 43 0:44 /@home /work/users rw shared:1 - btrfs /dev/nvme1n1p2 rw,subvol=/@home"
+      ],
+      "checkout": "/work/users/u/wt",
+      "foreign_table": [
+        "900 899 0:44 /@machines/c / rw - btrfs /dev/nvme1n1p2 rw,subvol=/@machines/c",
+        "901 900 0:44 /@home/u/wt /app rw - btrfs /dev/nvme1n1p2 rw,subvol=/@home"
+      ],
+      "fs": null,
+      "expected": "Keep",
+      "pending": null
     }
   ]
 }
