@@ -22,6 +22,13 @@ for (const [name, source] of Object.entries({
   launcher: 'export { inspectGit } from "./git.ts";',
   alias: 'import { observe as run } from "./git.ts"; export { run };',
   defaultExport: 'import * as git from "./git.ts"; export default git;',
+  member: 'import * as git from "./git.ts"; export const run = git.inspectGit;',
+  awaited:
+    'import { inspectRemote } from "./git.ts"; export async function run(...args) { return await inspectRemote(...args); }',
+  asserted: 'import { inspectGit } from "./git.ts"; export const run = inspectGit as unknown;',
+  satisfies:
+    'import { inspectGit } from "./git.ts"; export const run = inspectGit satisfies Function;',
+  outside: 'import "../../../../packages/swarmready/src/config-ratchet/git.ts";',
   constant: 'import { inspectGit } from "./git.ts"; export const run = inspectGit;',
   object: 'import { inspectGit } from "./git.ts"; export const api = { inspectGit };',
   defaultObject: 'import { inspectGit } from "./git.ts"; export default { run: inspectGit };',
@@ -34,8 +41,7 @@ for (const [name, source] of Object.entries({
     'import type {ResolvedProgram as P} from "./git-program.ts"; inspectGit("git" as unknown as P, "/", []);',
   qualifiedCast:
     'import type * as gp from "./git-program.ts"; inspectGit("git" as unknown as gp.ResolvedProgram, "/", []);',
-  neverCast: 'inspectGit("git" as never, "/", []);',
-  selection: 'import { gitProgram as select } from "./git-program.ts"; select();',
+  neverCast: 'import {inspectGit} from "./git.ts"; inspectGit("git" as never, "/", []);',
   cast: 'inspectGit("git" as unknown as ResolvedProgram, "/", []);',
 })) {
   void test("worktree program rejects " + name, () => {
@@ -45,6 +51,7 @@ for (const [name, source] of Object.entries({
 
 for (const target of [
   "../../../../tools/git.ts",
+  "../../../../packages/swarmready/src/config-ratchet/git.ts",
   "./process.ts",
   "./git.ts",
   "../test/worktree-process.ts",
@@ -72,11 +79,30 @@ void test("worktree code can import the launcher directly", () => {
   );
 });
 
-void test("only inventory selects Git, once", () => {
-  const files = new Map([
-    ["worktree/inventory.ts", 'import {gitProgram} from "./git-program.ts"; gitProgram();'],
-  ]);
-  assert.deepEqual(checkProgramImports(files), []);
-  files.set("worktree/inventory.ts", files.get("worktree/inventory.ts") + "gitProgram();");
-  assert.equal(checkProgramImports(files).length, 1);
+for (const [name, source] of Object.entries({
+  fixed:
+    'import { inspectGit } from "./git.ts"; export function readHead(p, repo) { return inspectGit(p, repo, ["rev-parse", "HEAD"]); }',
+  arrow:
+    'import { inspectGit } from "./git.ts"; export const version = (p, repo) => inspectGit(p, repo, ["--version"]);',
+  remote:
+    'import { inspectRemote } from "./git.ts"; export async function refs(p, repo) { return await inspectRemote(p, repo, ["ls-remote"], 1000); }',
+  never: "export function check(k: string) { return unreachable(k as never); }",
+})) {
+  void test("worktree code allows " + name, () => {
+    assert.deepEqual(checkProgramImports(new Map([[probe, source]])), []);
+  });
+}
+
+void test("unrelated tools can define their own gitProgram", () => {
+  assert.deepEqual(
+    checkProgramImports(
+      new Map([
+        [
+          "tools/other.ts",
+          'function gitProgram() { return "git"; } export const label = gitProgram();',
+        ],
+      ]),
+    ),
+    [],
+  );
 });

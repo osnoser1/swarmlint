@@ -9,11 +9,12 @@ import vm from "node:vm";
 import { shellQuote } from "../shared/output.ts";
 import {
   childProcess,
+  testGit,
   execFileSync,
   type SpawnSyncOptions,
   type SpawnSyncReturns,
 } from "../test/worktree-process.ts";
-import { gitProgram, nodeProgram, programPath, requireProgram } from "./git-program.ts";
+import { nodeProgram, programPath, requireProgram } from "./git-program.ts";
 import { inspectGit, superviseNode } from "./git.ts";
 import {
   classifyAll,
@@ -29,7 +30,7 @@ import type { Registration } from "./registrations.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const hex = (path: string | Buffer) => Buffer.from(path).toString("hex");
-const program = programPath(requireProgram(gitProgram()));
+const program = programPath(requireProgram(testGit()));
 
 // Checkout a reaches checkout b's admin through a .git symlink to b's gitfile.
 function fixture(t: TestContext) {
@@ -438,7 +439,7 @@ void test("WL-unreadable-git-identity classifier confirms the admin with Git", (
 void test("WL-unreadable-git-identity classifier answers for each pointer shape", (t) => {
   const { root, repo, a, b, admin, common, git } = fixture(t);
   const run = (path: string | Buffer) => {
-    const result = lookupIdentities([hex(common), hex(path)], gitProgram() ?? null);
+    const result = lookupIdentities([hex(common), hex(path)], testGit() ?? null);
     assert.equal(result.status, 0, result.stderr.toString());
     const parsed = parseBatch(result, 1);
     assert.ok(parsed.ok);
@@ -675,7 +676,7 @@ void test("WL-non-utf8-registration resolves a relative gitfile from a UTF-8 che
   const target = join(root, "café");
   fs.renameSync(b, target);
   fs.writeFileSync(join(target, ".git"), "gitdir: ../repo/.git/worktrees/b\n");
-  const result = parseBatch(lookupIdentities([hex(common), hex(target)], gitProgram() ?? null), 1);
+  const result = parseBatch(lookupIdentities([hex(common), hex(target)], testGit() ?? null), 1);
   assert.ok(result.ok);
   const row = result.rows[0];
   assert.equal(row?.kind, "found");
@@ -690,7 +691,7 @@ void test("WL-unreadable-git-identity preserves the newline in a pointer before 
   const dot = join(a, ".git");
   fs.rmSync(dot);
   fs.writeFileSync(dot, "gitdir: " + alias + "\0");
-  const result = parseBatch(lookupIdentities([hex(common), hex(a)], gitProgram() ?? null), 1);
+  const result = parseBatch(lookupIdentities([hex(common), hex(a)], testGit() ?? null), 1);
   assert.ok(result.ok);
   const row = result.rows[0];
   assert.equal(row?.kind, "found");
@@ -1036,7 +1037,7 @@ void test("WL-unreadable-git-identity keeps every registration without a Node ru
   const executable = join(runtime, "swarmready");
   fs.symlinkSync(real, executable);
   process.execPath = executable;
-  const result = lookupIdentities([hex("/r/.git"), hex("/w/a")], gitProgram() ?? null);
+  const result = lookupIdentities([hex("/r/.git"), hex("/w/a")], testGit() ?? null);
   assert.match(String(result.error), /No Node runtime/u);
   assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
 });
@@ -1052,8 +1053,8 @@ void test("WL-unreadable-git-identity keeps every registration without Git on PA
   t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
   fs.writeFileSync(join(bin, "git"), "#!/bin/sh\n", { mode: 0o755 });
   process.env.PATH = relative(process.cwd(), bin) + ":" + join(bin, "missing");
-  assert.equal(gitProgram(), undefined);
-  const result = lookupIdentities([hex("/r/.git"), hex("/w/a")], gitProgram() ?? null);
+  assert.equal(testGit(), undefined);
+  const result = lookupIdentities([hex("/r/.git"), hex("/w/a")], testGit() ?? null);
   assert.match(String(result.error), /Unconfirmed Git executable/u);
   assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
 });
@@ -1277,7 +1278,7 @@ void test("WL-unreadable-git-identity matches the tool's Git or keeps every regi
         try {
           process.env.PATH = entries.join(":");
           fs.rmSync(log, { force: true });
-          const selectedProgram = gitProgram();
+          const selectedProgram = testGit();
           if (selected === undefined) {
             const batch = parseBatch(
               lookupIdentities([hex(common), hex(b)], selectedProgram ?? null),

@@ -4,7 +4,7 @@ import { shellQuote, ToolError } from "../shared/output.ts";
 import type { Options, Context, Failure, Pass } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
-import { gitProgram, requireProgram } from "./git-program.ts";
+import { gitProgram, requireProgram, withGitSelection } from "./git-program.ts";
 import {
   checkoutCeiling,
   discoverGit,
@@ -85,6 +85,10 @@ type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
 };
 
 export async function inventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
+  return withGitSelection(() => inspectInventory(options, runner));
+}
+
+async function inspectInventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
   const program = gitProgram();
   const git: GitInspection =
     runner ?? ((cwd, args, ceiling) => inspectGit(requireProgram(program), cwd, args, ceiling));

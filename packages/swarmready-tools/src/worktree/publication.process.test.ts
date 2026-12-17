@@ -23,11 +23,21 @@ import {
   inspectGit,
   inspectGithub,
   inspectRemote,
+  pickGit,
+  pickProgram,
+  testGit,
   spawn,
 } from "../test/worktree-process.ts";
 import type { Observation, Pull } from "./forge.ts";
 import type { Options } from "./gate.ts";
-import { gitProgram, programPath, requireProgram, type ResolvedProgram } from "./git-program.ts";
+import {
+  gitProgram,
+  programPath,
+  requireProgram,
+  resolveProgram,
+  withGitSelection,
+  type ResolvedProgram,
+} from "./git-program.ts";
 import { inspectGit as readWithProgram, remoteCommand } from "./git.ts";
 import { inventory } from "./inventory.ts";
 
@@ -182,7 +192,7 @@ void test("WL-unreadable-git-identity keeps the selected Git for sparse index an
   const first = join(f.root, "first");
   const second = join(f.root, "second");
   const original = process.env.PATH ?? "";
-  const real = requireProgram(gitProgram());
+  const real = requireProgram(testGit());
   for (const bin of [first, second]) {
     mkdirSync(bin);
     writeFileSync(
@@ -197,7 +207,7 @@ void test("WL-unreadable-git-identity keeps the selected Git for sparse index an
   }
   process.env.PATH = first + ":" + original;
   try {
-    const selected = requireProgram(gitProgram());
+    const selected = requireProgram(testGit());
     const rows = await inventory(f.options, (cwd, args, ceiling) => {
       if (args[0] === "worktree") process.env.PATH = second + ":" + original;
       return readWithProgram(selected, cwd, args, ceiling);
@@ -1499,10 +1509,79 @@ void test("a cast cannot issue a Git program", () => {
 });
 
 void test("copying a resolved program does not copy its registration", () => {
-  const copy = { ...requireProgram(gitProgram()) };
+  const copy = { ...requireProgram(testGit()) };
   assert.throws(() => readWithProgram(copy, "/", ["--version"]), /resolver-issued/u);
 });
 
 void test("resolver freezes the issued handle", () => {
-  assert.ok(Object.isFrozen(requireProgram(gitProgram())));
+  assert.ok(Object.isFrozen(requireProgram(testGit())));
+});
+
+void test("WL-untracked-files aliases and duplicate modules share the pass selection", async (t) => {
+  const f = fixture(t);
+  const original = process.env.PATH ?? "";
+  const duplicate = (await import(
+    new URL("./git-program.ts?second", import.meta.url).href
+  )) as typeof import("./git-program.ts");
+  assert.notEqual(duplicate.gitProgram, gitProgram);
+  const alias = gitProgram;
+  const marker = join(f.root, "called");
+  writeFileSync(join(f.topic, "untracked"), "keep");
+  writeFileSync(join(f.root, "git"), "#!/bin/sh\n: > " + shellQuote(marker) + "\nexit 1\n", {
+    mode: 0o755,
+  });
+  try {
+    const rows = await inventory({
+      ...f.options,
+      get repo() {
+        const first = requireProgram(gitProgram());
+        process.env.PATH = f.root + ":" + original;
+        assert.equal(alias(), first);
+        assert.equal(pickGit(), first);
+        assert.equal(duplicate.gitProgram(), first);
+        assert.throws(() => duplicate.resolveProgram("git"), /inventory/u);
+        return f.repo;
+      },
+    });
+    assert.equal(rows.find(({ path }) => path === f.topic)?.reason, "untracked-files");
+    assert.throws(() => readFileSync(marker), { code: "ENOENT" });
+  } finally {
+    process.env.PATH = original;
+  }
+});
+
+const alias = resolveProgram;
+for (const [name, resolve] of Object.entries({
+  direct: resolveProgram,
+  alias,
+  reexport: pickProgram,
+})) {
+  void test("rejects a second Git lookup via " + name, () => {
+    const selected = requireProgram(testGit());
+    assert.throws(() => resolve("git"), /inventory/u);
+    assert.throws(() => resolve("git"), /inventory/u);
+    assert.throws(() => resolve(programPath(selected)), /inventory/u);
+  });
+}
+
+void test("overlapping Git selections preserve both confirmed and unconfirmed results", async () => {
+  const original = process.env.PATH ?? "";
+  try {
+    const confirmed = withGitSelection(async () => {
+      const selected = requireProgram(gitProgram());
+      await Promise.resolve();
+      assert.equal(pickGit(), selected);
+    });
+    process.env.PATH = ".";
+    const unconfirmed = withGitSelection(async () => {
+      assert.equal(gitProgram(), undefined);
+      await Promise.resolve();
+      assert.equal(withGitSelection(pickGit), undefined);
+    });
+    process.env.PATH = original;
+    await Promise.all([confirmed, unconfirmed]);
+    assert.equal(pickGit(), undefined);
+  } finally {
+    process.env.PATH = original;
+  }
 });

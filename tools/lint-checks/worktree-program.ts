@@ -33,7 +33,9 @@ function forwards(node: Node | null, names: Set<string>): boolean {
     case "AwaitExpression":
       return forwards(node.argument, names);
     case "CallExpression":
-      return forwards(node.callee, names);
+      return (
+        node.arguments.some((arg) => arg.type === "SpreadElement") && forwards(node.callee, names)
+      );
     case "TSAsExpression":
     case "TSSatisfiesExpression":
       return forwards(node.expression, names);
@@ -59,19 +61,22 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     dependencies.set(file, imports);
     const launchers = new Set<string>();
     const handles = new Set<string>();
-    const selectors = new Set(["gitProgram"]);
-    let selected = file !== "worktree/inventory.ts";
     function dependency(name: string, start: number, exported: boolean) {
-      const target = name.startsWith(".")
-        ? fileURLToPath(new URL(name, "file:///" + file)).slice(1)
-        : name;
+      const root = "/" + src + "/";
+      const path = name.startsWith(".")
+        ? fileURLToPath(new URL(name, "file://" + root + file))
+        : undefined;
+      if (path !== undefined && !path.startsWith(root)) {
+        offsets.add(start);
+        return false;
+      }
+      const target = path?.slice(root.length) ?? name;
       const child = target === "child_process" || target === "node:child_process";
       const spawn = child || target === launcher;
       if (exported && spawn) report(file, source, start);
       else if (
         (child && file !== launcher) ||
         blocked.has(target.replace(/^node:/u, "")) ||
-        target === "tools/git.ts" ||
         target.startsWith("test/") ||
         target.endsWith(".test.ts") ||
         target === "shared/process.ts" ||
@@ -86,7 +91,6 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       for (const { localName, importName } of entries) {
         if (spawn) launchers.add(localName.value);
         if (importName.name === "ResolvedProgram") handles.add(localName.value);
-        if (importName.name === "gitProgram") selectors.add(localName.value);
       }
     }
     if (file !== launcher && launchers.size > 0) {
@@ -130,25 +134,17 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       Property({ key }) {
         checkKey(key);
       },
-      CallExpression({ callee, start }) {
+      CallExpression({ callee, arguments: args }) {
+        const first = args[0];
         if (
-          (callee.type === "Identifier" && selectors.has(callee.name)) ||
-          (callee.type === "MemberExpression" &&
-            callee.property.type === "Identifier" &&
-            callee.property.name === "gitProgram")
-        ) {
-          if (selected)
-            report(
-              file,
-              source,
-              start,
-              "Select Git once in worktree/inventory.ts and pass the selected handle.",
-            );
-          selected = true;
-        }
+          callee.type === "Identifier" &&
+          launchers.has(callee.name) &&
+          first?.type === "TSAsExpression" &&
+          first.typeAnnotation.type === "TSNeverKeyword"
+        )
+          offsets.add(first.start);
       },
       TSAsExpression({ typeAnnotation: type }) {
-        if (type.type === "TSNeverKeyword") offsets.add(type.start);
         if (type.type !== "TSTypeReference") return;
         const name = type.typeName.type === "TSQualifiedName" ? type.typeName.right : type.typeName;
         if (
@@ -163,14 +159,11 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     for (const target of dependencies.get(file) ?? []) reachable.add(target);
     for (const start of reports.get(file) ?? []) report(file, files.get(file) ?? "", start);
   }
-  function report(
-    file: string,
-    source: string,
-    start: number,
-    message = "Import launchers directly from worktree/git.ts and pass resolver-issued programs.",
-  ) {
+  function report(file: string, source: string, start: number) {
     const line = source.slice(0, start).split("\n").length;
-    problems.add(`${src}/${file}:${line}: swarmready-lint(worktree-program): ${message}`);
+    problems.add(
+      `${src}/${file}:${line}: swarmready-lint(worktree-program): Import launchers directly from worktree/git.ts and pass resolver-issued programs.`,
+    );
   }
   return [...problems].sort();
 }
