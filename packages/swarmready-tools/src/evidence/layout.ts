@@ -340,17 +340,21 @@ export function describe(
     headSha: git?.head ?? null,
     initialChangeRequest: changeRequest,
   };
-  const actor: ActorMetadata = {
+  const actor = resolveActor(config, options.actor);
+  return { source, actor };
+}
+
+export function resolveActor(config: StoreConfig, actor?: ActorMetadata): ActorMetadata {
+  return {
     agentRunId:
-      options.actor?.agentRunId ??
+      actor?.agentRunId ??
       firstEnv(config.actorEnv?.agentRunId ?? ["AGENT_EVIDENCE_RUN_ID", "AO_RUN_ID"]),
     sessionId:
-      options.actor?.sessionId ??
+      actor?.sessionId ??
       firstEnv(config.actorEnv?.sessionId ?? ["AGENT_EVIDENCE_SESSION_ID", "T3CODE_THREAD_ID"]),
-    harness: options.actor?.harness,
-    role: options.actor?.role,
+    harness: actor?.harness,
+    role: actor?.role,
   };
-  return { source, actor };
 }
 
 function device(path: string) {

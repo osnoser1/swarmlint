@@ -13,6 +13,8 @@ export interface FailureSignature {
   readonly pattern: RegExp;
 }
 
+type LogSignature = FailureSignature & { readonly stripTerminalControls?: true };
+
 export interface FailureSample {
   readonly complete: boolean;
   readonly logs: readonly (string | null)[];
@@ -36,7 +38,38 @@ export interface FailureResult {
   readonly summary: string;
 }
 
-const signatures: readonly FailureSignature[] = [
+// Match each reporter's full line, including the whitespace and punctuation it owns.
+const pnpmFetchCode = String.raw`ERR_PNPM_FETCH_5\d{2}`;
+const pnpmResolverCode = "ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR";
+const pnpmRegistryRequest = String.raw`GET https?://\S+: [^\r\n]* - 5\d{2}`;
+const pnpmConnection = new RegExp(
+  [
+    // pnpm 9 and 10 use thin spaces on both sides of the code.
+    String.raw`^\u2009${pnpmFetchCode}\u2009 ${pnpmRegistryRequest}$`,
+    String.raw`^\u2009ERR_PNPM_META_FETCH_FAIL\u2009 GET https?://\S+: request to https?://\S+ failed, reason: ` +
+      String.raw`(?:(?:read |connect |getaddrinfo )?(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)(?: [^\r\n]+)?|socket hang up)$`,
+    // pnpm 11 brackets the code and pnpm 12 prints it as a standalone headline.
+    String.raw`^\[${pnpmFetchCode}\] ${pnpmRegistryRequest}$`,
+    String.raw`^Error: (?:${pnpmFetchCode}|${pnpmResolverCode})$`,
+    String.raw`^  [├╰]─▶ (?:${pnpmResolverCode}: Failed to fetch metadata from https?://[^\r\n]+|` +
+      String.raw`(?:Failed to resolve dependency tree: Failed to resolve dependency: )?Tarball server returned HTTP 5\d{2} for https?://\S+)$`,
+  ].join("|"),
+  "u",
+);
+
+// Git embeds libcurl's detail after its own column-zero diagnostic prefix.
+// The lookahead finds the cause without retrying it at every occurrence if the line has an embedded CR.
+const gitTransportFailure = String.raw`(?=[^\r\n]*\b(?:[Cc]onnection reset by peer|ECONNRESET|ETIMEDOUT|[Tt]imed out)\b)[^\r\n]*`;
+const gitRemoteTransient = new RegExp(
+  [
+    String.raw`^fatal: unable to access 'https?://[^'\r\n]+': (?:The requested URL returned error: 50[0234][ \t]*|${gitTransportFailure})$`,
+    String.raw`^error: RPC failed; HTTP (?<status>50[0234]) curl 22 The requested URL returned error: \k<status>[ \t]*$`,
+    String.raw`^error: RPC failed; curl (?:28|35|56) ${gitTransportFailure}$`,
+  ].join("|"),
+  "u",
+);
+
+const signatures: readonly LogSignature[] = [
   {
     id: "registry-connection",
     classification: "infrastructure",
@@ -55,6 +88,18 @@ const signatures: readonly FailureSignature[] = [
     pattern: /^npm (?:error|ERR!) code (?:ECONNRESET|ETIMEDOUT)\s*$/iu,
   },
   {
+    id: "pnpm-connection",
+    classification: "infrastructure",
+    stripTerminalControls: true,
+    pattern: pnpmConnection,
+  },
+  {
+    id: "git-remote-transient",
+    classification: "infrastructure",
+    stripTerminalControls: true,
+    pattern: gitRemoteTransient,
+  },
+  {
     id: "disk-full",
     classification: "environment",
     pattern: /^(?:(?:Error: )?ENOSPC: |write [^:]{1,512}: )?no space left on device\b/iu,
@@ -70,6 +115,12 @@ const signatures: readonly FailureSignature[] = [
     pattern: /^SWARMREADY_INTERMITTENT_TEST (?<testId>\S+)\s*$/u,
   },
 ];
+
+for (const { id, pattern } of signatures) {
+  if (pattern.global || pattern.sticky) {
+    throw new Error(`Remove the g and y flags from the built-in CI recovery signature ${id}.`);
+  }
+}
 
 const timestamp = /^\uFEFF?(?:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z )?/u;
 const errorPrefix = "##[error]";
@@ -234,14 +285,14 @@ export function parseSignatures(input: unknown): FailureSignature[] {
   });
 }
 
-function classifyStep(lines: readonly string[], table: readonly FailureSignature[]) {
+function classifyStep(lines: readonly string[], table: readonly LogSignature[]) {
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
   let sawTransient = false;
   for (const line of lines) {
     const hadTransient = sawTransient;
+    const output = terminalIntroducer.test(line) ? line.replace(terminalControl, "") : line;
     if (hadTransient) {
-      const output = terminalIntroducer.test(line) ? line.replace(terminalControl, "") : line;
       // Keep raw-line vetoes that ANSI normalization could hide.
       if (
         functionalFailure.test(output) ||
@@ -252,8 +303,10 @@ function classifyStep(lines: readonly string[], table: readonly FailureSignature
         return { classification: "functional-defect" as const, ids: [], testIds };
       }
     }
-    for (const { id, classification, pattern } of table) {
-      const match = pattern.exec(line);
+    for (const { id, classification, pattern, stripTerminalControls } of table) {
+      const match =
+        pattern.exec(line) ??
+        (output !== line && stripTerminalControls ? pattern.exec(output) : null);
       if (match === null) continue;
       if (classification === "intermittent-test") {
         const testId = match.groups?.testId;
@@ -287,11 +340,14 @@ export function classifyFailure(
     return resultFor("functional-defect", false, [], []);
   }
 
-  const table = [...signatures, ...extraSignatures].map(({ id, classification, pattern }) => ({
-    id,
-    classification,
-    pattern: new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/gu, "")),
-  }));
+  const table = [
+    ...signatures,
+    ...extraSignatures.map(({ id, classification, pattern }) => ({
+      id,
+      classification,
+      pattern: new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/gu, "")),
+    })),
+  ];
   const matched = new Map<FailureClass, Set<string>>();
   const testIds = new Set<string>();
   let undelimited = false;

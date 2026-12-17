@@ -75,15 +75,15 @@ function databaseCredential(text: string, _offset: number, final: boolean): bool
   const schemes =
     /\b(postgres(ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb|couchbases?)(\+[a-z0-9_]+)?:(\/\/|\\\/\\\/)/giu;
   let checkedUntil = 0;
-  // Reuse the next delimiter across overlapping candidates. In a Latin-1
-  // window, \s would also split UTF-8 sequences containing the byte 0xa0.
+  // Reuse the next delimiter across overlapping candidates. Use ASCII
+  // whitespace for URI boundaries so Latin-1 windows preserve UTF-8 bytes.
   const stops = /[@\t\n\v\f\r ]/gu;
   let stop = -1;
   while (schemes.exec(text)) {
     const start = schemes.lastIndex;
     if (at >= 0) {
       if (at < start) at = text.indexOf("@", start);
-      const user = /^[^:\s/@?#]*:/u.exec(text.slice(start));
+      const user = /^[^:\t\n\v\f\r /@?#]*:/u.exec(text.slice(start));
       if (user && at >= start) {
         const from = start + user[0].length;
         if (stop < from) {
@@ -96,7 +96,7 @@ function databaseCredential(text: string, _offset: number, final: boolean): bool
 
     // A run of repeated schemes shares one parameter scan.
     if (hasParameters && start >= checkedUntil) {
-      const uri = /^[^\s#]*/u.exec(text.slice(start))?.[0] ?? "";
+      const uri = /^[^\t\n\v\f\r #]*/u.exec(text.slice(start))?.[0] ?? "";
       checkedUntil = start + uri.length;
       if (parameterCredential(uri, final || checkedUntil < text.length)) return true;
     }
@@ -133,7 +133,7 @@ export const textRules: readonly ContentRule[] = [
   // Refuse a listed database URI with a nonempty password in userinfo or a
   // ?password=, &password= (query), or ;password= (JDBC) parameter. Userinfo
   // ends at @ or ASCII whitespace. Only @ completes a userinfo password.
-  // Parameters end at &, #, whitespace, or EOF. Only JDBC also ends a value
+  // Parameters end at &, #, ASCII whitespace, or EOF. Only JDBC also ends a value
   // at a semicolon. Exempt only empty values and whole <...> documentation
   // tokens. Keep every databaseUris row green when changing these delimiters.
   {

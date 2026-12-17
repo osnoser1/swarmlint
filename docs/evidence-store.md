@@ -124,6 +124,8 @@ export interface EvidenceManifestV2 {
 
 Record the per-call byte cap in `maxBytesOverride` or use `null` for the configured default cap. Record `false` and `null` without a sensitivity approval. Use `copy-fallback` if a file needed the `EPERM` or `ENOTSUP` copy path. Store empty files directly. New runs contain regular files with `kind: "file"`. Reserve `kind: "link"` with `target` for v1 import. Put consumer metadata in `extensions`. For an explicit repo key without a worktree, leave `source.worktree`, `source.branch`, and `source.headSha` null. Keep an explicitly supplied change request in `source.initialChangeRequest` and link it through the publication intent. Infer no source fields from the current directory in that case.
 
+For `putFiles`, resolve inputs against `base`, defaulting to the selected worktree or the current directory. When that base is inside the selected worktree, store `sourcePath` relative to the checkout root using POSIX separators. Keep `path` relative to the import base. Outside the selected worktree, retain the real source path. Producer-created files have no source path.
+
 ### Hardlink hazards
 
 | Hazard                                                    | Required mitigation                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -168,7 +170,7 @@ Hash canonical JSON of the normalized operation, repo and semantic inputs. Sort 
 | `unpin`          | Pin ID.                                                                                                                                                                        | `UnpinResult`                                                                     |
 | `prune`          | Apply mode, explicit time override (if any), resolver selection, and work budget. A caller-supplied resolver callback must keep the same semantics on a retry.                 | `PruneReport` for the completed invocation                                        |
 
-Persist the planned effect (such as a run ID, pin ID, selected links, or journal operation and cursor) before publishing it. For keyed callbacks, require a JSON-serializable result and persist it before committing. When the caller supplies recovery, check a dead owner's recorded effects under the repo lock and complete or roll back that attempt before retrying. If the owner is dead and the caller supplies no recovery, preserve the pending receipt and return `EVIDENCE_RECOVERY_REQUIRED` with `swarmready evidence reconcile --apply` as `nextAction`. Reuse the recorded IDs and completion data for already-applied effects. Use the recorded operation and deletion journal to recover interrupted prune; never start a second pass for an already completed key. Apply a host-wide prune key per repo.
+Persist the planned effect (such as a run ID, pin ID, selected links, or journal operation and cursor) before publishing it. For keyed callbacks, require a JSON-serializable result and persist it before committing. When the operation can recover from recorded effects (currently `putFiles` and `withDurableRun`), check a dead owner's recorded effects under the repo lock and complete or roll back that attempt before retrying. If the owner is dead and the operation requires reconciliation (including standalone pin, unpin and link), preserve the pending receipt and return `EVIDENCE_RECOVERY_REQUIRED` with `swarmready evidence reconcile --apply` as `nextAction`. Reuse the recorded IDs and completion data for already-applied effects. Use the recorded operation and deletion journal to recover interrupted prune; never start a second pass for an already completed key. Apply a host-wide prune key per repo.
 
 A matching completed receipt replays its result. If the reported run has since been pruned, return `EVIDENCE_RUN_NOT_FOUND`. Sweep completed and safely recovered receipts after the configured TTL (seven days by default). Keep unrecovered pending receipts until their effects are resolved. Receipt timestamps, including `owner.startedAt` and `completedAt`, must be exact `toISOString()` UTC strings. Require the parsed time to round-trip to the stored string. Report and preserve receipts with any other timestamp value as unreadable, and exclude them from sweeps.
 
@@ -203,7 +205,7 @@ On refusal, raise `RestrictedEvidenceError` with the path, rule, and runnable `n
 | Durable, unlinked                                 | 14 days and at least 7 days after observed worktree loss | Later of `createdAt + 14d` and `worktreeGoneObservedAt + 7d` when that observation exists.                           |
 | Leftover stage                                    | 10 minutes                                               | `startedAt` for a dead owner, or stale `mtime` if liveness cannot be determined. A verified live stage is protected. |
 | Quarantine                                        | 24 hours                                                 | Refusal creation time.                                                                                               |
-| Pin                                               | 180 days by default                                      | Pin creation time. Emit a warning on `--no-expiry`.                                                                  |
+| Pin                                               | 180 days by default                                      | Pin creation time. Emit `EVIDENCE_PIN_NO_EXPIRY` on `--no-expiry`.                                                   |
 
 Use the latest expiry across all applicable change-request links and pins. An active pin also exempts the run from eviction. `expiresAt: null` gives an indefinite pin. Renew by creating a new pin before unpinning the previous one. Prune removes expired pin records.
 
@@ -282,6 +284,8 @@ Write each marker before its by-day pointer. When folding a live run, add its co
 
 Before reading usage for a write, probe at most `pendingMarkerThreshold + 1` marker names. If the count exceeds the threshold (default 256), try the repo lock with zero wait and fold at most `pendingMarkerThreshold` markers. If the lock is busy, request a prune through `prune-requests/` even below the soft watermark. Use the same detached-prune rate limit and honor the opt-out for spawning. Each batch examines at most `pendingMarkerThreshold` records from each of the two queues. If a pre-existing foldable backlog exceeds the threshold after a batch, spend subsequent work units draining it before other maintenance, within the work budget. Once the ready backlog is at the threshold or below, the pending-marker count during a filesystem work unit is bounded by `p <= pendingMarkerThreshold + writes during one work unit`, counting writes still in flight at the start of the unit. Usage reads remain `O(p)` while a backlog is being drained.
 
+A version 1 snapshot records `repo`, `generation`, `runs`, `logicalBytes`, `byProducer`, `asOf`, `folded`, `counters` and `foldedEvents`. A refresh persists a fold and updates cached `physicalBytes`, `incomingBytes` and `pinnedBytes` when the scan completes. These totals default to zero before refresh. With `since`, filter logical totals and attribution by creation time. Physical and pinned totals remain repository-wide.
+
 Treat `status.json` as internal. Use `swarmready evidence size --all --by-producer --json` for producer attribution and `swarmready evidence size --repo <key> --by-agent --since 24h --json` for on-demand agent attribution from agent and day indexes. Use `swarmready evidence metrics --all` for OpenMetrics or append `--json` for typed samples.
 
 | Metric                                                                                                                          | Type    | Labels and value                                                                                                 |
@@ -308,7 +312,7 @@ Use fixed state and reason values and a bounded producer breakdown. Keep agent r
 
 ## TypeScript API
 
-Import these types and functions from `@swarm-ax/swarmready-tools/evidence`. `createEvidenceStore(config)` opens a host-scoped store. Use `store.openRepo(key)` to bind an explicit repo key, or `store.openRepo({ worktree })` to derive the key and capture worktree provenance. Use a bound handle for repo operations. Host operations with `all: true` work outside a checkout.
+Import these types and functions from `@swarm-ax/swarmready-tools/evidence`. `createEvidenceStore(config)` opens a host-scoped store. Use `store.openRepo(key)` to bind an explicit repo key, or `store.openRepo({ worktree })` to derive the key and capture worktree provenance. Use a bound handle for repo operations. Until configuration loading ships, pass a required `policy: SensitivityPolicy` in the store config. Host operations with `all: true` work outside a checkout.
 
 ```ts
 export type JsonValue =
@@ -331,10 +335,19 @@ export type ChangeRequestResolver = (
   refs: ReadonlyArray<{ repo: string; id: string }>,
 ) => Promise<ReadonlyMap<string, ChangeRequestState>>;
 
-export type SensitivityPolicy = (file: {
-  path: string;
-  bytes: AsyncIterable<Uint8Array>;
-}) => Promise<{ allow: true } | { allow: false; rule: string; nextAction: string }>;
+export interface SensitivityRefusal {
+  ok: false;
+  version: 1;
+  file: string;
+  ruleId: string;
+  alternative: string;
+}
+export type Inspection = void | { ok: true } | SensitivityRefusal;
+
+export interface SensitivityPolicy {
+  inspectPath(relpath: string): Inspection;
+  inspector(relpath: string): { update(chunk: Uint8Array): Inspection; finish(): Inspection };
+}
 
 export interface ActorMetadata {
   agentRunId?: string;
@@ -524,7 +537,44 @@ export interface ReconcileReport {
   issues: MaintenanceIssue[];
 }
 
+export type RepoEvidenceHandle = RepoEvidenceStore;
+export interface EvidenceRef {
+  version: 1;
+  repo: string;
+  runId: string;
+  path: string;
+  sha256: string;
+  headSha?: string;
+}
+export interface RefFilter {
+  worktree: string;
+  path: string;
+  headSha?: string;
+  sha256?: string;
+}
+export interface Retention {
+  pins: Pick<PinRecord, "pinId" | "expiresAt">[];
+  changeRequest: ChangeRequestStatus | null;
+  earliestPruneAt: string | null;
+}
+export type RefResult =
+  | { ok: true; ref: EvidenceRef; bytes: number; retention: Retention }
+  | {
+      ok: false;
+      ref: EvidenceRef;
+      reason:
+        | "repo-mismatch"
+        | "run-not-found"
+        | "path-not-found"
+        | "digest"
+        | "head-mismatch"
+        | "invalid";
+    };
+
 export interface RepoEvidenceStore {
+  readonly repo: string;
+  findRefs(filter: RefFilter): Promise<EvidenceRef[]>;
+  verifyRef(ref: EvidenceRef): Promise<RefResult>;
   withDurableRun<T>(
     options: DurableRunOptions,
     produce: (session: {
@@ -545,6 +595,7 @@ export interface RepoEvidenceStore {
 }
 
 export interface EvidenceStore {
+  findRefs(filter: RefFilter): Promise<EvidenceRef[]>;
   openRepo(selector: string | { worktree: string }): RepoEvidenceStore;
   size(options: SizeOptions & { all: true }): Promise<HostSizeReport>;
   metrics(options: { all: true } | { repo: string } | { worktree: string }): Promise<MetricsReport>;
@@ -563,9 +614,13 @@ export declare function printPruneSchedule(scheduler: "systemd" | "launchd" | "c
 export declare function printAgentsMd(): string;
 ```
 
+Use `findRefs` with a worktree-relative source path. Resolve the checkout key and use the worktree index, or the commit index when given a full `headSha`. Filter by `sha256` if supplied. Results are newest first. Each ref names the stored file by manifest path. `verifyRef` checks the repo, manifest entry, optional commit and stored bytes without opening the checkout. It reports `head-mismatch` only for an explicit mismatched SHA.
+
+Retention lists active pins and reports the state of the link with the latest scheduled expiry (first canonical ID on a tie). An unresolved link gives `unknown`. No links gives `null`. The latest applicable expiry including pins is `earliestPruneAt`, or `null` for indefinite protection. This is advisory. Disk pressure can evict unpinned runs earlier. Pin evidence before relying on its availability.
+
 Require a kebab-case `producer` without leading or trailing hyphens. Map the `pr` alias to `pr-<number>`. Reject conflicting change-request IDs. A per-run `worktree` sets capture provenance. Derive its repo key and require it to match the handle's key, otherwise fail with `EVIDENCE_USAGE` before staging. Resolve `HEAD` to the selected worktree's current branch. For `linkChangeRequest`, use the union of the explicitly named run IDs and indexed branch or worktree matches. If no selector is supplied, use the current worktree. Leave provenance fields absent when neither the caller nor the configured actor environment supplies a value. Use `null` for an unknown pin creator or an explicit pin without expiry (`days: null`).
 
-Return candidate and estimated byte counts in report-only maintenance, and performed counts for apply mode. For `prune`, omitted `apply` defaults to report-only. Keep per-repo results in canonical key order in host-wide reports. `verify` checks each distinct inode once and reports per-file mismatches. Extraction validates output paths, copies only confined regular files, and refuses to replace an existing destination file.
+Return candidate and estimated byte counts in report-only maintenance, and performed counts for apply mode. For `prune`, omitted `apply` defaults to report-only. Keep per-repo results in canonical key order in host-wide reports. `verify` checks each distinct inode once and reports per-file mismatches. Extraction requires a destination outside the store without symlinks, hashes bytes while copying, validates output paths, copies only confined regular files, and refuses to replace an existing destination file.
 
 ## CLI
 
@@ -647,6 +702,8 @@ export declare class RestrictedEvidenceError extends EvidenceError {
 }
 ```
 
+At the CLI boundary map `LOCK_BUSY` to `EVIDENCE_LOCK_TIMEOUT`, `UNSUPPORTED_PLATFORM` to `EVIDENCE_UNSUPPORTED_OS`, and `SQLITE_UNAVAILABLE` to `EVIDENCE_UNSUPPORTED_FILESYSTEM`. A lost reservation gives `EVIDENCE_IN_PROGRESS`. Map other unexpected failures, including `UNREADABLE_RECORD`, `UNSUPPORTED_RECORD` and `INVALID_HOST_ID`, to `EVIDENCE_IO`. The CLI stub uses `EVIDENCE_NOT_IMPLEMENTED` temporarily. For generated repo commands pass `--repo <key>` unless a two-segment dotless host makes the key ambiguous. In that case run from the source checkout without `--repo`.
+
 Set `command` to the canonical invocation name, such as `swarmready evidence put`, regardless of alias. Set `nextAction` to an exact runnable recovery command where one exists. Otherwise name the admissible alternative, such as running on Linux or macOS for `EVIDENCE_UNSUPPORTED_OS` or rerunning without a cancelled signal for `EVIDENCE_CANCELLED`. Expose a producer failure as the cause of `EVIDENCE_PRODUCER_FAILED`. When `verify` returns an invalid result, use its report as `data` with `EVIDENCE_INVALID_RUN`.
 
 | Exit | Code                              | Trigger                                                                                 |
@@ -666,7 +723,7 @@ Set `command` to the canonical invocation name, such as `swarmready evidence put
 | 1    | `EVIDENCE_INVALID_RUN`            | Manifest or stored payload fails validation.                                            |
 | 1    | `EVIDENCE_IDEMPOTENCY_MISMATCH`   | Key was reserved for a different request.                                               |
 | 1    | `EVIDENCE_IN_PROGRESS`            | An attempt already owns the key or a conflicting pending record.                        |
-| 1    | `EVIDENCE_RECOVERY_REQUIRED`      | A matching pending receipt belongs to a dead owner and the caller provided no recovery. |
+| 1    | `EVIDENCE_RECOVERY_REQUIRED`      | A matching pending receipt belongs to a dead owner and requires a store reconciliation. |
 | 1    | `EVIDENCE_LOCK_TIMEOUT`           | A required lock could not be acquired within the operation's wait budget.               |
 | 1    | `EVIDENCE_RESOLVER_FAILED`        | An explicitly requested resolver cannot run and the operation cannot use its fallback.  |
 | 1    | `EVIDENCE_DISK_HEADROOM`          | Physical admission test still fails after emergency reclaim.                            |
