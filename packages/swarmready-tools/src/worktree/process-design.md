@@ -80,3 +80,12 @@ Cut A skips the remaining tasks of a process whose leader denies access; it did 
 | Everything else: enumeration, `exe`          |            32 ms |           19 ms |                    13 ms |                   14 ms |
 
 Layer links are resolved once per namespace that lists the layer; cloned namespaces repeat the work (5265 link reads as root on the measured host).
+
+The [pass deadline](#pass-deadline) moved the scan into a supervised child. Same 20 checkouts against main (c9a752a), medians of 11 rotated CLI rounds after warm-up on 32 logical CPUs, wall time:
+
+| CLI inventory |   Main | Scan in process (251b395) | Supervised scan | Load    |
+| ------------- | -----: | ------------------------: | --------------: | ------- |
+| Root          | 178 ms |                    420 ms |          465 ms | 3.6–4.1 |
+| Unprivileged  | 174 ms |                    239 ms |          298 ms | 3.8–4.1 |
+
+In process, the scan alone takes about the same on both heads: 213 and 219 ms as root, 75 and 76 ms unprivileged. Measured from the caller, the supervised pass takes 279 ms as root and 123 ms unprivileged. The child's Node start and module load add about 50–60 ms per pass.
