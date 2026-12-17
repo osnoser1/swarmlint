@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 import { shellQuote } from "../../shared/output.ts";
 import { advertisedRefs } from "../forge.ts";
@@ -127,7 +127,14 @@ async function verify(contexts: Context[]) {
       const heads = patterns.every((p) => p.startsWith("refs/heads/"));
       // Resolve local paths before leaving the repository. Transport URLs
       // and host:path addresses already identify their own destination.
-      const target = /^[^/]+:/u.test(url) ? url : resolve(repo, url);
+      // Git resolves relative paths from the work-tree top level, not from the
+      // directory the inventory was started in.
+      const transportUrl = /^[^/]+:/u.test(url);
+      const base =
+        transportUrl || isAbsolute(url)
+          ? repo
+          : git(repo, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/u, "");
+      const target = transportUrl ? url : resolve(base, url);
       const args = [
         "ls-remote",
         "--refs",

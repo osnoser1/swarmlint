@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdtempSync,
+  mkdirSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -905,4 +906,37 @@ void test("WL-detached-trusted-remote keeps relative URLs anchored to the origin
   f.options.trustedRemotes = new Map([["origin", "../server"]]);
   assert.equal(await f.reason(), pending);
   assert.equal(f.commands.find((args) => args.includes("ls-remote"))?.includes(f.remote), true);
+});
+
+void test("WL-detached-trusted-remote ignores a planted server below the top level", async (t) => {
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  f.checkoutGit("commit", "--allow-empty", "-m", "only in the planted repository");
+  const localHead = f.checkoutGit("rev-parse", "HEAD");
+  const sub = join(f.repo, "sub");
+  mkdirSync(sub);
+  f.main("remote", "set-url", "origin", "../server");
+  f.main("init", "--bare", "server");
+  f.checkoutGit("push", join(f.repo, "server"), "HEAD:refs/heads/forged");
+  f.main("update-ref", "refs/remotes/origin/forged", localHead);
+  assert.throws(() => f.server("cat-file", "-e", localHead));
+
+  const output = execFileSync(
+    process.execPath,
+    [
+      join(import.meta.dirname, "../cli.ts"),
+      "worktree",
+      "inventory",
+      "--json",
+      "--default-branch",
+      "main",
+      "--trusted-remote",
+      "origin=../server",
+    ],
+    { cwd: sub, encoding: "utf8" },
+  );
+  const { data } = JSON.parse(output) as { data: { path: string; reason: string; next: string }[] };
+  const row = data.find((r) => r.path === f.topic);
+  assert.equal(row?.reason, "unpublished-commit");
+  assert.equal(row.next, lookup(f, "forged"));
 });
