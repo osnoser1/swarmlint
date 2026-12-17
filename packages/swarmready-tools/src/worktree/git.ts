@@ -2,6 +2,9 @@ import { execFileSync } from "node:child_process";
 
 // Keep registration bytes intact and ignore any repository inherited from a hook.
 export function inspectGit(cwd: string, args: string[]): Buffer {
+  return inspectGitInput(cwd, args, "");
+}
+export function inspectGitInput(cwd: string, args: string[], input: string): Buffer {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env))
     if (!key.startsWith("GIT_")) env[key] = value;
@@ -19,7 +22,8 @@ export function inspectGit(cwd: string, args: string[]): Buffer {
       cwd,
       timeout: 2000,
       maxBuffer: 16 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
+      input,
+      stdio: ["pipe", "pipe", "pipe"],
       env: {
         ...env,
         GIT_CONFIG_GLOBAL: "/dev/null",
