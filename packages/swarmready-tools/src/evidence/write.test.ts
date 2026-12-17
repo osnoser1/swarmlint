@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { fingerprint, ToolError, withMaintenanceLock } from "../shared/index.ts";
+import { isolateEvidenceConfig } from "../test/evidence-env.ts";
 import { fold, snapshot, addUsage } from "./accounting.ts";
 import {
   createEvidenceStore,
@@ -35,8 +36,7 @@ import type { Hooks } from "./ingest.ts";
 import { explicitKey, remoteKey } from "./layout.ts";
 import { makeStore } from "./store.ts";
 
-delete process.env.AGENT_EVIDENCE_ROOT;
-process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE = "1";
+isolateEvidenceConfig();
 const KEY = "example/project";
 const options = { producer: "test-run", actor: { agentRunId: "worker" } };
 const policy: SensitivityPolicy = {
@@ -553,7 +553,7 @@ void test("read-only producer directories publish, and cleanup keeps the produce
 
 void test("refuse unsafe roots, keys, links, policies and limits with recovery actions", async (t) => {
   const { config, root } = fixture(t);
-  assert.throws(() => createEvidenceStore({ root } as StoreConfig), code("EVIDENCE_CONFIG"));
+  assert.throws(() => makeStore({ root }), code("EVIDENCE_CONFIG"));
   assert.throws(
     () => makeStore({ ...config, root: join(import.meta.dirname, "inside") }),
     code("EVIDENCE_UNSAFE_ROOT"),

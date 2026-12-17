@@ -7,7 +7,14 @@ import type { CommittedRun } from "./src/evidence/index.ts";
 
 export function evidenceSmoke(bin: string, project: string): void {
   const root = join(project, "evidence with % & '");
-  const evidenceEnv = ["AGENT_EVIDENCE_ROOT=" + root];
+  const config = join(project, "config", "config.json");
+  mkdirSync(dirname(config), { mode: 0o700 });
+  const evidenceEnv = ["AGENT_EVIDENCE_ROOT=" + root, "AGENT_EVIDENCE_CONFIG=" + config];
+  writeFileSync(
+    config,
+    JSON.stringify({ schemaVersion: 1, sensitivity: { blockedPathGlobs: ["blocked.txt"] } }),
+    { mode: 0o600 },
+  );
   const scope = ["--repo", "sample/project"];
   function check<T = Record<string, unknown>>(
     command: string,
@@ -64,6 +71,11 @@ export function evidenceSmoke(bin: string, project: string): void {
   writeFileSync(join(project, ".env"), "fixture");
   assert.equal(
     check("put", [...scope, ".env", "--producer", "test"], 1).error?.code,
+    "EVIDENCE_RESTRICTED",
+  );
+  writeFileSync(join(project, "blocked.txt"), "fixture");
+  assert.equal(
+    check("put", [...scope, "blocked.txt", "--producer", "test"], 1).error?.code,
     "EVIDENCE_RESTRICTED",
   );
   const subdir = join(project, "base");
