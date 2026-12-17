@@ -1,6 +1,6 @@
 # Worktree mount re-exposure fixture inputs
 
-These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. In `foreign_fixtures`, compare each foreign table against the inspector-derived checkout identity; a null expected result is a pending decision. Stub filesystem state and process references as recorded; `Pass` means only this gate passes. `group` is an organizing label and does not change the verdict. Each fixture has an independent temporary process and mount source.
+These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. In `foreign_fixtures`, compare each foreign table against the inspector-derived checkout identity; private-path verification and the private directory are explicit inputs. Stub filesystem state and process references as recorded; `Pass` means only this gate passes. `group` is an organizing label and does not change the verdict. Each fixture has an independent temporary process and mount source.
 
 ```json
 {
@@ -1877,7 +1877,11 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       ],
       "fs": null,
       "expected": "Keep",
-      "pending": null
+      "private_dir": "/work",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
     },
     {
       "id": "Y02",
@@ -1894,7 +1898,11 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       ],
       "fs": null,
       "expected": "Keep",
-      "pending": null
+      "private_dir": "/work",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
     },
     {
       "id": "Y04",
@@ -1917,7 +1925,11 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
         "eacces": ["/var/lib/docker"]
       },
       "expected": "Pass",
-      "pending": null
+      "private_dir": "/work",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
     },
     {
       "id": "Y05",
@@ -1934,8 +1946,12 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
         "802 800 0:29 /systemd/inaccessible/dir /work rw - tmpfs tmpfs rw"
       ],
       "fs": null,
-      "expected": null,
-      "pending": "coordinator decision"
+      "expected": "Pass",
+      "private_dir": "/work",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
     },
     {
       "id": "Y06",
@@ -1953,7 +1969,11 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       ],
       "fs": null,
       "expected": "Keep",
-      "pending": null
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
     },
     {
       "id": "Y07",
@@ -1969,7 +1989,183 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       ],
       "fs": null,
       "expected": "Keep",
-      "pending": null
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
+    },
+    {
+      "id": "Y12",
+      "description": "checkout bind at its own path on a tmpfs root",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "900 899 0:70 / / rw - tmpfs tmpfs rw",
+        "901 900 259:2 /work/wt /work/wt rw - ext4 /dev/nvme0n1p2 rw"
+      ],
+      "fs": null,
+      "private_dir": "/work",
+      "private_verified": true,
+      "expected": "Keep",
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
+    },
+    {
+      "id": "Y13",
+      "description": "subdirectory bind under the private directory",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "900 899 0:70 / / rw - tmpfs tmpfs rw",
+        "902 900 259:2 /work/wt/src /app rw - ext4 /dev/nvme0n1p2 rw"
+      ],
+      "fs": null,
+      "private_dir": "/work",
+      "private_verified": true,
+      "expected": "Keep",
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
+    },
+    {
+      "id": "Y14",
+      "description": "bind of the private directory itself",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "900 899 0:70 / / rw - tmpfs tmpfs rw",
+        "903 900 259:2 /work /srv/private rw - ext4 /dev/nvme0n1p2 rw"
+      ],
+      "fs": null,
+      "private_dir": "/work",
+      "private_verified": true,
+      "expected": "Keep",
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
+    },
+    {
+      "id": "Y15",
+      "description": "namespace root copy without verified private path",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw",
+        "801 800 259:2 /tmp/systemd-private-x-svc/tmp /tmp rw - ext4 /dev/nvme0n1p2 rw",
+        "802 800 0:29 /systemd/inaccessible/dir /work rw - tmpfs tmpfs rw"
+      ],
+      "fs": null,
+      "private_dir": "/work",
+      "private_verified": false,
+      "expected": "Keep",
+      "private_mode": "0710",
+      "private_owner_matches": true,
+      "private_acl": "none"
+    },
+    {
+      "id": "Y16",
+      "description": "same-device root below the private directory but outside the checkout",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "900 899 0:70 / / rw - tmpfs tmpfs rw",
+        "904 900 259:2 /work/other /srv/other rw - ext4 /dev/nvme0n1p2 rw"
+      ],
+      "fs": null,
+      "private_dir": "/work",
+      "private_verified": true,
+      "expected": "Keep",
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none"
+    },
+    {
+      "id": "Y17",
+      "description": "foreign root copy with an extended ACL",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw",
+        "801 800 259:2 /tmp/systemd-private-x-svc/tmp /tmp rw - ext4 /dev/nvme0n1p2 rw",
+        "802 800 0:29 /systemd/inaccessible/dir /work rw - tmpfs tmpfs rw"
+      ],
+      "fs": null,
+      "private_dir": "/work",
+      "private_verified": false,
+      "expected": "Keep",
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "extended"
+    },
+    {
+      "id": "Y18",
+      "description": "foreign root copy with another owner",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw",
+        "801 800 259:2 /tmp/systemd-private-x-svc/tmp /tmp rw - ext4 /dev/nvme0n1p2 rw",
+        "802 800 0:29 /systemd/inaccessible/dir /work rw - tmpfs tmpfs rw"
+      ],
+      "fs": null,
+      "private_dir": "/work",
+      "private_verified": false,
+      "expected": "Keep",
+      "private_mode": "0700",
+      "private_owner_matches": false,
+      "private_acl": "none"
+    },
+    {
+      "id": "Y19",
+      "description": "foreign root copy with an unreadable ACL",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/wt",
+      "foreign_table": [
+        "800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw",
+        "801 800 259:2 /tmp/systemd-private-x-svc/tmp /tmp rw - ext4 /dev/nvme0n1p2 rw",
+        "802 800 0:29 /systemd/inaccessible/dir /work rw - tmpfs tmpfs rw"
+      ],
+      "fs": null,
+      "private_dir": "/work",
+      "private_verified": false,
+      "expected": "Keep",
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "unknown"
     }
   ]
 }
