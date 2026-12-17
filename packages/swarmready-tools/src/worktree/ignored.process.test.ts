@@ -28,7 +28,7 @@ import { run } from "../tools/worktree.ts";
 import { exported, missingStore } from "./export-proof.ts";
 import type { EvidenceAdapter } from "./export-proof.ts";
 import type { Options } from "./gate.ts";
-import { gate } from "./gates/ignored.ts";
+import { inspectIgnored } from "./gates/ignored.ts";
 import { programPath, requireProgram } from "./git-program.ts";
 import { inventory } from "./inventory.ts";
 
@@ -75,7 +75,7 @@ function fixture(t: TestContext) {
   }
   // Exercise the listing even when an earlier tree gate already keeps the checkout.
   async function listing() {
-    return gate.check({ target: topic, entry: { path: topic }, options, git: inspectGit });
+    return inspectIgnored(topic, inspectGit, options, topic, join(repo, ".git/worktrees/topic"));
   }
   const file = join(topic, "cache", "artifact");
   return { repo, topic, listing, file, options, inspect, git, head: git("rev-parse", "HEAD") };
@@ -254,7 +254,10 @@ void test("WL-evidence-export-proof", async (t) => {
   const reads = t.mock.method(fs, "readSync");
   syncBuiltinESMExports();
   try {
-    assert.equal(await exported(proof, topic, "cache/artifact", 4), false);
+    assert.equal(
+      await exported(proof, topic, "cache/artifact", 4, join(repo, ".git/worktrees/topic")),
+      false,
+    );
     assert.equal(reads.mock.callCount(), 0);
   } finally {
     t.mock.restoreAll();
@@ -271,7 +274,12 @@ void test("WL-evidence-export-proof", async (t) => {
   candidate = ref;
   verified = { ...ref, path: "wrong" };
   await blocked();
+  verified = { ...ref, headSha: "f".repeat(40) };
+  await blocked();
   verified = ref;
+  retention.pins = [{ pinId: "   ", expiresAt: null }];
+  await blocked();
+  retention.pins = [{ pinId: "pin", expiresAt: null }];
   proof.root = join(topic, "cache");
   await blocked();
   proof.root = root;
@@ -462,3 +470,145 @@ void test("WL-unknown-ignored-limit rejects incomplete output from the selected 
     }
   }
 });
+
+void test("WL-disposable-ignored rejects an invalid API policy before pruning", async (t) => {
+  const { file, options, inspect } = fixture(t);
+  writeFileSync(file, Buffer.alloc(10240));
+  for (const disposable of [[""], ["cache/*", ""], ["*"], ["cache/*/file"]]) {
+    options.ignored = { disposable };
+    const row = await inspect();
+    assert.equal(row.reason, "ignored-inspection-failed");
+    assert.match(row.next, /--ignored-disposable/u);
+  }
+});
+
+for (const source of [".git/info/exclude", ".gitignore"])
+  void test("WL-unknown-ignored-limit catches new work hidden by * in " + source, async (t) => {
+    const { repo, topic, inspect, options } = fixture(t);
+    writeFileSync(join(topic, "new-work"), "valuable");
+    assert.equal((await inspect()).reason, "untracked-files");
+    writeFileSync(join(source === ".gitignore" ? topic : repo, source), "*\n");
+    options.ignored = { unknownBytes: 2 };
+    assert.equal((await inspect()).reason, "unknown-ignored-limit");
+  });
+
+void test("WL-unknown-ignored-limit rejects truncated listings, nested Git and undecodable names", async (t) => {
+  const { topic, options, listing } = fixture(t);
+  const row = await inspectIgnored(topic, () => Buffer.from("cache/"), options, topic, undefined);
+  assert.equal(row?.reason, "ignored-inspection-failed");
+  options.ignored = { unknownBytes: 100 };
+  for (const name of [Buffer.from(".git"), Buffer.from([255])]) {
+    // Without the decoding guard, lstat would silently inspect this alias twice.
+    if (name[0] === 255) writeFileSync(join(topic, "cache", "\uFFFD"), "");
+    const file = Buffer.concat([Buffer.from(join(topic, "cache") + "/"), name]);
+    writeFileSync(file, "");
+    assert.equal((await listing())?.reason, "ignored-inspection-failed");
+    rmSync(file);
+  }
+});
+
+void test("WL-evidence-export-proof rejects an external adapter rooted in the Git admin directory", async (t) => {
+  const { repo, file, options, inspect } = fixture(t);
+  writeFileSync(file, "abc");
+  const root = join(repo, ".git/worktrees/topic");
+  const nested = join(root, "store");
+  mkdirSync(nested);
+  const alias = join(repo, "alias");
+  symlinkSync(nested, alias);
+  options.ignored = { evidence: ["cache/*"] };
+  options.proof = {
+    root,
+    repo: "fixture",
+    now: () => 0,
+    neededUntil: 1,
+    store: {
+      findRefs: async ({ sha256 }) => [
+        { version: 1, repo: "fixture", runId: "run", path: "stored", sha256: sha256 ?? "" },
+      ],
+      verifyRef: async (ref) => ({
+        ok: true,
+        ref,
+        bytes: 3,
+        retention: {
+          pins: [{ pinId: "p", expiresAt: null }],
+          changeRequest: null,
+          earliestPruneAt: null,
+        },
+      }),
+    },
+  };
+  for (const path of [root, nested, alias]) {
+    options.proof.root = path;
+    assert.equal((await inspect()).reason, "evidence-export-proof");
+  }
+  options.proof.root = repo;
+  assert.equal((await inspect()).reason, "unknown-orchestration-owner");
+});
+
+void test("WL-evidence-export-proof never opens a symlink to exported bytes", async (t) => {
+  const { repo, topic, file, options, listing } = fixture(t);
+  writeFileSync(file, "abc");
+  const link = join(topic, "link");
+  symlinkSync(file, link);
+  options.ignored = { evidence: ["link"], disposable: ["cache/*"] };
+  options.proof = {
+    root: repo,
+    repo: "fixture",
+    now: () => 0,
+    neededUntil: 1,
+    store: { ...missingStore },
+  };
+  const opens = t.mock.method(fs, "openSync");
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await listing())?.reason, "evidence-export-proof");
+    assert.equal(
+      opens.mock.calls.some((call) => call.arguments[0] === link),
+      false,
+    );
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+for (const delay of [2000, 2001]) {
+  void test("WL-unknown-ignored-limit stops the directory walk at " + delay, async (t) => {
+    const { file, options, listing } = fixture(t);
+    writeFileSync(file, "abc");
+    const stats = t.mock.method(fs, "lstatSync");
+    syncBuiltinESMExports();
+    try {
+      options.ignored = { unknownBytes: 10 };
+      options.monotonic = () => (stats.mock.callCount() ? delay : 0);
+      assert.equal((await listing())?.reason, "ignored-inspection-failed");
+      assert.equal(stats.mock.callCount(), 1);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+
+  void test("WL-evidence-export-proof stops hashing between blocks at " + delay, async (t) => {
+    const { repo, file, options, listing } = fixture(t);
+    writeFileSync(file, Buffer.alloc(131072));
+    options.ignored = { evidence: ["cache/*"] };
+    options.proof = {
+      root: repo,
+      repo: "fixture",
+      now: () => 0,
+      neededUntil: 1,
+      store: { ...missingStore },
+    };
+    const reads = t.mock.method(fs, "readSync");
+    syncBuiltinESMExports();
+    try {
+      options.monotonic = () => (reads.mock.callCount() ? delay : 0);
+      assert.equal((await listing())?.reason, "ignored-inspection-failed");
+      assert.equal(reads.mock.callCount(), 1);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}

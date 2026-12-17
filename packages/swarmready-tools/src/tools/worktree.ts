@@ -48,7 +48,12 @@ export function parseOptions(args: string[]): Options {
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i],
       value = args[i + 1];
-    if (value === undefined || value === "" || value.startsWith("--")) usage();
+    if (
+      value === undefined ||
+      (value === "" && flag !== "--ignored-disposable") ||
+      value.startsWith("--")
+    )
+      usage();
     if (flag !== "--trusted-remote" && hasUserinfo(value)) usage();
     if (flag === "--repo-dir") options.repo = resolve(cwd, value);
     else if (flag === "--process-allowlist") {

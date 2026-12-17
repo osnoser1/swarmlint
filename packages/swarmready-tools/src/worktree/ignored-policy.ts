@@ -1,4 +1,4 @@
-import { shellQuote } from "../shared/output.ts";
+import { shellQuote, ToolError } from "../shared/output.ts";
 
 export interface IgnoredPolicy {
   evidence?: string[];
@@ -18,7 +18,29 @@ export const ignoredFlags = [
   "--export-command COMMAND",
 ];
 
+// A disposable glob needs a literal directory. A root-level literal file is safe.
+export function validDisposable(pattern: string): boolean {
+  if (!pattern.trim() || /\p{Cc}/u.test(pattern)) return false;
+  const parts = pattern.split("/");
+  if (parts.some((part) => !part || part === "." || part === "..")) return false;
+  const star = pattern.indexOf("*");
+  return star < 0 || (parts.length > 1 && star > pattern.lastIndexOf("/"));
+}
+
+export function disposableError(value: string): ToolError {
+  return new ToolError(
+    "WORKTREE_CONFIG",
+    "Invalid --ignored-disposable " + JSON.stringify(value) + ".",
+    "Use a relative file path or a literal directory with a final glob such as --ignored-disposable 'cache/*'.",
+  );
+}
+
 export function ignoredOption(policy: IgnoredPolicy, flag: string, value: string): boolean {
+  if (flag === "--ignored-disposable") {
+    if (!validDisposable(value)) throw disposableError(value);
+    (policy.disposable ??= []).push(value);
+    return true;
+  }
   if (!value.trim() || /[\r\n]/u.test(value)) return false;
   if (flag === "--classify-command") policy.classifyCommand = value;
   else if (flag === "--export-command") policy.exportCommand = value;
@@ -28,7 +50,6 @@ export function ignoredOption(policy: IgnoredPolicy, flag: string, value: string
   } else {
     if (value.split("/").some((part) => !part || part === "." || part === "..")) return false;
     if (flag === "--ignored-evidence") (policy.evidence ??= []).push(value);
-    else if (flag === "--ignored-disposable") (policy.disposable ??= []).push(value);
     else if (flag === "--ignored-copied-config") (policy.copiedConfig ??= []).push(value);
     else return false;
   }

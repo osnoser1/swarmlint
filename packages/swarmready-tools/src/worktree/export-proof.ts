@@ -20,7 +20,7 @@ export interface ProofPolicy {
   now: () => number;
 }
 
-function digest(file: string, size: number) {
+function digest(file: string, size: number, expired: () => boolean) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
@@ -29,6 +29,7 @@ function digest(file: string, size: number) {
     const buffer = Buffer.alloc(65536);
     let total = 0;
     while (total <= size) {
+      if (expired()) return undefined;
       const count = readSync(fd, buffer, 0, buffer.length, null);
       if (!count) return total === size ? hash.digest("hex") : undefined;
       hash.update(buffer.subarray(0, count));
@@ -49,18 +50,22 @@ export async function exported(
   worktree: string,
   path: string,
   size: number,
+  admin: string | undefined,
+  expired: () => boolean = () => false,
 ): Promise<boolean> {
   try {
-    if (!proof || proof.store === missingStore) return false;
+    if (!proof || admin === undefined || proof.store === missingStore || expired()) return false;
     const { store } = proof;
-    const sha256 = digest(join(worktree, path), size);
-    if (sha256 === undefined) return false;
+    const sha256 = digest(join(worktree, path), size, expired);
+    if (sha256 === undefined || expired()) return false;
     // Passing headSha would switch to the commit index shared by other checkouts.
     const refs = await store.findRefs({ worktree, path, sha256 });
-    if (!refs.length) return false;
+    if (!refs.length || expired()) return false;
     const root = realpathSync(proof.root);
     if (root === worktree || root.startsWith(worktree + "/")) return false;
+    if (root === admin || root.startsWith(admin + "/")) return false;
     for (const ref of refs) {
+      if (expired()) return false;
       if (
         !Object.is(ref.version, 1) ||
         !proof.repo ||
