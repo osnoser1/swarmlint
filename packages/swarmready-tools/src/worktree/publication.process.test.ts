@@ -1191,3 +1191,22 @@ printf '${f.head}\trefs/heads/topic\n'
   if (!state.startsWith("Z")) process.kill(pid, "SIGKILL");
   assert.match(state, /^Z/u);
 });
+
+void test("WL-detached-trusted-remote preserves traversal after a symlink", async (t) => {
+  const { symlinkSync } = await import("node:fs");
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  f.checkoutGit("commit", "--allow-empty", "-m", "unpublished");
+  const x = f.checkoutGit("rev-parse", "HEAD");
+  f.main("init", "--bare", "server");
+  f.checkoutGit("push", join(f.repo, "server"), "HEAD:refs/heads/topic");
+  f.main("update-ref", "refs/remotes/origin/topic", x);
+  assert.throws(() => f.server("cat-file", "-e", x));
+  mkdirSync(join(f.root, "dir"));
+  symlinkSync("../dir", join(f.repo, "link"));
+  for (const url of ["link/../server", f.repo + "/link/../server", "missing/../server"]) {
+    f.main("remote", "set-url", "origin", url);
+    f.options.trustedRemotes = new Map([["origin", url]]);
+    assert.equal(await f.reason(), "unpublished-commit");
+  }
+});

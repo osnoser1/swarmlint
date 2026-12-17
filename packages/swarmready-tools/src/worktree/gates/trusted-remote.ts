@@ -1,4 +1,4 @@
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 
 import { shellQuote } from "../../shared/output.ts";
 import { advertisedRefs } from "../forge.ts";
@@ -30,6 +30,18 @@ function serverRef(specs: string[], tracking: string) {
     }
   }
   return sources.length === 1 ? sources[0] : undefined;
+}
+
+// Only the physical top level is known to be free of symlinks.
+function localTarget(base: string, url: string) {
+  if (isAbsolute(url)) return url;
+  let dir = base,
+    rest = url;
+  while (rest.startsWith("../")) {
+    dir = dirname(dir);
+    rest = rest.slice(3);
+  }
+  return (dir === "/" ? dir : dir + "/") + rest;
 }
 
 function commits({ entry, git }: Context) {
@@ -134,7 +146,7 @@ async function verify(contexts: Context[]) {
         transportUrl || isAbsolute(url)
           ? repo
           : git(repo, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/u, "");
-      const target = transportUrl ? url : resolve(base, url);
+      const target = transportUrl ? url : localTarget(base, url);
       const args = [
         "ls-remote",
         "--refs",
