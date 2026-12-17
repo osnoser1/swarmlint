@@ -66,8 +66,12 @@ function stacking(type: string, source: string, options: string) {
   const shared = options.split(",").some((o) => o === "allow_other" || o === "allow_root");
   return { stacked: true, layers: [], opaque: !fuse(type) || shared };
 }
+// Allocation-free: matching calls this for every mount on every walk step.
 function under(path: string, base: string) {
-  return base === "/" || path === base || path.startsWith(base + "/");
+  return (
+    base === "/" ||
+    (path.startsWith(base) && (path.length === base.length || path[base.length] === "/"))
+  );
 }
 function append(base: string, suffix: string) {
   return suffix === "" || suffix === "/" ? base : base === "/" ? suffix : base + suffix;
@@ -133,12 +137,14 @@ export function parseMounts(data: string, root = "/"): Table {
 // stacked at the same point is a child of the mount it covers, so the walk ends
 // at the top of each stack whatever the table order.
 function resolver(table: Table) {
-  const ids = new Set(table.map((m) => m.id));
   const children = new Map<string, Mount[]>();
   const roots: Mount[] = [];
+  const byId = new Map(table.map((m) => [m.id, m]));
   for (const m of table) {
-    if (m.parent === m.id || !ids.has(m.parent)) roots.push(m);
-    else children.set(m.parent, [...(children.get(m.parent) ?? []), m]);
+    const parent = m.parent === m.id ? undefined : byId.get(m.parent);
+    if (!parent) roots.push(m);
+    // A child outside its parent's point cannot be crossed from it.
+    else if (under(m.point, parent.point)) push(children, m.parent, m);
   }
   function pick(list: Mount[], path: string, deepest: boolean) {
     let best: Mount[] = [];
@@ -155,11 +161,7 @@ function resolver(table: Table) {
     for (let steps = 0; current; steps++) {
       if (steps > table.length) return undefined;
       const parent: Mount = current;
-      const next = pick(
-        (children.get(parent.id) ?? []).filter((m) => under(m.point, parent.point)),
-        path,
-        false,
-      );
+      const next = pick(children.get(parent.id) ?? [], path, false);
       if (next === undefined) return parent;
       current = next;
     }
@@ -209,16 +211,32 @@ export function mountMatcher(
   for (const table of tables) for (const m of table) push(byDevice, m.device, m);
   const unknown: Mount[] = [];
   const layers = new Map<string, { mount: Mount; root: string }[]>();
+  // Every table that lists a layer resolves it in the inspector's namespace too.
+  // null: the namespace cannot name the path; undefined: no usable mount.
+  const located = new Map<string, { device: string; root: string } | null | undefined>();
+  function at(raw: string, index: number) {
+    const key = index + "\0" + raw;
+    if (located.has(key)) return located.get(key);
+    const path = canonical(raw, index);
+    const base = path === null ? undefined : resolvers[index]?.(path);
+    const result =
+      path === null
+        ? null
+        : !base || !base.root.startsWith("/")
+          ? undefined
+          : { device: base.device, root: append(base.root, suffix(path, base.point)) };
+    located.set(key, result);
+    return result;
+  }
   // Docker layers exist only in the host namespace. Keep a layer unless no namespace resolves it.
   function locate(raw: string, table: number) {
     if (!raw.startsWith("/")) return undefined;
     const found: { device: string; root: string }[] = [];
     for (const index of new Set([0, table])) {
-      const path = canonical(raw, index);
-      if (path === null) continue;
-      const base = resolvers[index]?.(path);
-      if (!base || !base.root.startsWith("/")) return undefined;
-      found.push({ device: base.device, root: append(base.root, suffix(path, base.point)) });
+      const place = at(raw, index);
+      if (place === null) continue;
+      if (place === undefined) return undefined;
+      found.push(place);
     }
     return found.length ? found : undefined;
   }
