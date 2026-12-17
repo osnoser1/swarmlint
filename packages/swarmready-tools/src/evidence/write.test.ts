@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -17,12 +18,13 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { fingerprint, ToolError, withMaintenanceLock } from "../shared/index.ts";
-import { fold } from "./accounting.ts";
+import { fold, snapshot, addUsage } from "./accounting.ts";
 import {
   createEvidenceStore,
   type RepoEvidenceStore,
@@ -1206,7 +1208,15 @@ for (const queue of ["status-deltas", "diagnostics"]) {
           code("EVIDENCE_IO")(error) && error instanceof Error && error.message.includes(path),
       );
       assert.equal(readFileSync(path, "utf8"), text);
-      assert.equal(existsSync(status) ? readFileSync(status, "utf8") : undefined, before);
+      if (before !== undefined) assert.equal(readFileSync(status, "utf8"), before);
+      else {
+        const after = JSON.parse(readFileSync(status, "utf8")) as {
+          runs: number;
+          foldedEvents: string[];
+        };
+        assert.equal(after.runs, queue === "diagnostics" ? 1 : 0);
+        assert.equal(after.foldedEvents.length, queue === "diagnostics" ? 0 : 1);
+      }
     });
   }
 }
@@ -1400,3 +1410,165 @@ for (const field of ["pinId", "runIds", "different run"]) {
     assert.equal(listed(join(base, "incoming")).length, 1);
   });
 }
+
+void test("lost committed directory stops install", async (t) => {
+  const { base, config } = fixture(t);
+  let attempts = 0;
+  await assert.rejects(
+    write(
+      open(config, {
+        checkpoint(step) {
+          if (step === "blob") {
+            assert.ok(++attempts < 5);
+            rmSync(
+              join(
+                base,
+                "incoming",
+                readdirSync(join(base, "incoming")).join(""),
+                "committed/files/nested",
+              ),
+              { recursive: true, force: true },
+            );
+          }
+        },
+      }),
+    ),
+    code("EVIDENCE_INVALID_INPUT"),
+  );
+});
+
+void test("folds past invalid and in-flight deltas", async (t) => {
+  const { base, config } = fixture(t);
+  const store = open(config);
+  const dir = join(base, "status-deltas");
+  await write(store);
+  fold(base, store.repo, 1);
+  writeFileSync(join(dir, "bad.json"), "{}");
+  for (let i = 0; i < 3; i++) {
+    const run = await write(store);
+    const marker = JSON.parse(readFileSync(join(dir, run.runId + ".json"), "utf8")) as {
+      stage: string;
+    };
+    renameSync(run.directory, join(base, "incoming", marker.stage));
+  }
+  await write(store);
+  // One record per pass, including pending and invalid records.
+  let reported = false;
+  for (let i = 0; i < 6; i++) {
+    try {
+      fold(base, store.repo, 1);
+    } catch (error) {
+      assert.ok(code("EVIDENCE_IO")(error));
+      reported = true;
+    }
+  }
+  assert.ok(reported);
+  assert.equal(
+    (JSON.parse(readFileSync(join(base, "status.json"), "utf8")) as { runs: number }).runs,
+    2,
+  );
+  assert.equal(readdirSync(dir).length, 4);
+  assert.throws(() => open({ ...config, pendingMarkerThreshold: 11000 }), code("EVIDENCE_CONFIG"));
+});
+
+void test("escaped producer failure fits alongside a large pin", async (t) => {
+  const { config } = fixture(t);
+  const store = open(config);
+  const error = new Error("\u0001".repeat(2000));
+  const opts = {
+    ...options,
+    idempotencyKey: "escape",
+    commitOnError: true,
+    pin: { ref: "a", reason: "x".repeat(1044000) },
+  };
+  await assert.rejects(
+    store.withDurableRun(opts, async () => {
+      throw error;
+    }),
+    (e) => e === error && "runId" in error,
+  );
+  await assert.rejects(
+    store.withDurableRun(opts, async () => 0),
+    (e) => e instanceof Error && e.message.includes("Producer failed"),
+  );
+});
+
+void test("install retries a blob recreated before the ENOENT handler", async (t) => {
+  const { config } = fixture(t);
+  let fired = false;
+  await write(
+    open(config, {
+      link(src, dst) {
+        if (!fired && String(src).includes("/blobs/sha256/")) {
+          fired = true;
+          const aside = String(src) + ".gc";
+          renameSync(src, aside);
+          try {
+            linkSync(src, dst);
+          } finally {
+            renameSync(aside, src);
+          }
+        }
+        linkSync(src, dst);
+      },
+    }),
+  );
+  assert.ok(fired);
+});
+
+void test("retired delta removal failure cannot double-count usage", async (t) => {
+  const { config, base } = fixture(t);
+  const store = open(config);
+  const { runId } = await write(store);
+  const path = join(base, "status-deltas", runId + ".json");
+  const data = readFileSync(path);
+  fold(base, store.repo, 2);
+  writeFileSync(path, data);
+  const remove = fs.rmSync;
+  fs.rmSync = (file, options) => {
+    if (file === path) throw Object.assign(new Error("read-only"), { code: "EROFS" });
+    remove(file, options);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => fold(base, store.repo, 2), /read-only/u);
+  } finally {
+    fs.rmSync = remove;
+    syncBuiltinESMExports();
+  }
+  const s = snapshot(base, store.repo);
+  assert.equal(s.runs, 1);
+  assert.deepEqual(s.folded, [runId]);
+});
+
+void test("fold bounds examined pending records per batch", async (t) => {
+  const { config, base } = fixture(t);
+  const store = open(config);
+  for (let i = 0; i < 3; i++) {
+    const run = await write(store);
+    const { stage } = JSON.parse(
+      readFileSync(join(base, "status-deltas", run.runId + ".json"), "utf8"),
+    ) as { stage: string };
+    renameSync(run.directory, join(base, "incoming", stage));
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < 3; i++) {
+    let examined = 0;
+    fold(base, store.repo, 1, (id) => {
+      examined++;
+      seen.add(id);
+    });
+    assert.equal(examined, 1);
+  }
+  assert.equal(seen.size, 3);
+});
+
+void test("producer totals include overflow within 256 keys", (t) => {
+  const { base } = fixture(t);
+  const s = snapshot(base, "test");
+  for (let i = 0; i < 300; i++)
+    addUsage(s, String(i), { producer: "producer-" + i, logicalBytes: 1 });
+  assert.equal(Object.keys(s.byProducer).length, 256);
+  assert.equal(s.byProducer.other?.runs, 45);
+  assert.equal(s.runs, 300);
+});

@@ -80,7 +80,7 @@ Normalize explicit repo keys using the same case and segment rules. Take `local-
         └── pins/<pin-id>.json
 ```
 
-Use `version: 1` for JSON records defined by this layout and `version: 2` for manifests. These versions govern store metadata, independent of the package version. Ignore extra fields on supported versions and preserve them on rewrites. Report unrecognized versions or malformed records. Maintenance must preserve those records and any data whose deletion depends on interpreting them. For example, a pin that cannot be parsed must never make a run eligible for deletion. An unreadable protection record with unknown scope protects the whole repo until it can be read. This rule applies to store metadata, including receipts and caches, separately from producer payloads or CLI output.
+Use `version: 1` for JSON records defined by this layout and `version: 2` for manifests. These versions govern store metadata, independent of the package version. Ignore extra fields on supported versions and preserve them on rewrites. Report unrecognized versions or malformed records. Maintenance must preserve those records and any data whose deletion depends on interpreting them. For example, a pin that cannot be parsed must never make a run eligible for deletion. An unreadable protection record with unknown scope protects the whole repo until it can be read. This rule applies to store metadata, including receipts and caches, separately from producer payloads or CLI output. Move unreadable pins outside `pins/` as directed by `nextAction`. Maintenance reports each preserved `*.invalid` record once per scan.
 
 Generate a persistent random 16-byte host ID encoded as 32 lowercase hex digits. Publish a flushed private temp file as `host-id` with atomic no-clobber creation and read the winner if it already exists. Use `<YYYYMMDDTHHMMSSZ>-<uuidv7>-<hostId8>` for run IDs and `<uuidv7>-<hostId8>` for pin IDs. At the publish step, take `createdAt` and derive both the run ID timestamp and the day bucket from that UTC publish time. Use the first eight hex digits of the host ID for `hostId8`.
 
@@ -196,16 +196,18 @@ On refusal, raise `RestrictedEvidenceError` with the path, rule, and runnable `n
 
 ### Expiry defaults
 
-| Class or state                                    | Default                                                  | Anchor                                                                                                               |
-| ------------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `runtime-state`, `regenerable-cache`, `ephemeral` | Worktree lifetime for worktree-owned data                | Worktree removal, after releasing runtime leases. Host caches have a separate lifecycle.                             |
-| Durable, merged change request                    | 30 days                                                  | Later of `createdAt` and `mergedAt`.                                                                                 |
-| Durable, closed unmerged change request           | 14 days                                                  | Later of `createdAt` and `closedAt`.                                                                                 |
-| Durable, open change request                      | 21 days of inactivity                                    | Later of `createdAt` and change-request `updatedAt`. Use creation time if activity is unavailable.                   |
-| Durable, unlinked                                 | 14 days and at least 7 days after observed worktree loss | Later of `createdAt + 14d` and `worktreeGoneObservedAt + 7d` when that observation exists.                           |
-| Leftover stage                                    | 10 minutes                                               | `startedAt` for a dead owner, or stale `mtime` if liveness cannot be determined. A verified live stage is protected. |
-| Quarantine                                        | 24 hours                                                 | Refusal creation time.                                                                                               |
-| Pin                                               | 180 days by default                                      | Pin creation time. Emit `EVIDENCE_PIN_NO_EXPIRY` on `--no-expiry`.                                                   |
+| Class or state                                    | Default                                                  | Anchor                                                                                             |
+| ------------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `runtime-state`, `regenerable-cache`, `ephemeral` | Worktree lifetime for worktree-owned data                | Worktree removal, after releasing runtime leases. Host caches have a separate lifecycle.           |
+| Durable, merged change request                    | 30 days                                                  | Later of `createdAt` and `mergedAt`.                                                               |
+| Durable, closed unmerged change request           | 14 days                                                  | Later of `createdAt` and `closedAt`.                                                               |
+| Durable, open change request                      | 21 days of inactivity                                    | Later of `createdAt` and change-request `updatedAt`. Use creation time if activity is unavailable. |
+| Durable, unlinked                                 | 14 days and at least 7 days after observed worktree loss | Later of `createdAt + 14d` and `worktreeGoneObservedAt + 7d` when that observation exists.         |
+| Leftover stage                                    | 10 minutes                                               | Use `startedAt` for a dead owner. For a missing or malformed owner, see below.                     |
+| Quarantine                                        | 24 hours                                                 | Refusal creation time.                                                                             |
+| Pin                                               | 180 days by default                                      | Pin creation time. Emit `EVIDENCE_PIN_NO_EXPIRY` on `--no-expiry`.                                 |
+
+Preserve stages with a live owner. If `.owner.json` is missing or malformed, measure the stage directory’s `mtime` against the earlier of the system clock and the maintenance clock. If the owner version is unsupported or a read fails with an I/O error, report the problem and preserve the stage and its intended run.
 
 Use the latest expiry across all applicable change-request links and pins. An active pin also exempts the run from eviction. `expiresAt: null` gives an indefinite pin. Renew by creating a new pin before unpinning the previous one. Prune removes expired pin records.
 
@@ -215,7 +217,7 @@ Write `links/worktree/<sha256(realpath)>/.worktree.json` with `{ version: 1, pat
 
 Accept IDs matching `^(pr|mr|cr)-[0-9]+$` or the extensible `<kind>-<url-safe>` form. The kind matches `[a-z][a-z0-9]*`. The suffix starts with an ASCII letter or digit and otherwise permits letters, digits, dots, underscores, and hyphens. Require decimal suffixes for reserved kinds `pr`, `mr`, and `cr`. Reject IDs outside the grammar. Lowercase accepted IDs and strip leading zeros from reserved numeric suffixes before storing them, keeping one digit for zero. Use the canonical ID as the encoded path segment because this alphabet is already URL- and path-safe.
 
-Resolve a batch of `{ repo, id }` references with the library callback or the configured command outside the repo lock. Key results by `JSON.stringify([repo, id])`. For an external command, pass the reference array as JSON on stdin and read a JSON object with the same keys on stdout. Execute an argv array without a shell. Enforce the configured timeout and batch size. Treat missing or unresolved references as `unknown`. Preserve usable cache entries on `unknown` or failure. Surface a resolver failure as a warning with `EVIDENCE_RESOLVER_FAILED` when proceeding with the offline fallback, or as an error when the resolver cannot be invoked as explicitly requested.
+Resolve a batch of `{ repo, id }` references with the library callback or the configured command outside the repo lock. Key results by `JSON.stringify([repo, id])`. For an external command, pass the reference array as JSON on stdin and read a JSON object with the same keys on stdout. Execute an argv array without a shell. Enforce the configured timeout and batch size. Treat missing or unresolved references as `unknown`. Preserve usable cache entries on `unknown` or failure. Validate each answer separately and normalize UTC timestamps ending in `Z` or `+00:00` to ISO strings with milliseconds. On resolver failure, report `EVIDENCE_RESOLVER_FAILED` with the cause and set `hasMore`. For that pass, defer TTL deletion of runs linked to a failed or deferred reference without usable cached state. Continue local maintenance and use valid answers from the same batch. With `--offline` or no resolver configured, use the cached state or the inactivity fallback from `createdAt`.
 
 Atomically cache `{ version: 1, state, updatedAt?, mergedAt?, closedAt?, checkedAt }` in `links/change-request/<encoded-id>/.cr-state.json`. Refresh nonterminal entries. Reuse terminal timestamps when available. Recheck a cached `closed` entry when a newer change-request link arrives, because it may have reopened. A successful explicit `link --state` replaces the cached state even when the previous state was terminal. Capture the cache file stamp (or its absence) when issuing the resolver query. Under the repo lock, apply its result only if the current file still matches that stamp. On a mismatch, keep the current cached state. This compare-and-set preserves an explicit update made during a resolver call. Clear timestamps incompatible with a new state. Use a supplied timestamp where available, or the observation time for a terminal state whose event timestamp is unknown. When offline, use usable cached information. For a linked run with no known state, use the inactivity policy from `createdAt`. Consumers supply forge adapters and credentials.
 
@@ -244,7 +246,7 @@ Collect unreferenced blobs after deleting runs. For a blob orphaned by that lock
 
 `prune --apply` runs bounded reconciliation as part of its work budget. Explicit `reconcile` can inspect both published runs and pointers. Recover journaled work, regenerate missing manifest-derived pointers and local worktree metadata, recover recorded but unfinished pin/link and receipt effects, and repair accounting. For a dead stage with a published run, complete its recorded effects before reaping the stage. Report invalid manifests or missing and invalid blobs or payloads, preserving any records that cannot be interpreted. Prune a pre-publish by-day pointer only if the run is absent, the stage named by the pointer is dead or absent, and the deletion journal cannot restore the run. Only accounting folds discard stale delta markers. A live pending pointer remains eligible for reconciliation after its run appears.
 
-Use a default work budget of 10 seconds per repo for prune, reconcile, and `size --refresh`. Charge accounting rebuilds and folds to the same budget. Start no new work unit after the budget is spent and finish any in-flight atomic update. Cap resolver waits to the remaining budget. Persist a versioned resume cursor in apply mode when the budget is exhausted. Record phase, index or shard, last completed key, and last completed periodic blob sweep. Carry newly orphaned blob work in the deletion journal across budget boundaries. Use a fixed per-phase key order and resume at the next key. Once per 24 hours of caller-scheduled maintenance, start a full orphan-blob sweep if no sweep is already in progress. A pass can collect its newly orphaned blobs without scanning every shard. Report-only invocations leave maintenance state untouched.
+Use a default work budget of 10 seconds per repo for prune, reconcile, and `size --refresh`. Charge accounting rebuilds and folds to the same budget. Start no new work unit after the budget is spent and finish any in-flight atomic update. Limit resolution to one third of the repo budget. Resume at the next request on a later pass and skip directories with no run pointers. Persist a versioned resume cursor in apply mode when the budget is exhausted. Record phase, index or shard, last completed key, and last completed periodic blob sweep. Carry newly orphaned blob work in the deletion journal across budget boundaries. Use a fixed per-phase key order and resume at the next key. Once per 24 hours of caller-scheduled maintenance, start a full orphan-blob sweep if no sweep is already in progress. A pass can collect its newly orphaned blobs without scanning every shard. Report-only invocations leave maintenance state untouched.
 
 Finish journal recovery before each rebuild pass and persist partial totals with the resume cursor. Traverse by-day pointers in ascending run-ID order for the rebuild. Store the rebuild cursor and its partial totals in `status.json` so updates to them and to the live snapshot commit in one atomic replacement. Add live runs already represented in the snapshot as the scan passes them. Leave live runs with unfolded markers for the fold or the accounting read. While a rebuild is unfinished, apply every fold and committed deletion of a run at or before the cursor to the partial totals as well as the snapshot. At replacement, take cumulative counters and folded-ID sets from the current snapshot.
 
@@ -492,6 +494,7 @@ export interface MetricsReport {
 }
 
 export interface MaintenanceIssue {
+  nextAction?: string;
   path: string;
   code: EvidenceErrorCode;
   message: string;
@@ -526,6 +529,8 @@ export interface ReconcileOptions {
 }
 
 export interface ReconcileReport {
+  removedStages: number;
+  removedBlobs: number;
   repo: string;
   applied: boolean;
   repairedPointers: number;
@@ -616,7 +621,7 @@ export declare function printAgentsMd(): string;
 
 Use `findRefs` with a worktree-relative source path. Resolve the checkout key and use the worktree index, or the commit index when given a full `headSha`. Filter by `sha256` if supplied. Results are newest first. Each ref names the stored file by manifest path. `verifyRef` checks the repo, manifest entry, optional commit and stored bytes without opening the checkout. It reports `head-mismatch` only for an explicit mismatched SHA.
 
-Retention lists active pins and reports the state of the link with the latest scheduled expiry (first canonical ID on a tie). An unresolved link gives `unknown`. No links gives `null`. The latest applicable expiry including pins is `earliestPruneAt`, or `null` for indefinite protection. This is advisory. Disk pressure can evict unpinned runs earlier. Pin evidence before relying on its availability.
+Retention lists active pins and reports the state of the link with the latest scheduled expiry (first canonical ID on a tie). An unresolved link gives `unknown`. No links gives `null`. The latest applicable expiry including pins is `earliestPruneAt`, or `null` for indefinite or unreadable protection. A pin with duplicate run IDs or an expiry at or before creation protects the whole repo until repaired. For a terminal request without an event timestamp, count from `checkedAt`. Apply the worktree grace period only while the worktree is absent. This is advisory. Disk pressure can evict unpinned runs earlier. Pin evidence before relying on its availability.
 
 Require a kebab-case `producer` without leading or trailing hyphens. Map the `pr` alias to `pr-<number>`. Reject conflicting change-request IDs. A per-run `worktree` sets capture provenance. Derive its repo key and require it to match the handle's key, otherwise fail with `EVIDENCE_USAGE` before staging. Resolve `HEAD` to the selected worktree's current branch. For `linkChangeRequest`, use the union of the explicitly named run IDs and indexed branch or worktree matches. If no selector is supplied, use the current worktree. Leave provenance fields absent when neither the caller nor the configured actor environment supplies a value. Use `null` for an unknown pin creator or an explicit pin without expiry (`days: null`).
 
@@ -725,7 +730,7 @@ Set `command` to the canonical invocation name, such as `swarmready evidence put
 | 1    | `EVIDENCE_IN_PROGRESS`            | An attempt already owns the key or a conflicting pending record.                        |
 | 1    | `EVIDENCE_RECOVERY_REQUIRED`      | A matching pending receipt belongs to a dead owner and requires a store reconciliation. |
 | 1    | `EVIDENCE_LOCK_TIMEOUT`           | A required lock could not be acquired within the operation's wait budget.               |
-| 1    | `EVIDENCE_RESOLVER_FAILED`        | An explicitly requested resolver cannot run and the operation cannot use its fallback.  |
+| 0    | `EVIDENCE_RESOLVER_FAILED`        | Report an issue and set `hasMore`. Defer affected runs without usable cache.            |
 | 1    | `EVIDENCE_DISK_HEADROOM`          | Physical admission test still fails after emergency reclaim.                            |
 | 1    | `EVIDENCE_CANCELLED`              | Caller aborted the operation.                                                           |
 | 1    | `EVIDENCE_PRODUCER_FAILED`        | Producer callback failed, optionally after diagnostics were committed.                  |
