@@ -21,3 +21,26 @@ export function gitContext(cwd: string): {
     head: git("rev-parse", "HEAD"),
   };
 }
+
+export function originUrl(cwd: string): string | undefined {
+  try {
+    return execFileSync("git", ["remote", "get-url", "origin"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+export function worktreePaths(cwd: string): string[] {
+  return execFileSync("git", ["worktree", "list", "--porcelain", "-z"], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+    .split("\0")
+    .filter((field) => field.startsWith("worktree "))
+    .map((field) => field.slice(9));
+}
