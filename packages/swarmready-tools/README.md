@@ -72,6 +72,36 @@ disappears before the link is checked. An unkeyed write that stops after
 publication leaves its stage and `.intent.json`; reconciliation in
 [#401](https://github.com/swarm-ax/swarmready/issues/401) completes it.
 
+### Capacity and maintenance
+
+Pass `quotas` to `createEvidenceStore`. The default `host-derived` strategy uses
+filesystem capacity and free space for unspecified limits. For `explicit`,
+supply all repo and host low, soft and high watermarks in bytes, plus
+`repoPinnedWarnBytes` and `diskHeadroomBytes`. Keep low ≤ soft ≤ high.
+Set `repos[canonicalKey]` to override repo quotas, retention or resolver
+settings. A timeout or batch size override keeps the shared callback.
+
+Above a soft watermark or on a busy accounting fold, the store requests
+a detached prune through this package's CLI at most once per repo every
+five minutes. Set `AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1` to suppress spawning.
+The evidence CLI is still a stub. Use `await repo.prune({ apply: true })`
+for scheduled maintenance and `await repo.reconcile({ apply: true })`
+to repair a repo identified by an `EVIDENCE_IO` warning.
+
+Above a high watermark, a write tries to evict eligible runs down to the low
+watermark without waiting for locks. If protected runs keep usage high,
+the write can succeed with `overCap: true` and an `EVIDENCE_OVER_CAP` warning.
+Review open change requests and pin expiry before increasing quotas.
+`EVIDENCE_PINNED_BYTES` flags pinned usage over the warning threshold.
+`EVIDENCE_CONFIG` identifies invalid quotas in another repo. Fix that repo's
+limits before writing there. Insufficient physical headroom after emergency
+reclaim fails the write with `EVIDENCE_DISK_HEADROOM`.
+
+Use `await store.metrics({ repo: canonicalKey })` or
+`await store.metrics({ all: true })` to read labeled gauge and counter
+samples, including logical bytes, pinned bytes, pending markers and evictions.
+Physical and pinned bytes reflect the last maintenance observation.
+
 ## Worktree inventory
 
 Run `swarmready worktree inventory --repo-dir . --default-branch main --json`

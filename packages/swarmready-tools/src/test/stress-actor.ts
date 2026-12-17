@@ -9,6 +9,7 @@ import type { RepoEvidenceStore, EvidenceStore, CommittedRun } from "../evidence
 import { ToolError } from "../shared/index.ts";
 
 delete process.env.AGENT_EVIDENCE_ROOT;
+process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE = "1";
 
 export interface Fixture {
   dir: string;

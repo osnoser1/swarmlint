@@ -23,6 +23,7 @@ import { createEvidenceStore, type EvidenceRef } from "./index.ts";
 import { makeStore } from "./store.ts";
 
 delete process.env.AGENT_EVIDENCE_ROOT;
+process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE = "1";
 function fixture(t: TestContext) {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "read-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));

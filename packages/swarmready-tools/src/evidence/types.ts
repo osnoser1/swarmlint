@@ -72,13 +72,8 @@ export interface StoreConfig {
   changeRequestResolver?: ChangeRequestResolver | Partial<ResolverConfig>;
   verifyOnReuse?: boolean;
   retention?: Partial<RetentionConfig>;
-  quotas?: {
-    hostHighBytes?: number | null;
-    repoHighBytes?: number | null;
-    diskHeadroomBytes?: number | null;
-    maxRunBytes?: number;
-    maxRunCeilingBytes?: number;
-  };
+  quotas?: Partial<QuotaConfig>;
+  repos?: Record<string, RepoConfig>;
   /**
    * Fold pending markers when a write probes more than this many (default 256),
    * examining at most this many records per queue.
@@ -98,10 +93,13 @@ export interface PinRecord {
 }
 
 export interface EvidenceWarning {
+  path?: string;
+  nextAction?: string;
   code: string;
   message: string;
 }
 export interface CommittedRun {
+  overCap?: boolean;
   runId: string;
   directory: string;
   manifest: EvidenceManifestV2;
@@ -138,6 +136,7 @@ export interface RepoEvidenceStore {
 }
 
 export interface EvidenceStore {
+  metrics(scope: { all: true } | { repo: string } | { worktree: string }): Promise<MetricsReport>;
   prune(options: PruneOptions & { all: true }): Promise<{ repos: PruneReport[] }>;
   reconcile(options: ReconcileOptions & { all: true }): Promise<{ repos: ReconcileReport[] }>;
   size(options: SizeOptions & { all: true }): Promise<HostSizeReport>;
@@ -344,4 +343,43 @@ export interface ResolverConfig {
   command: string[] | null;
   timeoutMs: number;
   batchSize: number;
+}
+export type MetricLabels =
+  | { repo: string }
+  | { repo: string; producer: string }
+  | { repo: string; state: "valid" | "invalid" }
+  | { repo: string; reason: "ttl" | "repo_high" | "host_high" | "disk_headroom" };
+
+export interface MetricsReport {
+  samples: Array<{ name: string; type: "counter" | "gauge"; labels: MetricLabels; value: number }>;
+}
+
+export interface QuotaConfig {
+  strategy: "host-derived" | "explicit";
+  hostLowBytes: number | null;
+  hostSoftBytes: number | null;
+  hostHighBytes: number | null;
+  repoLowBytes: number | null;
+  repoSoftBytes: number | null;
+  repoHighBytes: number | null;
+  repoPinnedWarnBytes: number | null;
+  diskHeadroomBytes: number | null;
+  maxRunBytes: number;
+  maxRunCeilingBytes: number;
+}
+
+export interface RepoConfig {
+  quotas?: Partial<
+    Pick<
+      QuotaConfig,
+      | "repoLowBytes"
+      | "repoSoftBytes"
+      | "repoHighBytes"
+      | "repoPinnedWarnBytes"
+      | "maxRunBytes"
+      | "maxRunCeilingBytes"
+    >
+  >;
+  retention?: Partial<RetentionConfig>;
+  changeRequestResolver?: Partial<ResolverConfig>;
 }

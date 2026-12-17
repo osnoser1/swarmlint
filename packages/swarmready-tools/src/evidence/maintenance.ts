@@ -33,6 +33,7 @@ import {
   retention,
   stamp,
 } from "./retention.ts";
+import { settings as effective } from "./settings.ts";
 import type {
   EvidenceManifestV2,
   PinRecord,
@@ -100,7 +101,7 @@ export async function maintainAll(
   const reports = [];
   for (const key of repositories(root)) {
     try {
-      reports.push(await maintain(root, key, config, hooks, options, prune));
+      reports.push(await maintain(root, key, effective(config, key), hooks, options, prune));
     } catch (error) {
       const r = emptyReport(key, options.apply ?? false);
       r.issues.push(issueFor(join(root, "v2", key), error));
@@ -113,8 +114,7 @@ export async function maintainAll(
 
 export interface Eviction {
   reason: "repo_high" | "host_high" | "disk_headroom";
-  priority: number;
-  done: () => boolean;
+  buckets: Map<number, string[]>;
 }
 
 export async function maintain(
@@ -172,7 +172,11 @@ export async function maintain(
         );
   if (reservation?.replay === true) return reservation.data as typeof r;
   const active = reservation;
-  const resolver = resolverSettings(config.changeRequestResolver, options.resolver);
+  const resolver = resolverSettings(
+    config.changeRequestResolver,
+    options.resolver,
+    config.repos?.[repo]?.changeRequestResolver,
+  );
   let resolution: import("./retention.ts").Resolution = { updates: new Map(), deferred: new Set() };
   const states = new Map<string, Cache>();
   const gc = collector(base, r, hooks.checkpoint);
@@ -180,6 +184,18 @@ export async function maintain(
     r.issues.push(issueFor(path, error));
   }
   async function work() {
+    const cursor = join(base, "prune-cursor.json");
+    const progress = record(cursor) ?? { version: 1 };
+    const initial = JSON.stringify(progress);
+    if (
+      eviction &&
+      eviction.reason !== "disk_headroom" &&
+      typeof progress.noCandidatesAt === "number" &&
+      now >= progress.noCandidatesAt &&
+      now - progress.noCandidatesAt < 300000 &&
+      !present(join(base, "gc.pending.json"))
+    )
+      return;
     for (const name of [
       "incoming",
       "runs",
@@ -220,9 +236,6 @@ export async function maintain(
         );
       states.set(id, value);
     }
-    const cursor = join(base, "prune-cursor.json");
-    const progress = record(cursor) ?? { version: 1 };
-    const initial = JSON.stringify(progress);
     if (prune && !eviction && resolver.enabled) progress.resolver = resolution.last;
     function exhausted() {
       if (Date.now() < end) return false;
@@ -443,6 +456,7 @@ export async function maintain(
       return Number(info.size);
     }
     for (const id of runs) {
+      if (eviction && exhausted()) return;
       const path = join(base, "runs", id);
       try {
         checkDir(path);
@@ -491,7 +505,22 @@ export async function maintain(
         rebuilt.invalid = (rebuilt.invalid ?? 0) + 1;
       }
     }
+    if (applied && rebuilt.invalid !== 0) save(base, { ...s, invalid: rebuilt.invalid ?? 0 });
     if (applied && rebuilt.invalid === 0) {
+      // A stage can disappear during enumeration. Count only observed files
+      // and never follow a producer symlink into another directory.
+      function incomingSize(dir: string): number {
+        const info = lstatSync(dir, { throwIfNoEntry: false });
+        if (info?.isFile() === true) return info.blocks * 512;
+        if (info?.isDirectory() !== true) return 0;
+        return list(dir).reduce((n, name) => n + incomingSize(join(dir, name)), 0);
+      }
+      try {
+        rebuilt.incomingBytes = incomingSize(incoming);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") issue(incoming, error);
+      }
+
       rebuilt.physicalBytes = physical;
       if (JSON.stringify(s) !== JSON.stringify(rebuilt)) save(base, rebuilt);
       r.refreshedStatus = true;
@@ -499,17 +528,26 @@ export async function maintain(
     if (rebuilt.invalid !== 0) candidates.length = 0;
     for (const m of candidates) {
       if (!eviction && typeof progress.last === "string" && m.runId <= progress.last) continue;
-      if (Date.now() >= end || eviction?.done() === true) {
+      if (Date.now() >= end) {
         r.hasMore = true;
         break;
       }
       const id = m.runId;
       try {
+        if (eviction) {
+          const { priority } = retention(base, m, config, now, states, applied);
+          if (priority <= (eviction.reason === "disk_headroom" ? 3 : 2)) {
+            const ids = eviction.buckets.get(priority) ?? [];
+            ids.push(id);
+            eviction.buckets.set(priority, ids);
+          }
+          continue;
+        }
         const observed = protections(base, id);
         const activePins = pins(base)
           .filter(({ pin }) => pin.runIds.includes(id))
           .map(({ pin: { pinId, expiresAt } }) => ({ pinId, expiresAt }));
-        const { expiry, priority } = retention(
+        const { expiry } = retention(
           base,
           m,
           config,
@@ -519,9 +557,9 @@ export async function maintain(
           resolution.deferred,
           activePins,
         );
-        if (eviction ? priority === eviction.priority : expiry <= now) {
+        if (expiry <= now) {
           active?.plan({ ...r, hasMore: true });
-          await gc.remove(m, observed, eviction?.reason ?? "ttl");
+          await gc.remove(m, observed, "ttl");
         }
       } catch (error) {
         issue(id, error);
@@ -532,9 +570,44 @@ export async function maintain(
       }
       progress.last = id;
     }
+    const requests = join(base, "prune-requests");
+    const names = entries(requests, /^\d{12}\.json$/u, r.issues);
+    let retained = false;
+    for (const name of names.reverse()) {
+      const path = join(requests, name);
+      try {
+        const marker = record(path);
+        if (!marker) continue;
+        if (!isTimestamp(marker.createdAt) || marker.sequence !== Number(name.slice(0, 12)))
+          invalidRecord(path);
+        if (applied && retained) rmSync(path, { force: true });
+        retained = true;
+      } catch (error) {
+        issue(path, error);
+        if (applied && present(path)) {
+          let backup = path + ".invalid";
+          for (let n = 1; present(backup); n++) backup = path + "." + n + ".invalid";
+          renameSync(path, backup);
+          flush(requests);
+        }
+      }
+    }
+    if (
+      eviction &&
+      eviction.reason !== "disk_headroom" &&
+      !eviction.buckets.size &&
+      !r.hasMore &&
+      !unsafe &&
+      rebuilt.invalid === 0
+    )
+      writeRecord(cursor, JSON.stringify({ ...progress, noCandidatesAt: now }));
     if (!eviction && !r.hasMore) {
       delete progress.last;
-      if (!unsafe && (!prune || now - Number(progress.sweep ?? 0) >= DAY)) {
+      if (
+        !unsafe &&
+        rebuilt.invalid === 0 &&
+        (!prune || now - Number(progress.sweep ?? 0) >= DAY)
+      ) {
         const dir = join(base, "blobs/sha256");
         outer: for (const prefix of list(dir))
           for (const digest of list(join(dir, prefix))) {
@@ -573,12 +646,47 @@ export async function maintain(
         end - Math.ceil((budget * 2) / 3),
         r.issues,
       );
-    if (applied) await locked(base, work, Math.max(0, end - Date.now()));
-    else await work();
+    if (applied) {
+      const wait =
+        eviction && eviction.reason !== "disk_headroom" ? 0 : Math.max(0, end - Date.now());
+      await locked(base, work, wait);
+    } else await work();
     if (active !== undefined) active.complete(r);
     return r;
   } catch (error) {
     if (active !== undefined) active.abandon();
     throw error;
   }
+}
+
+// The host visits one priority across all repos before advancing. Keep only
+// IDs across lock boundaries and repeat the deletion decision under the lock.
+export async function evictBatch(
+  base: string,
+  repo: string,
+  config: StoreConfig,
+  hooks: Hooks,
+  ids: string[],
+  priority: number,
+  reason: Eviction["reason"],
+  done: () => boolean,
+  waitMs: number,
+): Promise<void> {
+  await locked(
+    base,
+    async () => {
+      const gc = collector(base, emptyReport(repo, true), hooks.checkpoint);
+      gc.recover();
+      for (const id of ids) {
+        if (done()) return;
+        const m = manifestFor(base, id);
+        if (!m || m.repo !== repo) continue;
+        const observed = protections(base, id);
+        if (pins(base).some(({ pin }) => pin.runIds.includes(id))) continue;
+        if (retention(base, m, config, Date.now(), new Map(), false).priority === priority)
+          await gc.remove(m, observed, reason);
+      }
+    },
+    waitMs,
+  );
 }
