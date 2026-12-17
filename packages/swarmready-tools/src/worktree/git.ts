@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from "node:chil
 import { dirname, isAbsolute } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
+import { gitProgram } from "./git-program.ts";
 
 const settings = [
   "--no-optional-locks",
@@ -74,16 +75,22 @@ function environment(readConfig: boolean, ceiling?: string) {
 }
 
 // ceiling: Git does not look in or above this directory for a repository.
-export function inspectGit(cwd: string, args: string[], ceiling?: string): Buffer {
-  return inspectGitInput(cwd, args, "", ceiling);
+export function inspectGit(
+  cwd: string,
+  args: string[],
+  ceiling?: string,
+  program?: string | null,
+): Buffer {
+  return inspectGitInput(cwd, args, "", ceiling, program);
 }
 export function inspectGitInput(
   cwd: string,
   args: string[],
   input: string,
   ceiling?: string,
+  program?: string | null,
 ): Buffer {
-  return readGit(cwd, args, input, false, ceiling);
+  return readGit(cwd, args, input, false, ceiling, program);
 }
 // The parent of a physical checkout. Git splits the variable on colons.
 export function checkoutCeiling(target: string): string {
@@ -129,8 +136,17 @@ export function transportConfig(cwd: string, args: string[]): Buffer {
   return readGit(cwd, args, "", true);
 }
 
-function readGit(cwd: string, args: string[], input: string, transport: boolean, ceiling?: string) {
-  return execFileSync("git", [...settings, ...checkoutSettings, ...args], {
+function readGit(
+  cwd: string,
+  args: string[],
+  input: string,
+  transport: boolean,
+  ceiling?: string,
+  program = gitProgram() ?? null,
+) {
+  // Discovery can still list registrations through the caller's Git when the
+  // selection is unconfirmed. The identity batch receives null and keeps them.
+  return execFileSync(program ?? "git", [...settings, ...checkoutSettings, ...args], {
     cwd,
     timeout: 2000,
     maxBuffer: limit,
@@ -243,31 +259,29 @@ function transport(
     });
   });
 }
-// Only the nested get operation may see configured credential helpers.
-// Remove the outer helper override first so fill cannot invoke itself.
-const getOnly =
-  'credential.helper=!f() { if test "$1" = get; then env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM git -c credential.interactive=false credential fill; else cat >/dev/null; fi; }; f';
-// Always send the URL path. The nested fill drops it unless the caller set
-// credential.useHttpPath, which the outer Git cannot read.
-const remoteSettings = [
-  "-c",
-  "credential.helper=",
-  "-c",
-  getOnly,
-  "-c",
-  "credential.useHttpPath=true",
-];
+function remoteSettings(program: string): string[] {
+  // Only the nested get operation may see configured credential helpers.
+  // Remove the outer helper override first so fill cannot invoke itself.
+  const getOnly =
+    'credential.helper=!f() { if test "$1" = get; then env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM ' +
+    shellQuote(program) +
+    " -c credential.interactive=false credential fill; else cat >/dev/null; fi; }; f";
+  // Always send the URL path. The nested fill drops it unless the caller set
+  // credential.useHttpPath, which the outer Git cannot read.
+  return ["-c", "credential.helper=", "-c", getOnly, "-c", "credential.useHttpPath=true"];
+}
 
 export function remoteCommand(args: string[]): string {
   return [
     ...Object.entries(transportSettings).map(([key, value]) => key + "=" + shellQuote(value)),
     "git -C /",
-    ...[...remoteSettings, ...args].map(shellQuote),
+    ...[...remoteSettings("git"), ...args].map(shellQuote),
   ].join(" ");
 }
 
 export function inspectRemote(cwd: string, args: string[], timeout: number): Promise<Buffer> {
-  return transport("git", [...settings, ...remoteSettings, ...args], cwd, timeout, {
+  const program = gitProgram() ?? "git";
+  return transport(program, [...settings, ...remoteSettings(program), ...args], cwd, timeout, {
     ...callerEnvironment(),
     GIT_OPTIONAL_LOCKS: "0",
     GIT_NO_LAZY_FETCH: "1",

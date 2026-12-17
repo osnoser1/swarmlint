@@ -488,7 +488,10 @@ void test("WL-unreadable-git-identity keeps peers when Git rejects the admin a g
   writeFileSync(join(own, "HEAD"), "broken\n");
   copyFileSync(join(other, ".git"), join(root, "harness", ".git"));
   // Git stops at a gitfile it cannot use: the checkout resolves no admin.
-  assert.throws(() => git("-C", topic, "rev-parse", "--absolute-git-dir"), /not a git repository/u);
+  assert.throws(
+    () => git("-C", topic, "rev-parse", "--absolute-git-dir"),
+    /not a git repository|gitfile does not point to a valid repository/u,
+  );
   const peer = row(rows(), other);
   assert.equal(peer.reason, "unreadable-git-identity");
   assert.ok(peer.next.includes(topic), peer.next);

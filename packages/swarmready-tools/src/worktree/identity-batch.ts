@@ -1,10 +1,12 @@
-import { accessSync, constants, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
+import { gitProgram } from "./git-program.ts";
 import { superviseNode } from "./git.ts";
 import { worker } from "./identity-worker.ts";
 import type { Registration } from "./registrations.ts";
+
+export { gitProgram } from "./git-program.ts";
 
 export type Answer =
   | { kind: "found"; target: string; admin: string; dev: string; ino: string }
@@ -147,29 +149,9 @@ function interpreter(): string | undefined {
   return isAbsolute(node) && basename(node) === "node" ? node : undefined;
 }
 
-// The child starts from an empty environment, so it runs the Git that the
-// caller's PATH names, by absolute path. Like exec's PATH search, append
-// "/git" to the entry as written: access, stat and exec then walk the same
-// components, and the kernel follows a symlink before any "..". Lexical
-// normalization could select a file that the tool's other Git calls never run.
-export function gitProgram(): string | undefined {
-  for (const dir of (process.env.PATH ?? "").split(":")) {
-    if (!isAbsolute(dir)) continue;
-    const candidate = dir + "/git";
-    try {
-      accessSync(candidate, constants.X_OK);
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      // Not here; keep searching PATH as exec does.
-    }
-  }
-  return undefined;
-}
-
-export function lookupIdentities(data: string[]): Transport {
+export function lookupIdentities(data: string[], git = gitProgram() ?? null): Transport {
   const node = interpreter();
-  const git = gitProgram();
-  if (node !== undefined && git !== undefined) {
+  if (node !== undefined && git !== null) {
     const result = superviseNode(node, worker, [Buffer.from(git).toString("hex"), ...data]);
     return {
       status: result.status,
@@ -183,7 +165,7 @@ export function lookupIdentities(data: string[]): Transport {
   return {
     status: null,
     signal: null,
-    error: new Error(node === undefined ? "No Node runtime" : "No Git executable"),
+    error: new Error(node === undefined ? "No Node runtime" : "Unconfirmed Git executable"),
     stdout: empty,
     stderr: empty,
   };

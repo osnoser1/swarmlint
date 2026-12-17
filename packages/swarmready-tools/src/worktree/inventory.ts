@@ -4,8 +4,9 @@ import { shellQuote, ToolError } from "../shared/output.ts";
 import type { Options, Context, Failure, Pass } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
+import { gitProgram } from "./git-program.ts";
 import { checkoutCeiling, inspectGit } from "./git.ts";
-import { resolveIdentities } from "./identity-batch.ts";
+import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
 
@@ -75,7 +76,9 @@ type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
 };
 
 export async function inventory(options: Options, runner?: typeof inspectGit): Promise<Verdict[]> {
-  const git = runner ?? inspectGit;
+  const program = gitProgram() ?? null;
+  const git: typeof inspectGit =
+    runner ?? ((cwd, args, ceiling) => inspectGit(cwd, args, ceiling, program));
   const { repo } = options;
   const gitRepo = "git -C " + shellQuote(repo);
   let entries: Registration[];
@@ -100,7 +103,7 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
     entries,
     common,
     gitRepo,
-    options.identityLookup,
+    options.identityLookup ?? ((data) => lookupIdentities(data, program)),
   );
   const registeredPaths = [
     ...entries.filter((e) => e.pathValid).map((e) => e.path),

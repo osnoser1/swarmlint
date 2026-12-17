@@ -19,6 +19,7 @@ import {
   type Transport,
 } from "./identity-batch.ts";
 import { worker } from "./identity-worker.ts";
+import { inventory } from "./inventory.ts";
 import type { Registration } from "./registrations.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -904,17 +905,17 @@ void test("WL-unreadable-git-identity keeps every registration without a Node ru
 void test("WL-unreadable-git-identity keeps every registration without Git on PATH", (t) => {
   const path = process.env.PATH;
   t.after(() => {
-    process.env.PATH = path;
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
   });
-  // Only absolute directories count: a relative one names a different
-  // executable from each working directory.
+  // A relative entry makes the selection depend on the working directory.
   const bin = fs.mkdtempSync(join(tmpdir(), "identity-path-"));
   t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
   fs.writeFileSync(join(bin, "git"), "#!/bin/sh\n", { mode: 0o755 });
   process.env.PATH = relative(process.cwd(), bin) + ":" + join(bin, "missing");
   assert.equal(gitProgram(), undefined);
   const result = lookupIdentities([hex("/r/.git"), hex("/w/a")]);
-  assert.match(String(result.error), /No Git executable/u);
+  assert.match(String(result.error), /Unconfirmed Git executable/u);
   assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
 });
 
@@ -993,80 +994,158 @@ void test("WL-unreadable-git-identity child starts with an empty environment", (
   );
 });
 
-void test("WL-unreadable-git-identity respects a PATH symlink before dot-dot", (t) => {
-  const { root } = fixture(t);
-  const bin = join(root, "bin");
-  fs.mkdirSync(join(bin, "sub"), { recursive: true });
-  fs.symlinkSync(join(bin, "sub"), join(root, "link"));
-  fs.symlinkSync(program, join(bin, "git"));
-  fs.symlinkSync(process.execPath, join(root, "git"));
-  const saved = process.env.PATH;
-  try {
-    process.env.PATH = root + "/link/..";
-    assert.equal(fs.realpathSync.native(gitProgram() ?? ""), fs.realpathSync.native(program));
-  } finally {
-    if (saved === undefined) delete process.env.PATH;
-    else process.env.PATH = saved;
-  }
-});
-
-// The tool's other Git calls find git through libuv's PATH search: it appends
-// "/git" to each entry and lets the kernel walk the result. The child must
-// execute that same file, by device and inode, for every kind of entry.
-void test("WL-unreadable-git-identity child executes the Git file the tool's own PATH search selects", (t) => {
-  const { root, b, common, admin } = fixture(t);
-  const ran = join(root, "ran");
+void test("WL-unreadable-git-identity matches the tool's Git or keeps every registration for each PATH shape", async (t) => {
+  const { root, repo, a, b, common, admin } = fixture(t);
+  // Give the peer its own admin so a collision cannot account for a keep.
+  fs.rmSync(join(a, ".git"));
+  fs.writeFileSync(join(a, ".git"), "gitdir: " + join(common, "worktrees", "a") + "\n");
+  const log = join(root, "executed");
   const dirs = join(root, "path");
-  // Each stub records the path the kernel executed, then runs the real Git.
-  const stub =
+  const pathEntry = (suffix: string) => dirs + "/" + suffix;
+  const gitIn = (dir: string) => dir + "/git";
+  const record =
     "#!/bin/sh\nprintf '%s\\n' \"$0\" >>" +
-    shellQuote(ran) +
+    shellQuote(log) +
     "\nexec " +
     shellQuote(program) +
     ' "$@"\n';
-  for (const dir of [".", "one", "two", "deep"]) {
-    fs.mkdirSync(join(dirs, dir), { recursive: true });
-    fs.writeFileSync(join(dirs, dir, "git"), stub, { mode: 0o755 });
+  const blocked = pathEntry("blocked");
+  for (const dir of [
+    pathEntry("."),
+    pathEntry("one"),
+    pathEntry("two"),
+    pathEntry("deep"),
+    pathEntry("noexec"),
+    blocked,
+    b,
+    join(b, "bin"),
+    join(b, "~"),
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(gitIn(dir), record, { mode: dir === pathEntry("noexec") ? 0o644 : 0o755 });
   }
-  fs.mkdirSync(join(dirs, "deep", "sub"));
-  fs.symlinkSync(join(dirs, "deep", "sub"), join(dirs, "link"));
-  fs.symlinkSync(join(dirs, "one"), join(dirs, "alias"));
-  fs.writeFileSync(join(dirs, "file"), "");
-  const id = (file: string) => {
-    const stat = fs.statSync(file, { bigint: true });
-    return stat.dev + " " + stat.ino;
-  };
-  // Entries, relative to dirs, and the directory whose stub PATH search runs.
-  // A lexically normalized entry names the stub in "." or "one" instead in
-  // every row with a missing directory, a file or a symlink before dot-dot.
-  const rows: [string, string[], string][] = [
-    ["dot-dot after a missing directory", ["missing/../one", "two"], "two"],
-    ["dot-dot after a file", ["file/../one", "two"], "two"],
-    ["dot-dot after a directory", ["one/../two"], "two"],
-    ["a symlinked directory", ["alias", "two"], "one"],
-    ["duplicate entries", ["two", "two", "one"], "two"],
-    ["a symlinked directory before dot-dot", ["link/..", "two"], "deep"],
-    ["dot-dot through a symlink, duplicated", ["link/../sub/..", "link/../sub/..", "two"], "deep"],
-    ["every kind", ["missing/..", "file/..", "link/..", "link/..", "alias", "two"], "deep"],
+  fs.mkdirSync(pathEntry("deep/sub"));
+  fs.symlinkSync(pathEntry("deep/sub"), pathEntry("link"));
+  fs.symlinkSync(pathEntry("one"), pathEntry("alias"));
+  fs.writeFileSync(pathEntry("file"), "");
+  fs.mkdirSync(pathEntry("directory/git"), { recursive: true });
+  fs.mkdirSync(pathEntry("git-link"));
+  fs.symlinkSync(gitIn(pathEntry("one")), gitIn(pathEntry("git-link")));
+
+  const one = pathEntry("one");
+  const two = pathEntry("two");
+  const deep = pathEntry("deep");
+  const missing = pathEntry("missing");
+  fs.chmodSync(blocked, 0);
+  try {
+    const rows: [label: string, entries: string[], selected?: string][] = [
+      ["empty PATH", [""]],
+      ["leading colon", ["", two]],
+      ["trailing colon after a miss", [missing, ""]],
+      ["trailing colon after Git", [two, ""], two],
+      ["double colon before Git", [missing, "", two]],
+      ["double colon after Git", [two, "", one], two],
+      ["dot entry", [".", two]],
+      ["relative bin", ["bin", two]],
+      ["tilde entry", ["~", two]],
+      ["relative miss before Git", ["absent", two]],
+      ["relative entry after Git", [two, "bin"], two],
+      ["non-directory entry", [pathEntry("file"), two], two],
+      ["unreadable directory", [blocked, two], process.getuid?.() === 0 ? blocked : two],
+      ["non-executable git", [pathEntry("noexec"), two], two],
+      ["directory named git", [pathEntry("directory"), two], two],
+      ["symlinked git", [pathEntry("git-link"), two], one],
+      ["dot-dot after a missing directory", [pathEntry("missing/../one"), two], two],
+      ["dot-dot after a file", [pathEntry("file/../one"), two], two],
+      ["dot-dot after a directory", [pathEntry("one/../two")], two],
+      ["symlinked directory", [pathEntry("alias"), two], one],
+      ["duplicate entries", [two, two, one], two],
+      ["symlinked directory before dot-dot", [pathEntry("link/.."), two], deep],
+      [
+        "dot-dot through a symlink, duplicated",
+        [pathEntry("link/../sub/.."), pathEntry("link/../sub/.."), two],
+        deep,
+      ],
+      [
+        "traversals, symlinks and duplicates",
+        [
+          pathEntry("missing/.."),
+          pathEntry("file/.."),
+          pathEntry("link/.."),
+          pathEntry("link/.."),
+          pathEntry("alias"),
+          two,
+        ],
+        deep,
+      ],
+    ];
+    const id = (file: string) => {
+      const { dev, ino } = fs.statSync(file, { bigint: true });
+      return [dev, ino];
+    };
+    for (const [label, entries, selected] of rows) {
+      await t.test(label, async () => {
+        const saved = process.env.PATH;
+        try {
+          process.env.PATH = entries.join(":");
+          fs.rmSync(log, { force: true });
+          assert.equal(inspectGit(b, ["rev-parse", "--absolute-git-dir"]).toString(), admin + "\n");
+          const batch = parseBatch(lookupIdentities([hex(common), hex(b)]), 1);
+          if (selected === undefined) {
+            assert.deepEqual(batch, { ok: false, open: undefined });
+            assert.equal(fs.readFileSync(log, "utf8").trimEnd().split("\n").length, 1);
+            const rows = await inventory({
+              repo: b,
+              cwd: repo,
+              defaultBranch: "main",
+              refs: [],
+              patterns: [],
+            });
+            assert.deepEqual(
+              rows.map(({ verdict }) => verdict),
+              ["keep", "keep", "keep"],
+            );
+            for (const peer of [a, b])
+              assert.equal(
+                rows.find((row) => row.path === peer)?.reason,
+                "unreadable-git-identity",
+              );
+            return;
+          }
+          assert.ok(batch.ok && batch.rows[0]?.kind === "found");
+          const runs = fs.readFileSync(log, "utf8").trimEnd().split("\n").map(id);
+          assert.deepEqual(runs, [id(gitIn(selected)), id(gitIn(selected))]);
+        } finally {
+          if (saved === undefined) delete process.env.PATH;
+          else process.env.PATH = saved;
+        }
+      });
+    }
+  } finally {
+    fs.chmodSync(blocked, 0o755);
+  }
+});
+
+void test("WL-unreadable-git-identity worktree code has one Git PATH resolver", () => {
+  const resolver = "git-program.ts";
+  const files = fs
+    .readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
+  files.push("../tools/worktree.ts");
+  const lookups = [
+    /\.\s*PATH\b|["'`]PATH["'`]|\{[^{}]*\bPATH\b[^{}]*\}\s*=/u,
+    /\bX_OK\b|["'`]\/git["'`]|\bcommand\s+-v\b|["'`](?:[^"'`]*\/)?which["'`]|\bwhich\s+git\b/u,
+    /\b(?:execFileSync|spawnSync|spawn|transport)\s*\(\s*["'`]git["'`]/u,
   ];
-  const saved = process.env.PATH;
-  t.after(() => {
-    if (saved === undefined) delete process.env.PATH;
-    else process.env.PATH = saved;
-  });
-  for (const [label, entries, expected] of rows) {
-    process.env.PATH = entries.map((entry) => dirs + "/" + entry).join(":");
-    fs.rmSync(ran, { force: true });
-    // First the tool's own Git, as every inspection starts it, then the child.
-    assert.equal(
-      inspectGit(b, ["rev-parse", "--absolute-git-dir"]).toString(),
-      admin + "\n",
-      label,
-    );
-    const batch = parseBatch(lookupIdentities([hex(common), hex(b)]), 1);
-    assert.ok(batch.ok && batch.rows[0]?.kind === "found", label);
-    const runs = fs.readFileSync(ran, "utf8").split("\n").slice(0, -1).map(id);
-    const selected = id(join(dirs, expected, "git"));
-    assert.deepEqual(runs, [selected, selected], label);
+  for (const name of files) {
+    let source = fs.readFileSync(join(import.meta.dirname, name), "utf8");
+    if (name === resolver) {
+      for (const binding of ["process.env.PATH", "constants.X_OK", '"/git"']) {
+        assert.equal(source.split(binding).length, 2, "Keep one " + binding + " in " + resolver);
+        source = source.replace(binding, "");
+      }
+    }
+    for (const lookup of lookups)
+      assert.doesNotMatch(source, lookup, name + " must use gitProgram() from " + resolver);
   }
 });
