@@ -78,6 +78,8 @@ function fixture(t: TestContext) {
   const commands: string[][] = [];
   const deadlines: number[] = [];
   const options: Options = {
+    // Tree inspection runs first and treats fresh fixture files as recent activity.
+    now: () => Date.now() + 48 * 3600 * 1000,
     remoteLookup: async (cwd, args, timeout) => {
       commands.push(args);
       deadlines.push(timeout);
@@ -872,6 +874,8 @@ exec sleep 60
         join(import.meta.dirname, "../cli.ts"),
         "worktree",
         "inventory",
+        "--min-idle-hours",
+        "0",
         "--default-branch",
         "main",
         "--github-repo",
@@ -936,6 +940,8 @@ void test("WL-detached-trusted-remote ignores a planted server below the top lev
       join(import.meta.dirname, "../cli.ts"),
       "worktree",
       "inventory",
+      "--min-idle-hours",
+      "0",
       "--json",
       "--default-branch",
       "main",
@@ -1125,6 +1131,8 @@ exec "${real}" "$@"
         join(import.meta.dirname, "../cli.ts"),
         "worktree",
         "inventory",
+        "--min-idle-hours",
+        "0",
         "--json",
         "--default-branch",
         "main",
@@ -1222,7 +1230,12 @@ void test("WL-local-only-commit keeps unreadable worktree refs and subdirectorie
     const mode = statSync(path).mode;
     chmodSync(path, 0);
     try {
-      assert.equal(await f.reason(), "unpublished-commit");
+      const row = await f.row();
+      if (path === dir) {
+        // The tree walk reads the admin directory before this gate runs.
+        assert.equal(row.reason, "inspection-incomplete");
+        assert.match(row.next, /worktree inventory/u);
+      } else assert.equal(row.reason, "unpublished-commit");
     } finally {
       chmodSync(path, mode);
     }

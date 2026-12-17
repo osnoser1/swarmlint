@@ -11,6 +11,19 @@ const settings = [
   "-c",
   "credential.interactive=false",
 ];
+// Checkout inspection reads no attribute, exclude or stat preference from outside the repository.
+const checkoutSettings = [
+  "-c",
+  "core.excludesFile=/dev/null",
+  "-c",
+  "core.attributesFile=/dev/null",
+  "-c",
+  "core.ignoreCase=false",
+  "-c",
+  "core.trustctime=true",
+  "-c",
+  "core.checkStat=default",
+];
 const limit = 16 * 1024 * 1024;
 
 // Ignore repositories inherited from hooks. Only identity checks and credential
@@ -41,11 +54,15 @@ const transportSettings = {
 function environment(readConfig: boolean) {
   const env = callerEnvironment();
   if (!readConfig) {
+    env.XDG_CONFIG_HOME = "/dev/null";
+    env.GIT_ATTR_NOSYSTEM = "1";
     env.GIT_CONFIG_GLOBAL = "/dev/null";
     env.GIT_CONFIG_NOSYSTEM = "1";
   }
   return {
     ...env,
+    // Match config keys bytewise so invalid UTF-8 cannot hide a filter driver.
+    LC_ALL: "C",
     GIT_OPTIONAL_LOCKS: "0",
     GIT_NO_LAZY_FETCH: "1",
     GIT_NO_REPLACE_OBJECTS: "1",
@@ -66,7 +83,7 @@ export function transportConfig(cwd: string, args: string[]): Buffer {
 }
 
 function readGit(cwd: string, args: string[], input: string, transport: boolean) {
-  return execFileSync("git", [...settings, ...args], {
+  return execFileSync("git", [...settings, ...checkoutSettings, ...args], {
     cwd,
     timeout: 2000,
     maxBuffer: limit,

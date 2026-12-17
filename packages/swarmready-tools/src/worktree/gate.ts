@@ -3,6 +3,7 @@ import type { inspectGit, inspectRemote } from "./git.ts";
 import type { Registration } from "./registrations.ts";
 
 export interface Options {
+  now?: () => number;
   forge?: Forge;
   remoteLookup?: typeof inspectRemote;
   trustedRemotes?: Map<string, string>;
@@ -12,15 +13,20 @@ export interface Options {
   defaultBranch?: string;
   refs: string[];
   patterns: string[];
+  minIdleHours?: number;
+  walkBudgetMs?: number;
+  monotonic?: () => number;
 }
 export interface Context {
   admin?: string;
+  treeConfig?: import("./tree-config.ts").TreeConfig;
   entry: Registration;
   options: Options;
   common: string;
   git: typeof inspectGit;
   target: string | undefined;
   sharedTarget: boolean;
+  registeredPaths: string[];
   gitRepo: string;
   retry: string;
 }
