@@ -7,7 +7,8 @@
 //   SR1 BEGIN i                 before entry i is touched
 //   SR1 FOUND i T A D I         physical checkout T and admin A (hex), admin dev and ino
 //   SR1 ABSENT i ROOT C -       lstat of the registered path failed with C
-//   SR1 ABSENT i DOT C T        lstat of <path>/.git failed with C
+//   SR1 ABSENT i DOT C T        lstat of <path>/.git failed with C, and no
+//                               .git or HEAD is in or above T or <path>
 //   SR1 UNKNOWN i H             anything else; H is T or "-". Ends the batch.
 //   SR1 END n                   n answers were written
 // C is ENOENT or ENOTCONN. classify() is the only place that decides absence.
@@ -70,6 +71,27 @@ function gitdir(data) {
   check(end > prefix.length && data.subarray(0, prefix.length).equals(prefix));
   return text(data.subarray(prefix.length, end));
 }
+// Git looks above a checkout without .git for a .git entry, or for a
+// directory with HEAD. Absence stands only when no such entry exists in the
+// checkout or above it, on its physical or its registered path.
+function missing(path) {
+  try {
+    fs.lstatSync(path, big);
+  } catch (error) {
+    return typeof error === "object" && error !== null && error.code === "ENOENT";
+  }
+  return false;
+}
+function unclaimed(paths) {
+  for (const start of paths) {
+    check(missing(start + "/HEAD"));
+    for (let dir = start; dir !== "/"; ) {
+      dir = dir.slice(0, dir.lastIndexOf("/")) || "/";
+      const base = dir === "/" ? "" : dir;
+      check(missing(base + "/.git") && missing(base + "/HEAD"));
+    }
+  }
+}
 function classify(value, common) {
   let target;
   // The only proof of absence: lstat of the full registered path, or of that
@@ -100,7 +122,10 @@ function classify(value, common) {
     const dot = Buffer.concat([raw, Buffer.from("/.git")]);
     const pointer = lookup(dot, "DOT");
     same(checkout, fs.statSync(raw, big));
-    if (pointer.answer) return pointer.answer;
+    if (pointer.answer) {
+      unclaimed([target, registered]);
+      return pointer.answer;
+    }
     const kind = pointer.stat.isSymbolicLink() ? fs.statSync(dot, big) : pointer.stat;
     let source = dot;
     if (!kind.isDirectory()) {

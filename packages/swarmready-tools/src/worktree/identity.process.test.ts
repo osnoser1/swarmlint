@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -413,7 +414,37 @@ for (const locked of [false, true])
         git("-C", nested, "rev-parse", "--absolute-git-dir"),
         git("-C", other, "rev-parse", "--absolute-git-dir"),
       );
-      assert.equal(row(rows(), other).reason, "nested-repository");
+      // The classifier finds other's pointer above the nested checkout, so the
+      // identity gate keeps every registration before the descendant check.
+      const peer = row(rows(), other);
+      assert.equal(peer.reason, "unreadable-git-identity");
+      assert.ok(peer.next.includes(topic), peer.next);
+    },
+  );
+
+// Git in a checkout without .git climbs to the nearest ancestor with one.
+for (const locked of [false, true])
+  void test(
+    "WL-unreadable-git-identity keeps peers when a " +
+      (locked ? "locked " : "") +
+      "checkout without a pointer sits below a copy of another's pointer",
+    (t) => {
+      const { root, topic, other, admin, git, rows, row } = fixture(t);
+      if (locked) git("worktree", "lock", topic);
+      rmSync(join(topic, ".git"));
+      copyFileSync(join(other, ".git"), join(root, "harness", ".git"));
+      assert.equal(git("-C", topic, "rev-parse", "--absolute-git-dir"), admin);
+      const inventory = rows();
+      assert.equal(
+        row(inventory, topic).reason,
+        locked ? "worktree-lock" : "prunable-registration",
+      );
+      const peer = row(inventory, other);
+      assert.equal(peer.reason, "unreadable-git-identity");
+      assert.ok(peer.next.includes(topic), peer.next);
+      // Healthy control: with nothing above the checkout, the peer passes.
+      rmSync(join(root, "harness", ".git"));
+      assert.notEqual(row(rows(), other).reason, "unreadable-git-identity");
     },
   );
 

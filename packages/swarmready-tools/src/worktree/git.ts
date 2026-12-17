@@ -1,4 +1,5 @@
 import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { dirname, isAbsolute } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
 
@@ -51,7 +52,7 @@ const transportSettings = {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
 };
-function environment(readConfig: boolean) {
+function environment(readConfig: boolean, ceiling?: string) {
   const env = callerEnvironment();
   if (!readConfig) {
     env.XDG_CONFIG_HOME = "/dev/null";
@@ -59,6 +60,7 @@ function environment(readConfig: boolean) {
     env.GIT_CONFIG_GLOBAL = "/dev/null";
     env.GIT_CONFIG_NOSYSTEM = "1";
   }
+  if (ceiling !== undefined) env.GIT_CEILING_DIRECTORIES = ceiling;
   return {
     ...env,
     // Match config keys bytewise so invalid UTF-8 cannot hide a filter driver.
@@ -71,11 +73,24 @@ function environment(readConfig: boolean) {
   };
 }
 
-export function inspectGit(cwd: string, args: string[]): Buffer {
-  return inspectGitInput(cwd, args, "");
+// ceiling: Git does not look in or above this directory for a repository.
+export function inspectGit(cwd: string, args: string[], ceiling?: string): Buffer {
+  return inspectGitInput(cwd, args, "", ceiling);
 }
-export function inspectGitInput(cwd: string, args: string[], input: string): Buffer {
-  return readGit(cwd, args, input, false);
+export function inspectGitInput(
+  cwd: string,
+  args: string[],
+  input: string,
+  ceiling?: string,
+): Buffer {
+  return readGit(cwd, args, input, false, ceiling);
+}
+// The parent of a physical checkout. Git splits the variable on colons.
+export function checkoutCeiling(target: string): string {
+  const parent = dirname(target);
+  if (!isAbsolute(target) || parent === target || parent.includes(":"))
+    throw new Error("No Git ceiling above " + target);
+  return parent;
 }
 
 // The shell only waits for its child. On the deadline's SIGTERM it kills that
@@ -114,14 +129,14 @@ export function transportConfig(cwd: string, args: string[]): Buffer {
   return readGit(cwd, args, "", true);
 }
 
-function readGit(cwd: string, args: string[], input: string, transport: boolean) {
+function readGit(cwd: string, args: string[], input: string, transport: boolean, ceiling?: string) {
   return execFileSync("git", [...settings, ...checkoutSettings, ...args], {
     cwd,
     timeout: 2000,
     maxBuffer: limit,
     input,
     stdio: ["pipe", "pipe", "pipe"],
-    env: environment(transport),
+    env: environment(transport, ceiling),
   });
 }
 

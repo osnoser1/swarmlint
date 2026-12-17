@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
 import { readOptional } from "../../shared/files.ts";
-import { inspectGitInput } from "../git.ts";
+import { checkoutCeiling, inspectGitInput } from "../git.ts";
 import { treeGate } from "../tree.ts";
 
 export const gate = treeGate(
@@ -42,6 +42,7 @@ export const gate = treeGate(
         target,
         [...treeConfig.overrides, "sparse-checkout", "check-rules", "-z"],
         input,
+        checkoutCeiling(target),
       ).equals(expected)
     )
       return hidden;

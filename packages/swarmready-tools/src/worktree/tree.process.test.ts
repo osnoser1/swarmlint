@@ -338,6 +338,14 @@ for (const kind of [
       }
     } else main("clone", ...(kind === "bare" ? ["--bare"] : []), repo, path);
     const row = await inspect();
+    // Git in a nested checkout without a pointer climbs to this checkout's
+    // admin. The identity lookup finds that pointer and keeps every
+    // registration before the descendant check runs.
+    if (kind === "registered without pointer") {
+      assert.equal(row.reason, "unreadable-git-identity");
+      assert.ok(row.next.includes(path), row.next);
+      return;
+    }
     assert.equal(row.reason, "nested-repository");
     if (kind === "removed submodule" || kind === "foreign worktree") {
       assert.ok(row.next.includes(admin));

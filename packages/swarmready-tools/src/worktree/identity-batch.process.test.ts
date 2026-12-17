@@ -45,9 +45,20 @@ function fixture(t: TestContext) {
 
 type Fault = Error | string | undefined;
 type Change = (call: number, result: unknown, site: { name: string; subject: string }) => unknown;
+// A bind mount shows directory to at path from. Path resolution keeps from.
+interface Bind {
+  from: string;
+  to: string;
+}
+function rebase(value: unknown, from: string, to: string): unknown {
+  const text = Buffer.isBuffer(value) ? value.toString() : value;
+  if (typeof text !== "string" || (text !== from && !text.startsWith(from + "/"))) return value;
+  const moved = to + text.slice(from.length);
+  return Buffer.isBuffer(value) ? Buffer.from(moved) : moved;
+}
 // Run the exact worker text with a filesystem that can fail any one call or
 // change what it returns.
-function evaluate(args: string[], fault?: (call: number) => Fault, change?: Change) {
+function evaluate(args: string[], fault?: (call: number) => Fault, change?: Change, bind?: Bind) {
   const output: string[] = [];
   const calls: { name: string; subject: string; args: unknown[] }[] = [];
   const descriptors = new Map<number, string>();
@@ -59,7 +70,10 @@ function evaluate(args: string[], fault?: (call: number) => Fault, change?: Chan
       calls.push({ name, subject, args });
       const error = fault?.(calls.length - 1);
       if (error !== undefined) throw error;
-      const result = (real as (...args: unknown[]) => unknown)(...args);
+      const mounted =
+        bind === undefined ? args : [rebase(first, bind.from, bind.to), ...args.slice(1)];
+      let result = (real as (...args: unknown[]) => unknown)(...mounted);
+      if (bind !== undefined && name === "realpath") result = rebase(result, bind.to, bind.from);
       if (name === "openSync") descriptors.set(result as number, subject);
       return change === undefined ? result : change(calls.length - 1, result, { name, subject });
     };
@@ -372,8 +386,48 @@ void test("WL-unreadable-git-identity classifier answers for each pointer shape"
     target: undefined,
   });
   fs.rmSync(join(b, ".git"));
-  assert.deepEqual(run(b), { kind: "absent", site: "DOT", cause: "ENOENT", target: b });
+  // Git looks for a repository above a checkout without .git: a HEAD, a .git
+  // entry or a .git link, even a dangling one, makes absence unknown.
+  const nothing = { kind: "unknown", target: b };
+  assert.deepEqual(run(b), nothing, "HEAD left above the checkout");
+  fs.rmSync(join(root, "HEAD"));
+  const absent = { kind: "absent", site: "DOT", cause: "ENOENT", target: b };
+  assert.deepEqual(run(b), absent);
+  fs.writeFileSync(join(b, "HEAD"), saved);
+  assert.deepEqual(run(b), nothing, "HEAD in the checkout");
+  fs.rmSync(join(b, "HEAD"));
+  fs.writeFileSync(join(root, ".git"), "gitdir: " + admin + "\n");
+  assert.deepEqual(run(b), nothing, "pointer copy above the checkout");
+  fs.rmSync(join(root, ".git"));
+  fs.symlinkSync(join(root, "nowhere"), join(root, ".git"));
+  assert.deepEqual(run(b), nothing, "dangling .git link above the checkout");
+  fs.rmSync(join(root, ".git"));
+  // An ancestor of the registered spelling counts too.
+  fs.mkdirSync(join(root, "alias"));
+  fs.symlinkSync(b, join(root, "alias", "b"));
+  fs.writeFileSync(join(root, "alias", ".git"), "gitdir: " + admin + "\n");
+  assert.deepEqual(run(join(root, "alias", "b")), nothing, "pointer above the registered path");
+  assert.deepEqual(run(b), absent);
   assert.ok(git("worktree", "list").includes(b));
+});
+
+void test("WL-unreadable-git-identity classifier keeps a checkout below a bind of another checkout", (t) => {
+  const { root, b, common } = fixture(t);
+  // child stands for a registration with no .git below a mount point. Bound
+  // over by b, its parent shows b's pointer, while path resolution still
+  // names the mount point.
+  const child = join(root, "harness", "child");
+  fs.mkdirSync(child, { recursive: true });
+  fs.mkdirSync(join(b, "child"));
+  const args = [hex(common), hex(child)];
+  const bind = { from: join(root, "harness"), to: b };
+  assert.equal(
+    evaluate(args).output,
+    "SR1 BEGIN 0\nSR1 ABSENT 0 DOT ENOENT " + hex(child) + "\nSR1 END 1\n",
+  );
+  const { output, calls } = evaluate(args, undefined, undefined, bind);
+  assert.equal(output, "SR1 BEGIN 0\nSR1 UNKNOWN 0 " + hex(child) + "\nSR1 END 1\n");
+  assert.ok(calls.some((entry) => entry.subject === join(root, "harness", ".git")));
 });
 
 void test("WL-non-utf8-registration classifier reads no path with invalid bytes", () => {
