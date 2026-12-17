@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, symlinkSync, mkdirSync, realpathSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -78,6 +87,68 @@ void test("WL-process-container-query-failed rejects missing data and refused so
   const link = join(root, "refused");
   symlinkSync(join(root, "gone"), link);
   await assert.rejects(containerMounts([link]));
+  // Real stale Unix socket (ECONNREFUSED, kills M12).
+  const live = join(root, "live.sock");
+  const stale = join(root, "stale.sock");
+  const netSrv = createNetServer();
+  netSrv.listen(live);
+  await once(netSrv, "listening");
+  linkSync(live, stale);
+  netSrv.close();
+  await once(netSrv, "close");
+  await assert.rejects(containerMounts([stale]), (error: NodeJS.ErrnoException) => {
+    assert.equal(error.code, "ECONNREFUSED");
+    assert.ok(error.message.includes(stale));
+    assert.ok(error.message.includes("ECONNREFUSED"));
+    return true;
+  });
+  // Unreadable Unix socket (EACCES, non-root only).
+  if (process.getuid?.() !== 0) {
+    const denied = join(root, "denied.sock");
+    const deniedSrv = createServer((_req, res) => res.end("[]"));
+    t.after(() => {
+      try {
+        chmodSync(denied, 0o600);
+      } catch {
+        // Already removed.
+      }
+      deniedSrv.close();
+    });
+    deniedSrv.listen(denied);
+    await once(deniedSrv, "listening");
+    chmodSync(denied, 0o000);
+    await assert.rejects(containerMounts([denied]), (error: NodeJS.ErrnoException) => {
+      assert.equal(error.code, "EACCES");
+      assert.ok(error.message.includes(denied));
+      assert.ok(error.message.includes("EACCES"));
+      return true;
+    });
+    chmodSync(denied, 0o600);
+  }
+  // HTTP 500 with valid JSON body [] must still reject (kills M14).
+  const errSock = join(root, "err500.sock");
+  const errSrv = createServer((_req, res) => {
+    res.statusCode = 500;
+    res.end("[]");
+  });
+  t.after(() => errSrv.close());
+  errSrv.listen(errSock);
+  await once(errSrv, "listening");
+  await assert.rejects(containerMounts([errSock]));
+  // Oversized response (> 16 MiB) must reject (kills M17).
+  const bigSock = join(root, "big.sock");
+  const bigSrv = createServer((_req, res) => {
+    const chunk = Buffer.alloc(1024 * 1024, 0x20);
+    for (let i = 0; i < 17; i++) res.write(chunk);
+    res.end("[]");
+  });
+  t.after(() => {
+    bigSrv.closeAllConnections();
+    bigSrv.close();
+  });
+  bigSrv.listen(bigSock);
+  await once(bigSrv, "listening");
+  await assert.rejects(containerMounts([bigSock]), /too large/u);
 });
 
 void test("WL-process-container-volume checks local bind devices and runtime data roots", async (t) => {
@@ -111,6 +182,9 @@ void test("WL-process-container-volume checks local bind devices and runtime dat
     options = { o };
     await assert.rejects(containerMounts([socket]));
   }
+  // Podman may omit Options entirely on a volume inspect response (F6).
+  options = undefined;
+  assert.ok((await containerMounts([socket]))(root));
 });
 
 void test(
@@ -146,5 +220,135 @@ void test(
     );
     assert.equal(result, undefined);
     assert.ok(queried);
+  },
+);
+
+void test(
+  "WL-process-container-mount supervised scan checks target and admin overlaps and reports inaccessible socket (F4, F5, F6)",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const { superviseProcess } = await import("./supervise-process.ts");
+    const { runtimeProgram } = await import("./git-program.ts");
+    const { gate } = await import("./gates/checkout-process.ts");
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+    const target = join(root, "worktree");
+    const admin = join(root, "repo-admin");
+    const adminAlias = join(root, "admin-alias");
+    mkdirSync(target);
+    mkdirSync(admin);
+    symlinkSync(admin, adminAlias);
+    let source = target;
+    const sock = join(root, "docker.sock");
+    const server = createServer((req, res) =>
+      res.end(
+        JSON.stringify(
+          req.url === "/containers/json"
+            ? [{ Id: "c1" }]
+            : { Mounts: [{ Type: "bind", Source: source }] },
+        ),
+      ),
+    );
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+    server.listen(sock);
+    await once(server, "listening");
+
+    async function runScan(sockets: string[]) {
+      const output = await superviseProcess(
+        runtimeProgram(),
+        [
+          join(import.meta.dirname, "../cli.ts"),
+          "--worktree-process-scan",
+          "null",
+          "--mounts",
+          JSON.stringify([[admin], sockets]),
+          target,
+        ],
+        5000,
+      );
+      assert.ok(output);
+      return JSON.parse(output.toString()) as {
+        complete: boolean;
+        partial?: boolean;
+        matches: ({
+          active: boolean;
+          exposed: boolean;
+          container?: boolean;
+          uncertain?: string;
+        } | null)[];
+      };
+    }
+
+    // 1. Container bind on target (kills M15).
+    source = target;
+    const targetScan = await runScan([sock]);
+    assert.equal(targetScan.matches[0]?.container, true);
+    assert.equal(targetScan.matches[0].exposed, true);
+    const targetDecision = await gate.check(
+      {
+        entry: { path: target },
+        target,
+        admin,
+        options: {},
+        processes: async () => ({
+          paths: [],
+          complete: targetScan.complete,
+          partial: targetScan.partial,
+          match: () => {
+            const m = targetScan.matches[0];
+            assert.ok(m);
+            return m;
+          },
+        }),
+      } as never,
+      { candidates: [{ target, admin } as never] },
+    );
+    assert.equal(targetDecision?.reason, "container-mount");
+
+    // 2. Container bind on admin (via symlink) while target is elsewhere (F4).
+    source = adminAlias;
+    const adminScan = await runScan([sock]);
+    assert.equal(adminScan.matches[0]?.container, true);
+    assert.equal(adminScan.matches[0].exposed, true);
+
+    // 3. Stale socket (ECONNREFUSED) surfaces socket path & code (kills M16, F6).
+    const live = join(root, "live.sock");
+    const stale = join(root, "stale.sock");
+    const netSrv = createNetServer();
+    netSrv.listen(live);
+    await once(netSrv, "listening");
+    linkSync(live, stale);
+    netSrv.close();
+    await once(netSrv, "close");
+    const failedScan = await runScan([stale]);
+    assert.equal(failedScan.partial, true);
+    assert.equal(failedScan.complete, false);
+    assert.ok(failedScan.matches[0]?.uncertain?.includes(stale) === true);
+    assert.ok(failedScan.matches[0].uncertain.includes("ECONNREFUSED"));
+    const failedDecision = await gate.check(
+      {
+        entry: { path: target },
+        target,
+        admin,
+        options: {},
+        processes: async () => ({
+          paths: [],
+          complete: failedScan.complete,
+          partial: failedScan.partial,
+          match: () => {
+            const m = failedScan.matches[0];
+            assert.ok(m);
+            return m;
+          },
+        }),
+      } as never,
+      { candidates: [{ target, admin } as never] },
+    );
+    assert.equal(failedDecision?.reason, "unknown-checkout-process");
+    assert.ok(failedDecision.next.includes(stale));
+    assert.ok(failedDecision.next.includes("ECONNREFUSED"));
   },
 );

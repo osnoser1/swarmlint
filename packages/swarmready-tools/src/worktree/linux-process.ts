@@ -166,11 +166,33 @@ function canonical(
   }
   return done || "/";
 }
+export function canonicalPath(path: string): string {
+  const raw = Buffer.from(path).toString("latin1");
+  return canonical(proc, new Map(), "", raw) ?? lexical(raw) ?? raw;
+}
+function parseStarttime(raw: string): string | undefined {
+  const end = raw.lastIndexOf(") ");
+  if (end < 0) return undefined;
+  const value = raw
+    .slice(end + 2)
+    .trim()
+    .split(/\s+/u)[19];
+  return value !== undefined && /^\d+$/u.test(value) ? value : undefined;
+}
+function starttime(fs: Proc, dir: string): string | undefined {
+  try {
+    return parseStarttime(fs.read(dir + "/stat"));
+  } catch {
+    return undefined;
+  }
+}
 interface Reader {
   dir: string;
   root: string;
 }
 interface Task extends Reader {
+  ns: string;
+  start: string;
   files: boolean;
   cwd: string;
   links?: { cwd: Identity; root: Identity };
@@ -219,8 +241,9 @@ function scan(fs: Proc, inspector?: number) {
   const tables: Table[] = [own];
   // Where to follow links for each table. A chrooted reader's table uses text only.
   const prefixes: (string | undefined)[] = [""];
+  let changed = false;
   const snapshots = new Map<string, string>([["/proc/self/mountinfo", info]]);
-  function failure(dir: string, error: unknown) {
+  function failure(dir: string, error: unknown, expectedNs: string, expectedStart: string) {
     if (gone(error)) return;
     if (
       (error as NodeJS.ErrnoException).code !== "EACCES" &&
@@ -229,9 +252,10 @@ function scan(fs: Proc, inspector?: number) {
       complete = false;
       return;
     }
-    if (denied.has(dir)) return;
     try {
-      denied.set(dir, permission(fs, dir));
+      if (!denied.has(dir)) denied.set(dir, permission(fs, dir));
+      if (fs.link(dir + "/ns/mnt") !== expectedNs || starttime(fs, dir) !== expectedStart)
+        complete = false;
     } catch {
       complete = false;
     }
@@ -252,6 +276,21 @@ function scan(fs: Proc, inspector?: number) {
     for (const tid of [pid, ...tids.filter((t) => t !== pid)]) {
       if (tid === pid && !tids.includes(pid)) continue;
       const dir = base + "/task/" + tid;
+      let start: string | undefined;
+      try {
+        start = parseStarttime(fs.read(dir + "/stat"));
+      } catch (error) {
+        if (gone(error)) {
+          changed = true;
+          continue;
+        }
+        complete = false;
+        break;
+      }
+      if (start === undefined) {
+        complete = false;
+        break;
+      }
       let ns: string;
       try {
         ns = fs.link(dir + "/ns/mnt");
@@ -276,7 +315,7 @@ function scan(fs: Proc, inspector?: number) {
         const previous = readers.get(ns);
         if (!previous || (previous.root !== "/" && root === "/")) readers.set(ns, { dir, root });
         const cwd = fs.link(dir + "/cwd");
-        const task: Task = { dir, cwd, root, files: tid === pid || !live };
+        const task: Task = { dir, cwd, root, ns, start, files: tid === pid || !live };
         tasks.push(task);
         if (tid !== pid) continue;
         live = true;
@@ -287,8 +326,8 @@ function scan(fs: Proc, inspector?: number) {
           // Inspection retries the links and records the failure.
         }
       } catch (error) {
-        if (!readers.has(ns) && !gone(error)) complete = false;
-        failure(dir, error);
+        if (readers.get(ns)?.root !== "/" && !gone(error)) complete = false;
+        failure(dir, error, ns, start);
         // Threads share the leader's credentials. The process is already recorded as unreadable.
         if (tid === pid && (code(error) === "EACCES" || code(error) === "EPERM")) break;
       }
@@ -296,6 +335,8 @@ function scan(fs: Proc, inspector?: number) {
   }
   for (const [ns, reader] of readers) {
     if (ns === self) continue;
+    // A chrooted reader omits mounts outside its root and never gives full coverage.
+    if (reader.root !== "/") complete = false;
     const path = reader.dir + "/mountinfo";
     try {
       const raw = fs.read(path);
@@ -315,7 +356,14 @@ function scan(fs: Proc, inspector?: number) {
   // Detached mounts can have plausible names in neither root. Compare magic links
   // and retry once before marking that device uncertain.
   const resolved = new Map<string, Identity>();
-  function inspect(dir: string, link: string, first?: string, known?: Identity) {
+  function inspect(
+    dir: string,
+    ns: string,
+    start: string,
+    link: string,
+    first?: string,
+    known?: Identity,
+  ) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const path = attempt === 0 && first !== undefined ? first : fs.link(link);
@@ -344,20 +392,20 @@ function scan(fs: Proc, inspector?: number) {
         }
         if (attempt === 1) unverified.add(ref.dev);
       } catch (error) {
-        if (!gone(error)) failure(dir, error);
+        if (!gone(error)) failure(dir, error, ns, start);
         return;
       }
     }
   }
-  for (const { dir, root, cwd, files, links } of tasks) {
-    inspect(dir, dir + "/root", root, links?.root);
-    inspect(dir, dir + "/cwd", cwd, links?.cwd);
+  for (const { dir, root, cwd, ns, start, files, links } of tasks) {
+    inspect(dir, ns, start, dir + "/root", root, links?.root);
+    inspect(dir, ns, start, dir + "/cwd", cwd, links?.cwd);
     if (!files) continue;
-    inspect(dir, dir + "/exe");
+    inspect(dir, ns, start, dir + "/exe");
     try {
-      for (const fd of fs.list(dir + "/fd")) inspect(dir, dir + "/fd/" + fd);
+      for (const fd of fs.list(dir + "/fd")) inspect(dir, ns, start, dir + "/fd/" + fd);
     } catch (error) {
-      failure(dir, error);
+      failure(dir, error, ns, start);
     }
     try {
       for (const line of fs.read(dir + "/maps").split("\n")) {
@@ -368,10 +416,27 @@ function scan(fs: Proc, inspector?: number) {
         if (path.includes("\\012")) add(path.replaceAll("\\012", "\n"));
       }
     } catch (error) {
-      failure(dir, error);
+      failure(dir, error, ns, start);
     }
   }
-  let changed = false;
+  for (const { dir, ns, start } of tasks) {
+    try {
+      const currentStart = starttime(fs, dir);
+      if (currentStart === undefined) {
+        try {
+          fs.link(dir + "/ns/mnt");
+          changed = true;
+        } catch (error) {
+          if (!gone(error)) complete = false;
+        }
+      } else if (currentStart !== start || fs.link(dir + "/ns/mnt") !== ns) {
+        changed = true;
+      }
+    } catch (error) {
+      if (!gone(error)) complete = false;
+      else changed = true;
+    }
+  }
   for (const [file, raw] of snapshots) {
     try {
       if (fs.read(file) !== raw) changed = true;

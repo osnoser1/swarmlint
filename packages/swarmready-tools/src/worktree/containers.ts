@@ -60,13 +60,27 @@ function canonical(value: unknown) {
 async function volume(socket: string, mount: Record<string, unknown>) {
   const { Driver, Options } = object(await query(socket, "/volumes/" + name(mount.Name)));
   name(Driver);
-  const options = Options === null ? {} : object(Options);
+  const options = Options === null || Options === undefined ? {} : object(Options);
   if (Driver === "local" && options.o !== undefined) {
     if (typeof options.o !== "string") throw new Error("Invalid volume options");
     if (options.o.split(",").some((flag) => flag === "bind" || flag === "rbind"))
       return canonical(options.device);
   }
   return canonical(object(await query(socket, "/info")).DockerRootDir);
+}
+function socketError(socket: string, error: unknown): Error {
+  const err = error as NodeJS.ErrnoException;
+  const message =
+    typeof err.code === "string" && err.code !== ""
+      ? "container runtime socket " + socket + " not accessible (" + err.code + ")"
+      : "container runtime socket " +
+        socket +
+        ": " +
+        (error instanceof Error ? error.message : String(error));
+  return Object.assign(
+    new Error(message, { cause: error }),
+    err.code !== undefined ? { code: err.code } : {},
+  );
 }
 export async function containerMounts(sockets: string[]): Promise<(target: string) => boolean> {
   const sources = new Set<string>();
@@ -77,20 +91,24 @@ export async function containerMounts(sockets: string[]): Promise<(target: strin
       lstatSync(socket);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
+      throw socketError(socket, error);
     }
-    const containers = await query(socket, "/containers/json");
-    if (!Array.isArray(containers)) throw new Error("Missing container list");
-    for (const container of containers) {
-      const id = name(object(container).Id);
-      const { Mounts } = object(await query(socket, "/containers/" + id + "/json"));
-      if (!Array.isArray(Mounts)) throw new Error("Missing mount list");
-      for (const value of Mounts) {
-        const mount = object(value);
-        if (mount.Type === "bind") sources.add(canonical(mount.Source));
-        else if (mount.Type === "volume") sources.add(await volume(socket, mount));
-        else if (mount.Type !== "tmpfs") throw new Error("Unknown mount type");
+    try {
+      const containers = await query(socket, "/containers/json");
+      if (!Array.isArray(containers)) throw new Error("Missing container list");
+      for (const container of containers) {
+        const id = name(object(container).Id);
+        const { Mounts } = object(await query(socket, "/containers/" + id + "/json"));
+        if (!Array.isArray(Mounts)) throw new Error("Missing mount list");
+        for (const value of Mounts) {
+          const mount = object(value);
+          if (mount.Type === "bind") sources.add(canonical(mount.Source));
+          else if (mount.Type === "volume") sources.add(await volume(socket, mount));
+          else if (mount.Type !== "tmpfs") throw new Error("Unknown mount type");
+        }
       }
+    } catch (error) {
+      throw socketError(socket, error);
     }
   }
   return (target: string) =>

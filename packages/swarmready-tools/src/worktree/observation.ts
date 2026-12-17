@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { containerMounts, runtimeSockets } from "./containers.ts";
 import { requireProgram, resolveProgram, runtimeProgram } from "./git-program.ts";
 import { observe } from "./git.ts";
-import { linuxPaths } from "./linux-process.ts";
+import { canonicalPath, linuxPaths } from "./linux-process.ts";
 import { nestedMount, parseMounts } from "./mounts.ts";
 import type { Match } from "./mounts.ts";
 import { closeInherited, superviseProcess, type Descriptors } from "./supervise-process.ts";
@@ -51,7 +51,7 @@ async function scanBatch(
   targets: string[],
   allow: string[] | undefined,
   inspector: number,
-  admins: string[],
+  admins: (string | undefined)[],
   sockets: string[],
 ): Promise<Scan> {
   if (process.platform !== "linux")
@@ -59,22 +59,46 @@ async function scanBatch(
   // Check mountpoints before following any procfs links or runtime bind sources.
   const table = parseMounts(readFileSync("/proc/self/mountinfo", "latin1"));
   const bytes = (path: string) => Buffer.from(path).toString("latin1");
-  const nested = targets.map((path, i) =>
-    nestedMount(table, bytes(path), bytes(admins[i] ?? path)),
-  );
+  const nested = targets.map((path, i) => {
+    const admin = admins[i];
+    return (
+      nestedMount(table, bytes(path), admin === undefined ? undefined : bytes(admin)) ??
+      nestedMount(
+        table,
+        canonicalPath(path),
+        admin === undefined ? undefined : canonicalPath(admin),
+      )
+    );
+  });
   const matches = nested.map((point): Match | null =>
     point === undefined ? null : { nested: point, active: false, exposed: true, uncertain: point },
   );
   if (matches.every(Boolean) && matches.length) return { paths: [], complete: false, matches };
-  const overlaps = await containerMounts(sockets).catch(() => undefined);
+  let containerFailure: string | undefined;
+  const overlaps = await containerMounts(sockets).catch((error: unknown) => {
+    containerFailure = error instanceof Error ? error.message : String(error);
+    return undefined;
+  });
   const view = linuxPaths(undefined, inspector);
+  const toCanonical = (path: string) => Buffer.from(canonicalPath(path), "latin1").toString();
   for (const [i, path] of targets.entries()) {
     if (matches[i]) continue;
     try {
-      const result = view.match?.(path, allow, admins[i]);
-      if (result?.active === true) matches[i] = result;
-      else if (overlaps === undefined) matches[i] = null;
-      else if (overlaps(path)) matches[i] = { active: false, exposed: true, container: true };
+      const admin = admins[i];
+      const result = view.match?.(path, allow, admin);
+      if (result?.nested !== undefined || result?.active === true) matches[i] = result;
+      else if (overlaps === undefined)
+        matches[i] = {
+          active: false,
+          exposed: true,
+          uncertain: containerFailure ?? "container runtime inspection failed",
+        };
+      else if (
+        overlaps(path) ||
+        overlaps(toCanonical(path)) ||
+        (admin !== undefined && (overlaps(admin) || overlaps(toCanonical(admin))))
+      )
+        matches[i] = { active: false, exposed: true, container: true };
       else matches[i] = result ?? null;
     } catch {
       matches[i] = null;
@@ -96,17 +120,21 @@ export function writeProcessScan(args: string[], descriptors?: Descriptors): Pro
     targets[0] === "--mounts"
       ? JSON.parse(targets.splice(0, 2)[1] ?? "")
       : [[], runtimeSockets(process.env)];
-  const paths = (value: unknown): value is string[] =>
-    Array.isArray(value) &&
-    value.every((path: unknown) => typeof path === "string" && path.startsWith("/"));
+  const isPath = (value: unknown): value is string =>
+    typeof value === "string" && value.startsWith("/");
+  const isAdmins = (value: unknown): value is (string | null)[] =>
+    Array.isArray(value) && value.every((item: unknown) => item === null || isPath(item));
+  const isSockets = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every(isPath);
   if (
     !Array.isArray(metadata) ||
     metadata.length !== 2 ||
-    !paths(metadata[0]) ||
-    !paths(metadata[1])
+    !isAdmins(metadata[0]) ||
+    !isSockets(metadata[1]) ||
+    (metadata[0].length > 0 && metadata[0].length !== targets.length)
   )
     throw new SyntaxError("Invalid mount paths");
-  const admins = metadata[0],
+  const admins = metadata[0].map((item) => item ?? undefined),
     sockets = metadata[1];
   const allow: unknown = JSON.parse(encoded ?? "");
   if (
@@ -126,7 +154,11 @@ const nodeWorker = `
   import(process.argv[1]).then(({writeProcessScan}) => writeProcessScan(process.argv.slice(2)));
 `;
 const deadline = 2000;
-async function batch(targets: string[], admins: string[], allow?: string[]): Promise<View> {
+async function batch(
+  targets: string[],
+  admins: (string | null)[],
+  allow?: string[],
+): Promise<View> {
   const data = [
     JSON.stringify(allow ?? null),
     "--mounts",
@@ -168,9 +200,7 @@ export function processObservation(
       if (!source)
         return await batch(
           candidates.flatMap(({ target }) => (target === undefined ? [] : [target])),
-          candidates.flatMap(({ target, admin }) =>
-            target === undefined ? [] : [admin ?? target],
-          ),
+          candidates.flatMap(({ target, admin }) => (target === undefined ? [] : [admin ?? null])),
           allow,
         );
       const view = source();

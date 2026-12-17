@@ -579,6 +579,7 @@ async function threadView(cwd: string, fd: string, exited = false, unreadable = 
     read: (path: string) => {
       check(path);
       if (path.endsWith("status")) return "NSpid:\t" + process.pid;
+      if (path.endsWith("/stat")) return "1 (w) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n";
       if (path.endsWith("/maps")) return "";
       return (
         "10 1 8:1 / / rw - ext4 disk rw\n52 10 0:25 / /proc rw - proc proc rw\n" +
@@ -704,6 +705,7 @@ async function mountReason({
   const fs = {
     read(path: string) {
       if (path.endsWith("/status")) return "NSpid:\t" + process.pid;
+      if (path.endsWith("/stat")) return "1 (w) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n";
       if (path.endsWith("/mountinfo")) return table + (shared || belongs(path) ? mount : "");
       return missing("ENOENT");
     },
@@ -793,6 +795,7 @@ interface DesignFixture extends MountFixture {
   churn?: boolean;
   nsFault?: boolean;
   namespaceDenied?: boolean;
+  rootDenied?: boolean;
   vanished?: boolean;
   user?: string;
   name?: string;
@@ -819,6 +822,7 @@ async function design(f: DesignFixture) {
           "\nNSpid:\t" +
           process.pid
         );
+      if (path.endsWith("/stat")) return "1 (w) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n";
       if (path.endsWith("/maps"))
         return path.startsWith(base) ? (f.fault === "maps" ? fail("EACCES") : (f.maps ?? "")) : "";
       if (path.endsWith("/mountinfo")) {
@@ -854,7 +858,7 @@ async function design(f: DesignFixture) {
       if (path.endsWith("/ns/mnt"))
         return path.startsWith(base) && f.shared !== true ? "mnt:[2]" : "mnt:[1]";
       if (!path.startsWith(base)) return "/";
-      if (path.endsWith("/root")) return f.root ?? "/";
+      if (path.endsWith("/root")) return f.rootDenied === true ? fail("EACCES") : (f.root ?? "/");
       if (path.endsWith("/cwd")) {
         if (f.vanished === true || (f.dead === true && path.startsWith(task + leader + "/")))
           return fail("ENOENT");
@@ -992,7 +996,8 @@ const cases: [string, DesignFixture, string][] = [
     { cwd: "/proc/123/fdinfo", fds: ["/proc/123/stat"], mismatch: "/cwd", otherDevice: true },
     idle,
   ],
-  ["32 chroot with external exe", { root: "/jail", exe: "/usr/bin/daemon" }, idle],
+  ["32 chroot with external exe", { shared: true, root: "/jail", exe: "/usr/bin/daemon" }, idle],
+  ["32b chroot alone in foreign namespace", { root: "/jail", exe: "/usr/bin/daemon" }, uncertain],
   ["33 unrelated overlay", { mount: overlay("lowerdir=/elsewhere"), cwd: "/app/sub" }, idle],
   ["34 root bind", { mount: bind("/", "/sandbox"), cwd: "/sandbox/tmp" }, idle],
   ["35 transient identity mismatch", { mismatch: "/cwd", transient: true }, idle],
@@ -1109,17 +1114,33 @@ void test(busy + "empty process allowlist names fail before inventory", () => {
 });
 
 for (const privateDir of [true, false])
-  for (const fault of [{ namespaceDenied: true }, { nsFault: true }])
-    void test(
-      "WL-process-unknown-mount-namespace " + JSON.stringify({ privateDir, ...fault }),
-      async () => {
-        const row = await design({ ...fault, privateDir, user: "99999" });
-        assert.equal(row.reason, "unknown-checkout-process");
-      },
-    );
+  for (const fault of [{ namespaceDenied: true }, { nsFault: true }, { rootDenied: true }])
+    for (const actor of [
+      { label: "other", user: "99999" },
+      { label: "allowlisted", user: String(process.getuid?.()), name: "ssh-agent" },
+    ])
+      void test(
+        "WL-process-unknown-mount-namespace " + JSON.stringify({ privateDir, ...fault, ...actor }),
+        async () => {
+          const row = await design({
+            ...fault,
+            privateDir,
+            user: actor.user,
+            ...(actor.name === undefined ? {} : { name: actor.name }),
+          });
+          assert.equal(row.reason, "unknown-checkout-process");
+        },
+      );
 
 void test("WL-checkout-process nested admin mount", async () => {
   const point = join(repo, ".git/worktrees/topic/cache");
+  const row = await design({ shared: true, mount: bind("/else", point) });
+  assert.equal(row.reason, "nested-mount");
+  assert.ok(row.next.includes(point));
+});
+
+void test("WL-checkout-process bind mount directly on admin (F1)", async () => {
+  const point = join(repo, ".git/worktrees/topic");
   const row = await design({ shared: true, mount: bind("/else", point) });
   assert.equal(row.reason, "nested-mount");
   assert.ok(row.next.includes(point));
@@ -1162,4 +1183,22 @@ void test("WL-gate-agreement inventory and retirement keep every gate failure", 
     denied.mock.restore();
     t.mock.method(gate, "check", () => undefined);
   }
+});
+
+void test("WL-gate-agreement gateVerdicts sanitizes userinfo in next (F7)", async (t) => {
+  const first = gates[0];
+  assert.ok(first);
+  const stub = t.mock.method(first, "check", () => ({
+    reason: first.reasons[0] ?? "inspection-incomplete",
+    next: "git fetch https://token@localhost/repo.git",
+  }));
+  await inspect();
+  const context = stub.mock.calls.find((call) => call.arguments[0]?.target === topic)?.arguments[0];
+  assert.ok(context);
+  const decision = (await gateVerdicts([context])).get(context);
+  assert.deepEqual(decision, {
+    verdict: "keep",
+    reason: first.reasons[0] ?? "inspection-incomplete",
+    next: "swarmready help worktree",
+  });
 });

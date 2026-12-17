@@ -67,13 +67,13 @@ export async function gateVerdicts(contexts: Context[]): Promise<Map<Context, Ga
               decisions.set(context, {
                 verdict: "keep",
                 reason: failure.reason,
-                next: failure.next,
+                next: hasUserinfo(failure.next) ? "swarmready help worktree" : failure.next,
               });
           } catch {
             decisions.set(context, {
               verdict: "keep",
               reason: "inspection-incomplete",
-              next: context.retry,
+              next: hasUserinfo(context.retry) ? "swarmready help worktree" : context.retry,
             });
           }
         }),

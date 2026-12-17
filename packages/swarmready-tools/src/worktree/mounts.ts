@@ -187,9 +187,12 @@ export function lexical(path: string): string | null {
   return path.replace(/\/+/gu, "/").replace(/\/$/u, "") || "/";
 }
 export function nestedMount(table: Table, target: string, admin?: string): string | undefined {
+  const targetPath = lexical(target) ?? target;
+  const adminPath = admin === undefined ? undefined : (lexical(admin) ?? admin);
   return table.find(
     (m) =>
-      m.point.startsWith(target + "/") || (admin !== undefined && m.point.startsWith(admin + "/")),
+      (m.point !== targetPath && under(m.point, targetPath)) ||
+      (adminPath !== undefined && under(m.point, adminPath)),
   )?.point;
 }
 export interface Match {
@@ -295,7 +298,11 @@ export function mountMatcher(
           return { active: false, exposed: true, uncertain: m.point };
     const match: Match = { active: ancestors.has(target), exposed: false };
     // Removal descends into a nested mount and deletes its files.
-    const nested = nestedMount(own, target, admin);
+    const nested = nestedMount(
+      own,
+      canonical(target, 0) ?? target,
+      admin === undefined ? undefined : (canonical(admin, 0) ?? admin),
+    );
     if (nested !== undefined) {
       match.exposed = true;
       match.nested = nested;
