@@ -6,6 +6,8 @@ import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { inspectGit } from "./git.ts";
 import { canonicalCheckout } from "./identity.ts";
+import { processObservation } from "./observation.ts";
+import { ownershipPass } from "./ownership.ts";
 import { registrations, type Registration } from "./registrations.ts";
 
 export function contract(): {
@@ -45,6 +47,7 @@ function inspect(context: Context) {
 }
 
 type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
+  ownership: Context["ownership"]["mode"];
   verdict: "keep";
   reason: string;
   next: string;
@@ -86,6 +89,12 @@ export function inventory(options: Options, git = inspectGit): Verdict[] {
       gitRepo + " worktree list --porcelain",
     );
   }
+  const ownership = ownershipPass(
+    options,
+    entries.find((entry) => entry.head)?.head.length ?? 0,
+    git,
+  );
+  const processes = processObservation(options.processes);
   const effective = { ...options, cwd: realpathSync(options.cwd) };
   if (!validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
@@ -99,8 +108,20 @@ export function inventory(options: Options, git = inspectGit): Verdict[] {
       path,
       head,
       branch,
+      ownership: ownership.mode,
       verdict: "keep",
-      ...inspect({ entry, options: effective, common, git, target, sharedTarget, gitRepo, retry }),
+      ...inspect({
+        ownership,
+        processes,
+        entry,
+        options: effective,
+        common,
+        git,
+        target,
+        sharedTarget,
+        gitRepo,
+        retry,
+      }),
     };
   });
 }

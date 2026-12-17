@@ -7,12 +7,13 @@ import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
 export const schema = {
   name: "worktree",
   description:
-    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Missing policy keeps the checkout.",
+    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Missing policy keeps the checkout. Use --ownership none for a standalone repository or pass a trusted JSON file with repo, requiredSources, maxAgeMs and either file or command (argv with {repo-dir}) plus timeoutMs. The inspection prints this command, so keep credentials out of argv.",
   commands: ["inventory", "contract"],
   flags: [
     "--help",
     "--json",
     "--repo-dir DIR",
+    "--ownership none|CONFIG",
     "--min-idle-hours N",
     "--mode advise|auto",
     "--default-branch NAME",
@@ -39,7 +40,10 @@ export function run([command, ...args]: string[], json = true): unknown {
       value = args[i + 1];
     if (value === undefined || value === "" || value.startsWith("--")) usage();
     if (flag === "--repo-dir") options.repo = resolve(cwd, value);
-    else if (flag === "--default-branch") options.defaultBranch = value;
+    else if (flag === "--ownership") {
+      if (options.ownership !== undefined) usage();
+      options.ownership = value === "none" ? value : resolve(cwd, value);
+    } else if (flag === "--default-branch") options.defaultBranch = value;
     else if (flag === "--protected-ref") options.refs.push(value);
     else if (flag === "--protected-pattern") options.patterns.push(value);
     else if (flag === "--mode") {
@@ -50,5 +54,7 @@ export function run([command, ...args]: string[], json = true): unknown {
   }
   const rows = inventory(options);
   if (json) return rows;
-  return rows.map((row) => [row.verdict, row.id, row.reason, row.next].join(" "));
+  return rows.map((row) =>
+    [row.verdict, row.id, row.reason, "ownership=" + row.ownership, row.next].join(" "),
+  );
 }

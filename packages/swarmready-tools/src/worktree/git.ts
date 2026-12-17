@@ -31,3 +31,16 @@ export function inspectGit(cwd: string, args: string[]): Buffer {
     },
   );
 }
+
+// Run read-only inspection adapters without a shell. Discard stderr and bound output and runtime.
+export function observe(command: string[], timeout: number): string {
+  const [exe, ...args] = command;
+  if (exe === undefined) throw new Error("Missing executable");
+  const bytes = execFileSync(exe, args, {
+    timeout,
+    stdio: ["ignore", "pipe", "ignore"],
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+  });
+  return new TextDecoder("utf8", { fatal: true }).decode(bytes);
+}

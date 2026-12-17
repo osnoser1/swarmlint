@@ -14,7 +14,7 @@ export function verified(
   target: string,
   common: string,
   git: typeof inspectGit,
-): boolean {
+): string | false {
   const pointer = join(target, ".git");
   const stat = lstatSync(pointer);
   if (!stat.isFile() || !(stat.mode & 0o444)) return false;
@@ -38,5 +38,7 @@ export function verified(
     "HEAD",
   ]);
   const ref = entry.branch === null ? "HEAD" : "refs/heads/" + entry.branch;
-  return actual.equals(Buffer.from([target, admin, common, entry.head, ref, ""].join("\n")));
+  return actual.equals(Buffer.from([target, admin, common, entry.head, ref, ""].join("\n")))
+    ? admin
+    : false;
 }
