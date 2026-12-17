@@ -93,9 +93,15 @@ void test("WL-unregistered-directory", (t) => {
   const { root, repo, topic, rows } = fixture(t);
   const orphan = join(root, "harness", "orphan");
   mkdirSync(orphan);
+  const entries = rows();
   assert.deepEqual(
-    rows().map((r) => r.path),
+    entries.map((r) => r.path),
     [repo, topic],
+  );
+  // A basename that is unique in the listing is its own ID.
+  assert.deepEqual(
+    entries.map((r) => r.id),
+    ["repo", "child"],
   );
   assert.ok(existsSync(orphan));
 });
@@ -153,13 +159,20 @@ void test("WL-worktree-lock", (t) => {
 });
 
 void test("WL-prunable-registration", (t) => {
-  const { root, topic, git, reason } = fixture(t);
+  const { root, topic, git, reason, rows } = fixture(t);
+  const healthy = join(root, "healthy");
+  git("worktree", "add", "--detach", healthy);
   const moved = join(root, "moved");
   renameSync(topic, moved);
   assert.equal(reason(), "prunable-registration");
   assert.ok(existsSync(moved));
   rmSync(moved, { recursive: true });
-  assert.equal(reason(), "prunable-registration");
+  const inspected = rows();
+  assert.equal(inspected.find((row) => row.path === topic)?.reason, "prunable-registration");
+  // A missing checkout cannot share an admin directory, so it does not make others uncertain.
+  const unaffected = inspected.find((row) => row.path === healthy);
+  assert.ok(unaffected);
+  assert.notEqual(unaffected.reason, "unreadable-git-identity");
   assert.ok(git("worktree", "list", "--porcelain").includes(topic));
 });
 
@@ -203,9 +216,11 @@ void test("WL-unreadable-git-identity", async (t) => {
   assert.equal(swapped.find((row) => row.path === other)?.reason, "unreadable-git-identity");
   assert.deepEqual(metadataSnapshot(repo, topic, other), before);
   git("worktree", "lock", topic);
+  const beforeLocked = metadataSnapshot(repo, topic, other);
   const locked = rows();
   assert.equal(locked.find((row) => row.path === topic)?.reason, "worktree-lock");
   assert.equal(locked.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+  assert.deepEqual(metadataSnapshot(repo, topic, other), beforeLocked);
   git("worktree", "unlock", topic);
   renameSync(saved, pointer);
 
@@ -279,6 +294,21 @@ for (const form of [
   });
 }
 
+void test("WL-unreadable-git-identity detects a shared admin through a 1 MiB pointer", (t) => {
+  const { root, topic, git, rows } = fixture(t);
+  const other = join(root, "other");
+  git("worktree", "add", "--detach", other);
+  const head = Buffer.from("gitdir: " + git("-C", other, "rev-parse", "--absolute-git-dir"));
+  // Git trims trailing newlines and accepts a pointer up to exactly 1 MiB.
+  writeFileSync(
+    join(topic, ".git"),
+    Buffer.concat([head, Buffer.alloc((1 << 20) - head.length, 10)]),
+  );
+  const entries = rows();
+  assert.equal(entries.find((row) => row.path === topic)?.reason, "unreadable-git-identity");
+  assert.equal(entries.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+});
+
 void test("WL-worktree-lock preserves the canonical path of a locked checkout", async (t) => {
   const { root, topic, git } = fixture(t);
   git("worktree", "lock", topic);
@@ -317,6 +347,32 @@ void test("WL-worktree-lock keeps registrations shared by a checkout owned by an
 });
 
 for (const unreadable of ["pointer", "checkout"] as const) {
+  void test(
+    "WL-unreadable-git-identity keeps registrations shared by an unlocked checkout with an unreadable " +
+      unreadable,
+    (t) => {
+      // capability: root bypasses the permission bits this fixture relies on.
+      if (process.getuid?.() === 0) {
+        t.skip("This fixture requires a non-root user");
+        return;
+      }
+      const { root, topic, git, rows } = fixture(t);
+      const other = join(root, "other");
+      git("worktree", "add", "--detach", other);
+      writeFileSync(join(topic, ".git"), readFileSync(join(other, ".git")));
+      const path = unreadable === "pointer" ? join(topic, ".git") : topic;
+      chmodSync(path, 0);
+      let unlocked;
+      try {
+        unlocked = rows();
+      } finally {
+        chmodSync(path, unreadable === "pointer" ? 0o644 : 0o755);
+      }
+      assert.equal(unlocked.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+      assert.ok(unlocked.every((row) => row.verdict === "keep"));
+    },
+  );
+
   void test(
     "WL-worktree-lock keeps registrations shared by a locked checkout with an unreadable " +
       unreadable,
