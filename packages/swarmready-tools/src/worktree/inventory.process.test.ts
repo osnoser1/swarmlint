@@ -316,6 +316,35 @@ void test("WL-worktree-lock keeps registrations shared by a checkout owned by an
   assert.equal(locked.find((row) => row.path === other)?.reason, "unreadable-git-identity");
 });
 
+for (const unreadable of ["pointer", "checkout"] as const) {
+  void test(
+    "WL-worktree-lock keeps registrations shared by a locked checkout with an unreadable " +
+      unreadable,
+    (t) => {
+      // capability: root bypasses the permission bits this fixture relies on.
+      if (process.getuid?.() === 0) {
+        t.skip("This fixture requires a non-root user");
+        return;
+      }
+      const { root, topic, git, rows } = fixture(t);
+      const other = join(root, "other");
+      git("worktree", "add", "--detach", other);
+      writeFileSync(join(topic, ".git"), readFileSync(join(other, ".git")));
+      git("worktree", "lock", topic);
+      const path = unreadable === "pointer" ? join(topic, ".git") : topic;
+      chmodSync(path, 0);
+      let locked;
+      try {
+        locked = rows();
+      } finally {
+        chmodSync(path, unreadable === "pointer" ? 0o644 : 0o755);
+      }
+      assert.equal(locked.find((row) => row.path === topic)?.reason, "worktree-lock");
+      assert.equal(locked.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+    },
+  );
+}
+
 void test("WL-worktree-lock bounds a lookup whose child ignores SIGTERM", (t) => {
   let childPidFile = "";
   t.after(() => {

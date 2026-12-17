@@ -86,7 +86,8 @@ function rawCheckoutAdmin(path: Buffer): { target?: string; admin?: string } {
       "-c",
       // The waiting shell can exit on timeout even if its child is stuck in filesystem I/O.
       // The inner rev-parse only discovers an admin path, including on mounts with foreign UIDs.
-      'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); (cd -P "${path%.}" && printf "%s\\000" "$PWD" && exec git -c "safe.directory=*" rev-parse --absolute-git-dir) & wait $!; }; f',
+      // Exit 125 when the checkout or its pointer exists but cannot be read: its owner may still use it.
+      'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); (p=${path%.}; cd -P "$p" || { [ -d "$p" ] && exit 125; exit 1; }; printf "%s\\000" "$PWD"; [ -e .git ] && [ ! -r .git ] && exit 125; exec git -c "safe.directory=*" rev-parse --absolute-git-dir) & wait $!; }; f',
       "swarmready-admin",
       octal,
     ]);
@@ -102,6 +103,8 @@ function rawCheckoutAdmin(path: Buffer): { target?: string; admin?: string } {
       failure.code === "ETIMEDOUT"
     )
       throw error;
+    if (failure.status === 125)
+      throw Object.assign(new Error("Unreadable locked checkout pointer"), { code: "EACCES" });
     // A normal Git failure can still provide the physical checkout path.
     output = failure.stdout ?? Buffer.alloc(0);
   }

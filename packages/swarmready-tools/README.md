@@ -89,7 +89,7 @@ two-second Git deadline to resolve its path and admin directory. The lookup
 adds about 2 ms per healthy locked checkout in a 20-checkout inventory. If it
 times out, inventory keeps every registration and stops starting more
 lookups. A blocked child can remain until the mount responds. An unreadable
-pointer can also keep every registration. Listing or reading unlocked
+checkout or pointer, locked or not, also keeps every registration. Listing or reading unlocked
 checkouts can block if a mount stalls before or during inspection.
 
 Use `swarmready worktree contract --json` to read the version, capabilities,
