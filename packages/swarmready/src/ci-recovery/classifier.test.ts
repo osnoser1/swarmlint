@@ -482,18 +482,23 @@ await test("terminal controls do not hide reporter failures", () => {
 });
 
 for (const [name, line] of [
-  ["CSI", "\u009b" + ";?".repeat(100_000)],
-  ["7-bit OSC", "\x1b]".repeat(100_000)],
-  ["8-bit OSC", "\u009d;".repeat(100_000)],
-  ["ESC with intermediate bytes", "\x1b ".repeat(100_000)],
+  ["unterminated CSI", "\u009b" + ";?".repeat(100_000)],
+  ["unterminated 7-bit OSC", "\x1b]".repeat(100_000)],
+  ["unterminated 8-bit OSC", "\u009d;".repeat(100_000)],
+  ["unterminated ESC with intermediate bytes", "\x1b ".repeat(100_000)],
+  [
+    "Git RPC line with an embedded carriage return",
+    "error: RPC failed; curl 28 " + "Timed out ".repeat(12_000) + "\rmore output",
+  ],
 ]) {
-  await test(`long unterminated ${name} stays within the classification CPU budget`, () => {
+  await test(`long ${name} stays within the classification CPU budget`, () => {
     const log = failedStep(`npm error code ECONNRESET\n${line}`);
     // Measure CPU time so scheduling delays on shared runners do not count against the budget.
     const start = process.cpuUsage();
     const result = classifyFailure({ complete: true, logs: [log] });
     const { user, system } = process.cpuUsage(start);
     assert.equal(result.classification, "infrastructure");
+    assert.deepEqual(result.signatures, ["npm-connection"]);
     assert.ok(user + system < 200_000, "Classify the log in under 200 ms of CPU time.");
   });
 }

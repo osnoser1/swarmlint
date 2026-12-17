@@ -58,10 +58,11 @@ const pnpmConnection = new RegExp(
 );
 
 // Git embeds libcurl's detail after its own column-zero diagnostic prefix.
-const gitTransportFailure = String.raw`[^\r\n]*\b(?:[Cc]onnection reset by peer|ECONNRESET|ETIMEDOUT|[Tt]imed out)\b[^\r\n]*`;
+// The lookahead finds the cause without retrying it at every occurrence if the line has an embedded CR.
+const gitTransportFailure = String.raw`(?=[^\r\n]*\b(?:[Cc]onnection reset by peer|ECONNRESET|ETIMEDOUT|[Tt]imed out)\b)[^\r\n]*`;
 const gitRemoteTransient = new RegExp(
   [
-    String.raw`^fatal: unable to access 'https?://[^']+': (?:The requested URL returned error: 50[0234][ \t]*|${gitTransportFailure})$`,
+    String.raw`^fatal: unable to access 'https?://[^'\r\n]+': (?:The requested URL returned error: 50[0234][ \t]*|${gitTransportFailure})$`,
     String.raw`^error: RPC failed; HTTP (?<status>50[0234]) curl 22 The requested URL returned error: \k<status>[ \t]*$`,
     String.raw`^error: RPC failed; curl (?:28|35|56) ${gitTransportFailure}$`,
   ].join("|"),
