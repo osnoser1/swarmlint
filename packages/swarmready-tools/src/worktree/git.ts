@@ -21,6 +21,23 @@ function callerEnvironment() {
     if (!key.startsWith("GIT_")) env[key] = value;
   return env;
 }
+// No Git, SSH or credential call may prompt.
+const promptless = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "false",
+  SSH_ASKPASS: "false",
+  SSH_ASKPASS_REQUIRE: "never",
+  GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o UpdateHostKeys=no",
+};
+// The transport runs outside the repository and reads no configuration. Its
+// nested credential fill restores the caller's global, XDG and system files,
+// so checkout isolation (an XDG_CONFIG_HOME override, for example) belongs in
+// environment() only.
+const transportSettings = {
+  ...promptless,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
 function environment(readConfig: boolean) {
   const env = callerEnvironment();
   if (!readConfig) {
@@ -31,13 +48,9 @@ function environment(readConfig: boolean) {
     ...env,
     GIT_OPTIONAL_LOCKS: "0",
     GIT_NO_LAZY_FETCH: "1",
-    GIT_TERMINAL_PROMPT: "0",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_GRAFT_FILE: "/dev/null",
-    GIT_ASKPASS: "false",
-    SSH_ASKPASS: "false",
-    SSH_ASKPASS_REQUIRE: "never",
-    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o UpdateHostKeys=no",
+    ...promptless,
   };
 }
 
@@ -174,25 +187,19 @@ const remoteSettings = ["-c", "credential.helper=", "-c", getOnly];
 
 export function remoteCommand(args: string[]): string {
   return [
-    "GIT_TERMINAL_PROMPT=0",
-    "GIT_ASKPASS=false",
-    "SSH_ASKPASS=false",
-    "GIT_SSH_COMMAND='ssh -o BatchMode=yes -o UpdateHostKeys=no'",
-    "GIT_CONFIG_GLOBAL=/dev/null",
-    "GIT_CONFIG_NOSYSTEM=1",
+    ...Object.entries(transportSettings).map(([key, value]) => key + "=" + shellQuote(value)),
     "git -C /",
     ...[...remoteSettings, ...args].map(shellQuote),
   ].join(" ");
 }
 
 export function inspectRemote(cwd: string, args: string[], timeout: number): Promise<Buffer> {
-  return transport(
-    "git",
-    [...settings, ...remoteSettings, ...args],
-    cwd,
-    timeout,
-    environment(false),
-  );
+  return transport("git", [...settings, ...remoteSettings, ...args], cwd, timeout, {
+    ...callerEnvironment(),
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_NO_LAZY_FETCH: "1",
+    ...transportSettings,
+  });
 }
 export async function inspectGithub(args: string[], timeout: number): Promise<string> {
   // gh reads its authentication state from the caller's HOME and XDG_CONFIG_HOME.

@@ -978,3 +978,45 @@ void test("publication rejects URL passwords and HTTP or FTP tokens across schem
     );
   }
 });
+// Checkout isolation (for example XDG_CONFIG_HOME=/dev/null) must not reach the
+// transport: its nested credential fill reads the caller's XDG configuration.
+void test("WL-detached-trusted-remote keeps the caller's XDG credential helpers", async (t) => {
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  const marker = join(f.root, "transport");
+  const original = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = original;
+  });
+  process.env.PATH = f.root + ":" + original;
+  writeFileSync(
+    join(f.root, "git-remote-fixture"),
+    `#!/bin/sh
+echo "$GIT_TERMINAL_PROMPT|$GIT_ASKPASS|$SSH_ASKPASS|$SSH_ASKPASS_REQUIRE|$GIT_SSH_COMMAND|$GIT_CONFIG_GLOBAL|$GIT_CONFIG_NOSYSTEM|$XDG_CONFIG_HOME" >> "${marker}"
+printf 'protocol=https\\nhost=example.org\\n\\n' | git credential fill >/dev/null
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(f.root, "helper"),
+    '#!/bin/sh\necho "helper $1" >> "' + marker + '"\nexit 1\n',
+    {
+      mode: 0o755,
+    },
+  );
+  mkdirSync(join(f.root, "git"));
+  writeFileSync(
+    join(f.root, "git", "config"),
+    "[credential]\n helper = " + join(f.root, "helper") + "\n",
+  );
+  f.main("remote", "set-url", "origin", "fixture::repo");
+  f.options.trustedRemotes = new Map([["origin", "fixture::repo"]]);
+  assert.equal(await f.reason(), "unpublished-commit");
+  assert.equal(
+    readFileSync(marker, "utf8"),
+    "0|false|false|never|ssh -o BatchMode=yes -o UpdateHostKeys=no|/dev/null|1|" +
+      f.root +
+      "\nhelper get\n",
+  );
+});
