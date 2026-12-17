@@ -39,7 +39,9 @@ GitHub Actions emits `The runner has received a shutdown signal` as a job-level 
 
 ### Tools validation
 
-On pull requests and merge groups, the tools build and matrix repeat failed Node, Bun, and pnpm setup and tools artifact downloads once. Zig installation gets two attempts, and APT retries failed fetches once. Tests and smoke checks run once. Tag builds and manual releases use their original setup behavior.
+On pull requests and merge groups, the tools build and matrix repeat failed Node, Bun, and pnpm setup and tools artifact downloads once. Zig installation gets a second invocation after a failure, with pip and APT using their normal network retry defaults. Tests and smoke checks run once. Tag builds and manual releases use their original setup behavior.
+
+For tool changes, pull requests validate Linux and macOS. Merge groups schedule only Linux. Pushes to main run the full matrix and publish failures with a recorded macOS step failure to a per-commit issue. A macOS job cancelled or failed before recording a failed step gets a rerun command in the workflow summary. Tag releases still require Linux and macOS.
 
 A runner that never starts or loses its connection can only be recovered after the workflow reports its result. Review the job annotations and logs. For a confirmed infrastructure failure that qualifies for automatic recovery, let the adapter rerun the failed jobs once. If the adapter cannot classify the failure and the run is still current, use `gh run rerun <run-id> --failed` once. If a required check already ejected the merge group, re-queue the PR to validate a fresh merge group. A runner failure can cost one queue entry, as it can for `validate` today.
 
