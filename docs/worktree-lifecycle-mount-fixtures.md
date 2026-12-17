@@ -2836,6 +2836,427 @@ The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspe
       "private_owner_matches": true,
       "private_acl": "none",
       "expected": "Keep"
+    },
+    {
+      "id": "Y51",
+      "description": "overlay lower in foreign coordinates under an EACCES inspector path (/root)",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /root/work rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/root/work/users/u/repos,upperdir=/tmp/up,workdir=/tmp/wk"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      },
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y52",
+      "description": "overlay lower in foreign coordinates colliding with an existing unrelated inspector path",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/srv/data/users/u/repos,upperdir=/tmp/up,workdir=/tmp/wk"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y53",
+      "description": "control: overlay lower in foreign coordinates missing in the inspector namespace",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /root/work rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/root/work/users/u/repos,upperdir=/tmp/up,workdir=/tmp/wk"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": ["/root/work"],
+        "eacces": []
+      },
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y54",
+      "description": "overlay lowerdir+ in foreign coordinates under EACCES",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /root/work rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir+=/root/work/users/u/repos,upperdir=/tmp/up,workdir=/tmp/wk"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      },
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y55",
+      "description": "bindfs allow_other, source in foreign coordinates under EACCES",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /root/work rw - ext4 /dev/nvme0n1p2 rw",
+        "813 800 0:151 / /pub rw - fuse.bindfs /root/work/users/u/repos rw,user_id=0,group_id=0,allow_other"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      },
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y56",
+      "description": "bindfs allow_other, source in foreign coordinates colliding with an existing path",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "813 800 0:151 / /pub rw - fuse.bindfs /srv/data/users/u/repos rw,user_id=0,group_id=0,allow_other"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y57",
+      "description": "bindfs without allow_other, foreign coordinates, existing path",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "813 800 0:151 / /pub rw - fuse.bindfs /srv/data/users/u/repos rw,user_id=0,group_id=0"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y58",
+      "description": "shiftfs source in foreign coordinates, existing path",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "814 800 0:152 / /sh rw - shiftfs /srv/data/users/u rw"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y59",
+      "description": "Overlay layer under the ancestor bind but outside the private directory",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /root/work rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/root/work/other,upperdir=/tmp/up,workdir=/tmp/wk"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      },
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Pass"
+    },
+    {
+      "id": "Y60",
+      "description": "Docker overlay root with host-coordinate layers on a different device and an unrelated ancestor bind",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "500 499 0:300 / / rw,relatime - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/AAA,upperdir=/var/lib/docker/overlay2/ccc/diff,workdir=/var/lib/docker/overlay2/ccc/work",
+        "513 500 259:2 /work /host rw - ext4 /dev/nvme0n1p2 rw"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/var/lib/docker"]
+      },
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Pass"
+    },
+    {
+      "inspector": [
+        "7058 1 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "1349 7058 0:103 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64"
+      ],
+      "checkout": "/t/work/users/u/repos/wt",
+      "foreign_table": [
+        "2941 2940 259:2 / / rw,relatime - ext4 /dev/sdz1 rw",
+        "6986 2941 0:103 / /t rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "6990 2941 0:103 /work /root/work rw,relatime - tmpfs tmpfs rw,mode=755,inode64",
+        "6996 2941 0:105 / /merged rw,relatime - overlay overlay rw,lowerdir=/root/work/users/u/repos,upperdir=/s/up,workdir=/s/wk,uuid=on,xino=off,nouserxattr"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/root"]
+      },
+      "private_dir": "/t/work/users/u",
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "id": "Y61",
+      "description": "Kernel replay with a private checkout under /t and a foreign lower layer under /root/work",
+      "private_verified": true,
+      "expected": "Keep"
+    },
+    {
+      "id": "Y62",
+      "description": "Only datadir+ translates to a checkout ancestor",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir+=/elsewhere,datadir+=/srv/data/users/u/repos"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y63",
+      "description": "Only upperdir translates to a checkout ancestor",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/elsewhere,upperdir=/srv/data/users/u/repos,workdir=/tmp/wk"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y64",
+      "description": "Only workdir translates to a checkout ancestor",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/elsewhere,upperdir=/tmp/up,workdir=/srv/data/users/u/repos"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y65",
+      "description": "Synthetic filesystem with a path-valued option on a non-stacking entry",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /view rw - fixturefs none rw,path=/srv/data/users/u/repos"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y66",
+      "description": "No foreign mount covers the lower layer and no root comparison is skipped",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": ["812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/elsewhere"],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y67",
+      "description": "Two unrelated top mounts cover the layer and no root comparison is skipped",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "821 800 0:151 / /srv/data rw - tmpfs tmpfs rw",
+        "822 800 0:152 / /srv/data rw - tmpfs tmpfs rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/srv/data/users/u/repos,upperdir=/tmp/up,workdir=/tmp/wk"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
+    },
+    {
+      "id": "Y68",
+      "description": "The unique top mount hides the ancestor bind at the same mountpoint",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "821 811 0:151 / /srv/data rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /srv/data rw - ext4 /dev/nvme0n1p2 rw",
+        "812 800 0:150 / /merged rw - overlay overlay rw,lowerdir=/srv/data/users/u/repos,upperdir=/tmp/up,workdir=/tmp/wk"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Pass"
     }
   ]
 }
