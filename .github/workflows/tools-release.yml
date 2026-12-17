@@ -38,14 +38,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: tag
-        run: |
-          version=0.1.0
-          if [[ $GITHUB_EVENT_NAME == push ]]; then
-            git merge-base --is-ancestor HEAD refs/remotes/origin/main
-            version=${GITHUB_REF_NAME#tools-v}
-            [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+        run: bash -e "$TOOLS/version.sh"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: swarm-ax/agent-orchestration
