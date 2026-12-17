@@ -20,6 +20,7 @@ function checker(bin: string, project: string, evidenceEnv: string[]) {
       "env",
       [
         ...storeEnv,
+        "AGENT_EVIDENCE_ROOT_WITHIN=" + project,
         "AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1",
         ...(alias ? [bin + "-evidence"] : [bin, "evidence"]),
         command,
@@ -71,6 +72,9 @@ function checkCron(check: Check, project: string, storeEnv: string[]) {
       "-i",
       "PATH=/usr/bin:/bin",
       "HOME=" + join(project, "scheduler-home"),
+      "XDG_CONFIG_HOME=" + join(project, "scheduler-config"),
+      "XDG_STATE_HOME=" + join(project, "scheduler-state"),
+      "AGENT_EVIDENCE_ROOT_WITHIN=" + project,
       "sh",
       "-c",
       cron.slice("17 * * * * ".length),
@@ -110,7 +114,12 @@ export function evidenceSmoke(bin: string, project: string): void {
   const root = join(project, "evidence with % & '");
   const config = join(project, "config", "config.json");
   mkdirSync(dirname(config), { mode: 0o700 });
-  const evidenceEnv = ["AGENT_EVIDENCE_ROOT=" + root, "AGENT_EVIDENCE_CONFIG=" + config];
+  const evidenceEnv = [
+    "AGENT_EVIDENCE_ROOT=" + root,
+    "AGENT_EVIDENCE_CONFIG=" + config,
+    "XDG_CONFIG_HOME=" + join(project, "config"),
+    "XDG_STATE_HOME=" + join(project, "state"),
+  ];
   writeFileSync(
     config,
     JSON.stringify({ schemaVersion: 1, sensitivity: { blockedPathGlobs: ["blocked.txt"] } }),

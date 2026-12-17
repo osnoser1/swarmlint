@@ -583,10 +583,11 @@ void test("read-only producer directories publish, and cleanup keeps the produce
 void test("refuse unsafe roots, keys, links, policies and limits with recovery actions", async (t) => {
   const { config, root } = fixture(t);
   assert.throws(() => makeStore({ root }), code("EVIDENCE_CONFIG"));
-  assert.throws(
-    () => makeStore({ ...config, root: join(import.meta.dirname, "inside") }),
-    code("EVIDENCE_UNSAFE_ROOT"),
-  );
+  const checkout = join(root, "checkout");
+  mkdirSync(join(checkout, ".git"), { recursive: true });
+  const inside = join(checkout, "inside");
+  assert.throws(() => makeStore({ ...config, root: inside }), code("EVIDENCE_UNSAFE_ROOT"));
+  assert.equal(existsSync(inside), false);
   assert.throws(() => makeStore(config).openRepo("../escape"), code("EVIDENCE_USAGE"));
   const store = open(config);
   for (const [invalid, expected] of [
