@@ -112,13 +112,27 @@ Without a verified policy the tool keeps the checkout. Both modes are
 report-only. Inspection runs Git with global and system config disabled,
 so repositories that rely on a global `safe.directory` exception can fail
 discovery. Run as the repository owner. Each Git invocation has a two-second
-timeout. Filesystem calls and the full inventory have no overall deadline.
+timeout. Other filesystem calls and the full inventory have no overall deadline.
+
+Before any gate runs, inventory reads each registration's checkout, `.git`
+pointer and admin directory in one child process per batch of up to 64
+registrations, and keeps every registration that shares an admin directory
+or checkout with another. The child starts with an empty environment and has
+two seconds per batch. On timeout its supervisor kills it. A child stuck in
+uninterruptible I/O exits when the mount responds. Only a checkout or `.git`
+that is missing (`ENOENT`) or disconnected (`ENOTCONN`) counts as absent. Any
+other failure, a timeout, or invalid UTF-8 in a present path keeps every
+registration, and `next` names the checkout to inspect. A runtime other than
+the `node` executable, including the native build, keeps every registration.
 
 Use `swarmready worktree contract --json` to read the version, capabilities,
 reason codes and invalid UTF-8 encoding. Inventory returns one row per Git
 registration in `data`. Each row has `id`, `path`, `branch` (null when detached),
 `head`, `verdict`, `reason` and an inspection or retry command in `next`.
 Invalid path or branch bytes appear as `bytes:<hex>` for display only.
+`id` is a display label unique within one listing and can change between runs.
+A future retirement command must use the canonical checkout path and Git admin
+directory identity, with HEAD revalidated against a fresh inspection.
 Every verdict is `keep`, including `inspection-incomplete`.
 
 ## Development

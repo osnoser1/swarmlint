@@ -5,7 +5,7 @@ import type { Options, Context, Failure, Pass } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { inspectGit } from "./git.ts";
-import { canonicalCheckout } from "./identity.ts";
+import { resolveIdentities } from "./identity-batch.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
 
@@ -58,28 +58,13 @@ async function inspect(contexts: Context[]) {
   return failures;
 }
 
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
   verdict: "keep";
   reason: string;
   next: string;
 };
-
-function resolveTargets(entries: Registration[]) {
-  const seen = new Set<string>();
-  const shared = new Set<string>();
-  const targets = entries.map((entry) => {
-    if (!entry.pathValid) return undefined;
-    try {
-      const target = canonicalCheckout(entry.path);
-      if (seen.has(target)) shared.add(target);
-      seen.add(target);
-      return target;
-    } catch {
-      return undefined;
-    }
-  });
-  return { targets, shared };
-}
 
 export async function inventory(options: Options, runner?: typeof inspectGit): Promise<Verdict[]> {
   const git = runner ?? inspectGit;
@@ -89,11 +74,10 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
   let common: string;
   try {
     entries = registrations(git(repo, ["worktree", "list", "--porcelain", "-z"]));
-    common = realpathSync(
-      git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .toString()
-        .replace(/\n$/u, ""),
-    );
+    // Keep the original bytes. The identity lookup compares physical paths.
+    const output = git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if (output[output.length - 1] !== 10) throw new Error("Incomplete Git common directory");
+    common = utf8.decode(realpathSync.native(output.subarray(0, -1), { encoding: "buffer" }));
   } catch {
     throw new ToolError(
       "WORKTREE_DISCOVERY",
@@ -104,26 +88,29 @@ export async function inventory(options: Options, runner?: typeof inspectGit): P
   const effective = { ...options, cwd: realpathSync(options.cwd) };
   if (!validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
-  const { targets, shared } = resolveTargets(entries);
+  const { targets, shared, identities } = resolveIdentities(
+    entries,
+    common,
+    gitRepo,
+    options.identityLookup,
+  );
   const registeredPaths = [
     ...entries.filter((e) => e.pathValid).map((e) => e.path),
     ...targets.filter((t) => t !== undefined),
   ];
-  const contexts = entries.map((entry, index): Context => {
-    const target = targets[index];
-    const sharedTarget = target !== undefined && shared.has(target);
-    return {
-      entry,
-      options: effective,
-      common,
-      git,
-      target,
-      sharedTarget,
-      registeredPaths,
-      gitRepo,
-      retry,
-    };
-  });
+  const contexts = entries.map((entry, index): Context => ({
+    entry,
+    options: effective,
+    common,
+    git,
+    target: targets[index],
+    sharedTarget: shared[index] === true,
+    candidate: identities[index]?.candidate,
+    identityNext: identities[index]?.next ?? gitRepo + " worktree list --porcelain",
+    registeredPaths,
+    gitRepo,
+    retry,
+  }));
   const failures = await inspect(contexts);
   return contexts.map((context) => {
     const { id, path, head, branch } = context.entry;
