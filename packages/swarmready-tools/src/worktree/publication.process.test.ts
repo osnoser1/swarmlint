@@ -1021,12 +1021,19 @@ exit 1
   );
   f.main("remote", "set-url", "origin", "fixture::repo");
   f.options.trustedRemotes = new Map([["origin", "fixture::repo"]]);
-  assert.equal(await f.reason(), "unpublished-commit");
+  const row = await f.row();
+  assert.equal(row.reason, "unpublished-commit");
   assert.equal(
     readFileSync(marker, "utf8"),
     "0|false|false|never|ssh -o BatchMode=yes -o UpdateHostKeys=no|/dev/null|1|" +
       f.root +
       "\nhelper get\n",
+  );
+  // The printed retry sets the same variables the transport received.
+  assert.ok(
+    row.next.startsWith(
+      "GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=never GIT_SSH_COMMAND='ssh -o BatchMode=yes -o UpdateHostKeys=no' GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C / ",
+    ),
   );
 });
 // The outer transport reads no configuration, so it always forwards the URL
