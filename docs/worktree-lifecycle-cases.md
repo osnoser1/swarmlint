@@ -284,7 +284,7 @@ Use a temporary repository and a clean linked checkout. Configure a positive idl
 
 ### WL-unreadable-git-identity Unreadable or inconsistent Git identity
 
-**Keep.** Make the `.git` pointer unreadable, replace it with a symlink or directory, return a Git command timeout, or give the registration a different HEAD or admin identity in separate runs. Assert the selected directory and other registrations survive. Agent-orchestration reports unreadable Git state as `unreadable` and uses a 2 s Git command timeout.
+**Keep.** Make the `.git` pointer unreadable, replace it with a symlink or directory, return a Git command timeout, or give the registration a different HEAD or admin identity in separate runs. In other runs, point two registrations at one admin directory through a symlink, a CRLF- or NUL-terminated pointer, a relative path through a symlink, or a mount alias, or deny lookup of a checkout, its `.git` or a parent directory. Assert the selected directory and every registration that might share its admin directory survive, with `next` naming the checkout to inspect. After a proven collision, assert an unrelated registration keeps its own verdict. Agent-orchestration reports unreadable Git state as `unreadable` and uses a 2 s Git command timeout.
 
 <a name="wl-unregistered-directory"></a>
 
@@ -427,7 +427,7 @@ Use a temporary repository and a clean linked checkout. Configure a positive idl
 
 ### WL-non-utf8-registration Non-UTF-8 worktree path or branch
 
-**Keep** only the affected entry. Feed NUL-delimited registrations with a non-UTF-8 path and, separately, a non-UTF-8 branch. Assert the other entries retain their verdicts and no removal uses a replacement-character path.
+**Keep.** Feed NUL-delimited registrations with a non-UTF-8 path and, separately, a non-UTF-8 branch. A present checkout with a non-UTF-8 path keeps every registration, because its admin directory cannot be compared: assert the other entries are kept with `unreadable-git-identity` unless an earlier gate keeps them. A non-UTF-8 branch keeps only the affected entry: assert the other entries retain their verdicts. Assert no removal uses a replacement-character path.
 
 <a name="wl-git-removal-failed"></a>
 
@@ -519,6 +519,8 @@ A setup-time ownership receipt establishes resource scope only. Recheck publicat
 
 ### Accepted risks
 
+- A mount that stalls before or during inspection can block `git worktree list`, the working directory, Git discovery, identity verification or other reads of an unlocked checkout, and hold retirement admission until the process exits. The two-second deadline covers only the shared-admin lookup batch. A lookup child stuck in uninterruptible I/O can remain until the mount responds.
+- A checkout or `.git` that is missing or disconnected (`ENOTCONN`) during inspection can reach a shared Git admin directory when it returns. Any other checkout, pointer or admin path that inspection cannot read keeps every registration.
 - Unless a protected branch guarantees retention, the server can delete or rewrite the last branch containing a detached HEAD or worktree-local commit after verification. After retirement, pruning tracking refs, reflog expiry and garbage collection can then lose that commit.
 - Removing a checkout drops its HEAD reflog. A commit reachable only through that reflog can become unreachable and be pruned, as with commits superseded by amend or rebase. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
 - A writer outside admission can race the final check. With `status.showUntrackedFiles=normal` and `core.fsmonitor=false` pinned, unforced Git removal rejects visible tracked changes, non-ignored untracked files and a Git lock. Recovery without Git administration lacks that last Git check. A new ignored file written after the final check can be deleted, including a newly written ignored artifact. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).

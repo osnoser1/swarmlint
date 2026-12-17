@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 
 import { shellQuote } from "../shared/output.ts";
 
@@ -76,6 +76,38 @@ export function inspectGit(cwd: string, args: string[]): Buffer {
 }
 export function inspectGitInput(cwd: string, args: string[], input: string): Buffer {
   return readGit(cwd, args, input, false);
+}
+
+// The shell only waits for its child. On the deadline's SIGTERM it kills that
+// child and exits without waiting for I/O, so a child blocked in
+// uninterruptible filesystem I/O cannot hold the caller. A TERM before the
+// child's PID is known is kept until it is. The child starts from an empty
+// environment: no NODE_OPTIONS, preload, coverage or Git variable reaches it.
+const supervisor = [
+  "pid=",
+  "pending=",
+  'stop() { pending=1; if [ -n "$pid" ]; then kill -KILL "$pid" 2>/dev/null; exit 143; fi; }',
+  "trap stop TERM",
+  '/usr/bin/env -i LC_ALL=C "$@" &',
+  "pid=$!",
+  'if [ -n "$pending" ]; then stop; fi',
+  'wait "$pid"',
+].join("\n");
+export type Supervised = SpawnSyncReturns<Buffer>;
+export function superviseNode(
+  node: string,
+  source: string,
+  data: string[],
+  timeout = 2000,
+): Supervised {
+  return spawnSync("/bin/sh", ["-c", supervisor, "sr1", node, "-e", source, "--", ...data], {
+    cwd: "/",
+    env: { LC_ALL: "C" },
+    timeout,
+    killSignal: "SIGTERM",
+    maxBuffer: limit,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
 export function transportConfig(cwd: string, args: string[]): Buffer {

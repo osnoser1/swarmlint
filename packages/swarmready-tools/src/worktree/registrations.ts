@@ -9,15 +9,26 @@ function decode(raw: string) {
   return { valid, value: valid ? value : "bytes:" + bytes.toString("hex") };
 }
 
+const head = /^HEAD (?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+// Identity checks need every registration, so a truncated or malformed
+// listing fails discovery instead of dropping entries.
 export function registrations(bytes: Buffer): Registration[] {
+  const listing = bytes.toString("latin1");
+  if (!listing.endsWith("\0\0")) throw new Error("Incomplete Git worktree list");
   const names = new Map<string, number>();
-  const entries = bytes
-    .toString("latin1")
+  const entries = listing
+    .slice(0, -2)
     .split("\0\0")
-    .filter(Boolean)
     .map((record, index) => {
       const [first = "", ...fields] = record.split("\0");
-      if (!first.startsWith("worktree ")) throw new Error("Invalid Git worktree registration");
+      const second = fields[0] ?? "";
+      if (
+        !first.startsWith("worktree /") ||
+        (second !== "bare" && !head.test(second)) ||
+        fields.some((field) => field === "")
+      )
+        throw new Error("Invalid Git worktree registration");
       const raw = first.slice(9);
       const path = decode(raw);
       const name = decode(basename(raw)).value;
@@ -38,20 +49,27 @@ export function registrations(bytes: Buffer): Registration[] {
         prunable: fields.some((f) => f === "prunable" || f.startsWith("prunable ")),
       };
     });
-  return entries.map(({ name, raw, ...entry }) => {
-    const suffix =
-      "~" + createHash("sha256").update(Buffer.from(raw, "latin1")).digest("hex").slice(0, 12);
-    let id = name;
-    if ((names.get(name) ?? 0) > 1)
-      do {
-        id += suffix;
-      } while (names.has(id));
+  const issued = new Set<string>();
+  return entries.map(({ name, ...entry }, index) => {
+    if (names.get(name) === 1) return { ...entry, id: name };
+    const base =
+      name +
+      "~" +
+      createHash("sha256").update(Buffer.from(entry.raw, "latin1")).digest("hex").slice(0, 12);
+    // A repeated path produces the same hash. Its position in this listing
+    // keeps display IDs unique while every unmodified name stays reserved.
+    let id = base;
+    for (let ordinal = index + 1; names.has(id) || issued.has(id); ordinal++)
+      id = base + "~" + ordinal;
+    issued.add(id);
     return { ...entry, id };
   });
 }
 export interface Registration {
   id: string;
   path: string;
+  // Registered path bytes, one latin1 character per byte.
+  raw: string;
   branch: string | null;
   head: string;
   primary: boolean;

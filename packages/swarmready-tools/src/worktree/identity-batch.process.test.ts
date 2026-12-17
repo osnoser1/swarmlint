@@ -1,0 +1,762 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import vm from "node:vm";
+
+import { superviseNode } from "./git.ts";
+import {
+  classifyAll,
+  lookupIdentities,
+  parseBatch,
+  resolveIdentities,
+  type Answer,
+  type Transport,
+} from "./identity-batch.ts";
+import { worker } from "./identity-worker.ts";
+import type { Registration } from "./registrations.ts";
+
+const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const hex = (path: string | Buffer) => Buffer.from(path).toString("hex");
+
+// Checkout a reaches checkout b's admin through a .git symlink to b's gitfile.
+function fixture(t: TestContext) {
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "identity-batch-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  fs.mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] })
+      .toString()
+      .trim();
+  git("init", "-b", "main");
+  git("-c", "user.name=T", "-c", "user.email=t@localhost", "commit", "--allow-empty", "-m", "I");
+  const a = join(root, "a");
+  const b = join(root, "b");
+  git("worktree", "add", "--detach", a);
+  git("worktree", "add", "--detach", b);
+  fs.rmSync(join(a, ".git"));
+  fs.symlinkSync(join(b, ".git"), join(a, ".git"));
+  const common = join(repo, ".git");
+  return { root, repo, a, b, common, admin: join(common, "worktrees", "b"), git };
+}
+
+type Fault = Error | string | undefined;
+type Change = (call: number, result: unknown, site: { name: string; subject: string }) => unknown;
+// Run the exact worker text with a filesystem that can fail any one call or
+// change what it returns.
+function evaluate(args: string[], fault?: (call: number) => Fault, change?: Change) {
+  const output: string[] = [];
+  const calls: { name: string; subject: string; args: unknown[] }[] = [];
+  const descriptors = new Map<number, string>();
+  const call =
+    (name: string, real: (...args: never[]) => unknown) =>
+    (...args: unknown[]) => {
+      const first = args[0];
+      const subject = typeof first === "number" ? (descriptors.get(first) ?? "") : String(first);
+      calls.push({ name, subject, args });
+      const error = fault?.(calls.length - 1);
+      if (error !== undefined) throw error;
+      const result = (real as (...args: unknown[]) => unknown)(...args);
+      if (name === "openSync") descriptors.set(result as number, subject);
+      return change === undefined ? result : change(calls.length - 1, result, { name, subject });
+    };
+  const fake = {
+    constants: fs.constants,
+    lstatSync: call("lstatSync", fs.lstatSync),
+    statSync: call("statSync", fs.statSync),
+    realpathSync: { native: call("realpath", fs.realpathSync.native) },
+    openSync: call("openSync", fs.openSync),
+    fstatSync: call("fstatSync", fs.fstatSync),
+    readSync: call("readSync", fs.readSync),
+    closeSync: call("closeSync", fs.closeSync),
+    writeSync(fd: number, data: Buffer, offset: number, length: number) {
+      assert.equal(fd, 1);
+      output.push(data.toString("latin1", offset, offset + length));
+      return length;
+    },
+  };
+  vm.runInNewContext(worker, {
+    Buffer,
+    process: { argv: ["node", ...args] },
+    require: (id: string) => {
+      assert.equal(id, "node:fs");
+      return fake;
+    },
+  });
+  return { output: output.join(""), calls };
+}
+
+const errors = [
+  "ENOENT",
+  "ENOTCONN",
+  "EACCES",
+  "EPERM",
+  "EIO",
+  "ESTALE",
+  "ELOOP",
+  "ENAMETOOLONG",
+  "ENOTDIR",
+  "EINTR",
+  "ENOMEM",
+  undefined,
+  "thrown text",
+] as const;
+function failure(code: (typeof errors)[number]): Fault {
+  if (code === "thrown text") return code;
+  return Object.assign(new Error(code ?? "no code"), code === undefined ? {} : { code });
+}
+
+void test("WL-unreadable-git-identity classifier proves absence only from the two lookups", (t) => {
+  const { a, admin, common } = fixture(t);
+  const args = [hex(common), hex(a)];
+  const healthy = evaluate(args);
+  const target = hex(a);
+  assert.equal(
+    healthy.output,
+    "SR1 BEGIN 0\nSR1 FOUND 0 " +
+      target +
+      " " +
+      hex(admin) +
+      " " +
+      fs.statSync(admin, { bigint: true }).dev +
+      " " +
+      fs.statSync(admin, { bigint: true }).ino +
+      "\nSR1 END 1\n",
+  );
+  const lookups = healthy.calls.flatMap((entry, index) =>
+    entry.name === "lstatSync" ? [index] : [],
+  );
+  const root = lookups[0];
+  const dot = lookups[1];
+  assert.deepEqual(
+    [root, dot].map((index) => healthy.calls[index ?? -1]?.subject),
+    [a, a + "/.git"],
+  );
+  // The physical path is known once its stat matches the registered path.
+  const known = healthy.calls.findIndex(
+    (entry) => entry.name === "statSync" && entry.subject === a,
+  );
+  assert.ok(known > 0 && dot !== undefined && known < dot);
+  assert.ok(healthy.calls.length > 20);
+  for (const [index, site] of healthy.calls.entries())
+    for (const code of errors) {
+      const { output } = evaluate(args, (call) => (call === index ? failure(code) : undefined));
+      const absent = code === "ENOENT" || code === "ENOTCONN";
+      const expected: string =
+        index === root && absent
+          ? "ABSENT 0 ROOT " + code + " -"
+          : index === dot && absent
+            ? "ABSENT 0 DOT " + code + " " + target
+            : "UNKNOWN 0 " + (index > known ? target : "-");
+      assert.equal(
+        output,
+        "SR1 BEGIN 0\nSR1 " + expected + "\nSR1 END 1\n",
+        site.name + " " + site.subject + " " + String(code),
+      );
+    }
+});
+
+void test("WL-unreadable-git-identity classifier stops at the first unknown entry", (t) => {
+  const { a, b, common } = fixture(t);
+  const missing = join(fs.realpathSync(tmpdir()), "missing-" + process.pid);
+  const { output, calls } = evaluate([hex(common), hex(missing), hex(a), hex(b)], (call) =>
+    call === 3 ? failure("EACCES") : undefined,
+  );
+  assert.equal(
+    output,
+    "SR1 BEGIN 0\nSR1 ABSENT 0 ROOT ENOENT -\nSR1 BEGIN 1\nSR1 UNKNOWN 1 -\nSR1 END 2\n",
+  );
+  assert.ok(!calls.some((entry) => entry.subject.startsWith(b)));
+  // A write failure ends the worker without an END line.
+  assert.throws(() =>
+    vm.runInNewContext(worker, {
+      Buffer,
+      process: { argv: ["node", hex(common), hex(a)] },
+      require: () => ({
+        ...fs,
+        writeSync() {
+          throw Object.assign(new Error("EPIPE"), { code: "EPIPE" });
+        },
+      }),
+    }),
+  );
+  assert.equal(
+    evaluate([hex(common), hex("w/a")]).output,
+    "SR1 BEGIN 0\nSR1 UNKNOWN 0 -\nSR1 END 1\n",
+  );
+  assert.throws(() => evaluate(["2F", hex(a)]));
+  assert.throws(() => evaluate([hex("relative"), hex(a)]));
+});
+
+// A stat result with one field changed, as if the file changed between calls.
+function changed(stat: unknown, field: "mtimeNs" | "ino" | "size", by = 1n) {
+  const value = stat as fs.BigIntStats;
+  return Object.assign(Object.create(Object.getPrototypeOf(value) as object) as object, value, {
+    [field]: value[field] + by,
+  });
+}
+
+// Change the nth call (from 1) of one function on one path. Counting by site
+// keeps the case aligned when a mutant removes an unrelated call.
+function nth(name: string, subject: string, picks: number[], edit: (result: unknown) => unknown) {
+  let seen = 0;
+  return (_call: number, result: unknown, site: { name: string; subject: string }) => {
+    if (site.name !== name || site.subject !== subject) return result;
+    seen++;
+    return picks.includes(seen) ? edit(result) : result;
+  };
+}
+
+void test("WL-unreadable-git-identity classifier rejects a pointer that changes while read", (t) => {
+  const { a, common } = fixture(t);
+  const args = [hex(common), hex(a)];
+  const healthy = evaluate(args);
+  assert.match(healthy.output, /^SR1 BEGIN 0\nSR1 FOUND 0 /u);
+  const unknown = "SR1 BEGIN 0\nSR1 UNKNOWN 0 " + hex(a) + "\nSR1 END 1\n";
+  const dot = a + "/.git";
+  // Every open is non-blocking, so a FIFO swapped in after stat cannot hold the child.
+  const opens = healthy.calls.filter((entry) => entry.name === "openSync");
+  assert.equal(opens.length, 2);
+  for (const open of opens)
+    assert.notEqual(Number(open.args[1]) & fs.constants.O_NONBLOCK, 0, open.subject);
+  // Three stats of the registered checkout: physical path, after .git, at the end.
+  assert.equal(
+    healthy.calls.filter((entry) => entry.name === "statSync" && entry.subject === a).length,
+    3,
+  );
+  const cases: [string, Change][] = [
+    // Replaced after its stat: the open file differs from the stat'ed one.
+    ["replaced before open", nth("fstatSync", dot, [1, 2], (stat) => changed(stat, "mtimeNs"))],
+    ["changed while read", nth("fstatSync", dot, [2], (stat) => changed(stat, "mtimeNs"))],
+    ["short read", nth("readSync", dot, [1], (count) => (count as number) - 1)],
+    ["grew while read", nth("readSync", dot, [2], () => 1)],
+    // Every stat agrees on a size one byte short of the content.
+    [
+      "size under-reported",
+      (_call, result, site) =>
+        site.subject === dot && (site.name === "statSync" || site.name === "fstatSync")
+          ? changed(result, "size", -1n)
+          : result,
+    ],
+    ["checkout replaced at the end", nth("statSync", a, [3], (stat) => changed(stat, "ino"))],
+  ];
+  for (const [label, change] of cases)
+    assert.equal(evaluate(args, undefined, change).output, unknown, label);
+  // A checkout replaced before its .git lookup proves nothing about absence.
+  const lookup = healthy.calls.findIndex(
+    (entry) => entry.name === "lstatSync" && entry.subject === dot,
+  );
+  const missing = (call: number) => (call === lookup ? failure("ENOENT") : undefined);
+  assert.equal(
+    evaluate(args, missing).output,
+    "SR1 BEGIN 0\nSR1 ABSENT 0 DOT ENOENT " + hex(a) + "\nSR1 END 1\n",
+  );
+  assert.equal(
+    evaluate(
+      args,
+      missing,
+      nth("statSync", a, [2], (stat) => changed(stat, "ino")),
+    ).output,
+    unknown,
+  );
+});
+
+void test("WL-unreadable-git-identity classifier answers for each pointer shape", (t) => {
+  const { root, repo, a, b, admin, common, git } = fixture(t);
+  const run = (path: string | Buffer) => {
+    const result = lookupIdentities([hex(common), hex(path)]);
+    assert.equal(result.status, 0, result.stderr.toString());
+    const parsed = parseBatch(result, 1);
+    assert.ok(parsed.ok);
+    return parsed.rows[0];
+  };
+  const pointer = join(a, ".git");
+  const set = (content: string | Buffer) => {
+    fs.rmSync(pointer, { recursive: true, force: true });
+    fs.writeFileSync(pointer, content);
+  };
+  const found = (path: string, target: string, admin: string) => {
+    const row = run(path);
+    assert.equal(row?.kind, "found", path);
+    assert.equal(row.target, target);
+    assert.equal(row.admin, admin);
+  };
+  const unknown = (label: string) =>
+    assert.deepEqual(run(a), { kind: "unknown", target: a }, label);
+  found(a, a, admin);
+  found(repo, repo, common);
+  set("gitdir: ../b/../repo/.git/worktrees/b\n");
+  found(a, a, admin);
+  set(
+    Buffer.concat([
+      Buffer.from("gitdir: " + admin),
+      Buffer.alloc((1 << 20) - admin.length - 8, 13),
+    ]),
+  );
+  found(a, a, admin);
+  set(
+    Buffer.concat([
+      Buffer.from("gitdir: " + admin),
+      Buffer.alloc((1 << 20) - admin.length - 7, 10),
+    ]),
+  );
+  unknown("pointer over 1 MiB");
+  set("");
+  unknown("empty pointer");
+  set("gitdir: \0" + admin + "\n");
+  unknown("empty path before NUL");
+  set("gitdir:" + admin + "\n");
+  unknown("prefix without space");
+  set("GITDIR: " + admin + "\n");
+  unknown("uppercase prefix");
+  set("gitdir: " + admin + "\n\0");
+  unknown("newline kept before NUL");
+  set(Buffer.concat([Buffer.from("gitdir: " + root + "/"), Buffer.from([255])]));
+  fs.symlinkSync(admin, Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]));
+  // A lossy decoding would name another admin directory.
+  fs.symlinkSync(join(common, "worktrees", "a"), root + "/\ufffd");
+  unknown("non-UTF-8 pointer value");
+  set("gitdir: " + join(root, "elsewhere") + "\n");
+  unknown("dangling pointer");
+  fs.mkdirSync(join(root, "elsewhere"));
+  fs.writeFileSync(join(root, "elsewhere", "HEAD"), "ref: refs/heads/main\n");
+  unknown("admin outside the common directory");
+  set("gitdir: " + join(common, "worktrees") + "\n");
+  unknown("worktrees directory itself");
+  fs.mkdirSync(join(admin, "nested"));
+  fs.writeFileSync(join(admin, "nested", "HEAD"), "ref: refs/heads/main\n");
+  set("gitdir: " + join(admin, "nested") + "\n");
+  unknown("admin below a worktree admin");
+  fs.rmSync(pointer);
+  fs.mkdirSync(pointer);
+  unknown("empty directory pointer");
+  fs.rmSync(pointer, { recursive: true });
+  execFileSync("mkfifo", [pointer]);
+  unknown("FIFO pointer");
+  fs.rmSync(pointer);
+  fs.symlinkSync("/dev/null", pointer);
+  unknown("device pointer");
+  fs.rmSync(pointer);
+  fs.symlinkSync(join(root, "nowhere"), pointer);
+  unknown("dangling pointer link");
+  fs.rmSync(pointer);
+  fs.symlinkSync(join(b, ".git"), pointer);
+  const head = join(admin, "HEAD");
+  const saved = fs.readFileSync(head);
+  fs.rmSync(head);
+  execFileSync("mkfifo", [head]);
+  unknown("FIFO HEAD");
+  fs.rmSync(head);
+  fs.writeFileSync(join(root, "HEAD"), saved);
+  fs.symlinkSync(join(root, "HEAD"), head);
+  unknown("HEAD symlink");
+  fs.rmSync(head);
+  fs.writeFileSync(head, "");
+  unknown("empty HEAD");
+  fs.rmSync(head);
+  fs.writeFileSync(head, saved);
+  found(a, a, admin);
+  // A dangling registered path is present: its failed stat proves nothing.
+  const link = join(root, "link");
+  fs.symlinkSync(join(root, "nowhere"), link);
+  assert.deepEqual(run(link), { kind: "unknown", target: undefined });
+  fs.writeFileSync(join(root, "file"), "");
+  assert.deepEqual(run(join(root, "file")), { kind: "unknown", target: undefined });
+  assert.deepEqual(run(join(root, "nowhere")), {
+    kind: "absent",
+    site: "ROOT",
+    cause: "ENOENT",
+    target: undefined,
+  });
+  fs.rmSync(join(b, ".git"));
+  assert.deepEqual(run(b), { kind: "absent", site: "DOT", cause: "ENOENT", target: b });
+  assert.ok(git("worktree", "list").includes(b));
+});
+
+function transport(stdout: string, overrides: Partial<Transport> = {}): Transport {
+  return {
+    status: 0,
+    signal: null,
+    error: undefined,
+    stdout: Buffer.from(stdout, "latin1"),
+    stderr: Buffer.alloc(0),
+    ...overrides,
+  };
+}
+const T = hex("/w/a");
+const A = hex("/r/.git/worktrees/b");
+const good = [
+  "SR1 BEGIN 0",
+  "SR1 FOUND 0 " + T + " " + A + " 2049 12",
+  "SR1 BEGIN 1",
+  "SR1 ABSENT 1 ROOT ENOENT -",
+  "SR1 BEGIN 2",
+  "SR1 ABSENT 2 DOT ENOTCONN " + T,
+  "SR1 END 3",
+  "",
+].join("\n");
+
+void test("WL-unreadable-git-identity admits only a complete SR1 batch", () => {
+  assert.deepEqual(parseBatch(transport(good), 3), {
+    ok: true,
+    rows: [
+      { kind: "found", target: "/w/a", admin: "/r/.git/worktrees/b", dev: "2049", ino: "12" },
+      { kind: "absent", site: "ROOT", cause: "ENOENT", target: undefined },
+      { kind: "absent", site: "DOT", cause: "ENOTCONN", target: "/w/a" },
+    ],
+  });
+  const early = "SR1 BEGIN 0\nSR1 UNKNOWN 0 -\nSR1 END 1\n";
+  assert.deepEqual(parseBatch(transport(early), 3), {
+    ok: true,
+    rows: [{ kind: "unknown", target: undefined }],
+  });
+  const timeout = Object.assign(new Error("spawnSync /bin/sh ETIMEDOUT"), { code: "ETIMEDOUT" });
+  const rejected: [string, Transport, number | undefined][] = [
+    ["empty output", transport(""), undefined],
+    ["status 3", transport(good, { status: 3 }), undefined],
+    ["status 0 without output", transport(""), undefined],
+    ["signal", transport(good, { status: null, signal: "SIGTERM" }), undefined],
+    ["signal with status 0", transport(good, { signal: "SIGKILL" }), undefined],
+    ["timeout after a complete frame", transport(good, { error: timeout }), undefined],
+    ["stderr", transport(good, { stderr: Buffer.from("warning\n") }), undefined],
+    ["missing END", transport(good.replace("SR1 END 3\n", "")), undefined],
+    ["END count", transport(good.replace("END 3", "END 2")), undefined],
+    ["no final LF", transport(good.slice(0, -1)), undefined],
+    ["bytes after the final LF", transport(good + "SR1"), undefined],
+    ["trailing line", transport(good + "SR1 END 3\n"), undefined],
+    ["CRLF", transport(good.replaceAll("\n", "\r\n")), undefined],
+    [
+      "short batch",
+      transport(good.replace(/SR1 BEGIN 2\n.*\n/u, "").replace("END 3", "END 2")),
+      undefined,
+    ],
+    ["prefix after ABSENT", transport(good.slice(0, good.indexOf("SR1 BEGIN 2"))), undefined],
+    ["open entry", transport(good.slice(0, good.indexOf("SR1 ABSENT 2"))), 2],
+    ["two answers", transport(good.replace("SR1 BEGIN 1\n", "")), undefined],
+    ["answer without BEGIN", transport("SR1 ABSENT 0 ROOT ENOENT -\nSR1 END 1\n"), undefined],
+    ["wrong answer ordinal", transport(good.replace("ABSENT 1", "ABSENT 2")), 1],
+    ["wrong FOUND ordinal", transport(good.replace("FOUND 0", "FOUND 1")), 0],
+    ["wrong DOT ordinal", transport(good.replace("ABSENT 2 DOT", "ABSENT 1 DOT")), 2],
+    ["wrong UNKNOWN ordinal", transport(early.replace("UNKNOWN 0", "UNKNOWN 1")), 0],
+    ["wrong BEGIN ordinal", transport(good.replace("BEGIN 1", "BEGIN 2")), undefined],
+    [
+      "leading zero",
+      transport(good.replace("BEGIN 1\nSR1 ABSENT 1", "BEGIN 01\nSR1 ABSENT 01")),
+      undefined,
+    ],
+    ["entry after UNKNOWN", transport("SR1 BEGIN 0\nSR1 UNKNOWN 0 -\nSR1 BEGIN 1\n"), undefined],
+    ["uppercase hex", transport(good.replace(T + " " + A, T.toUpperCase() + " " + A)), 0],
+    ["odd hex", transport(good.replace(T + " ", T + "a ")), 0],
+    ["relative path", transport(good.replace(T + " " + A, hex("w/a") + " " + A)), 0],
+    ["NUL path", transport(good.replace(T + " " + A, hex("/w\0a") + " " + A)), 0],
+    ["non-UTF-8 path", transport(good.replace(T + " " + A, "2fff " + A)), 0],
+    ["signed inode", transport(good.replace(" 12\n", " -12\n")), 0],
+    ["padded device", transport(good.replace(" 2049 ", " 02049 ")), 0],
+    ["extra field", transport(good.replace(" 12\n", " 12 x\n")), 0],
+    ["ROOT with a target", transport(good.replace("ROOT ENOENT -", "ROOT ENOENT " + T)), 1],
+    ["DOT without a target", transport(good.replace("DOT ENOTCONN " + T, "DOT ENOTCONN -")), 2],
+    ["other errno", transport(good.replace("ROOT ENOENT", "ROOT EACCES")), 1],
+    ["unknown target", transport(early.replace("UNKNOWN 0 -", "UNKNOWN 0 x")), 0],
+    ["early END", transport(good.slice(0, good.indexOf("SR1 BEGIN 2")) + "SR1 END 2\n"), undefined],
+    ["other version", transport(good.replace("SR1 BEGIN 0", "SR2 BEGIN 0")), undefined],
+  ];
+  for (const [label, result, open] of rejected)
+    assert.deepEqual(parseBatch(result, 3), { ok: false, open }, label);
+  // No entry beyond the batch, even an unknown one.
+  const extra =
+    good.slice(0, good.indexOf("SR1 BEGIN 1")) + "SR1 BEGIN 1\nSR1 UNKNOWN 1 -\nSR1 END 2\n";
+  assert.deepEqual(parseBatch(transport(extra), 1), { ok: false, open: undefined });
+  // A complete frame over 16 MiB is rejected like a truncated one.
+  const wide = hex("/" + "w".repeat(30000));
+  const big = frame(Array.from({ length: 150 }, () => "FOUND # " + wide + " " + wide + " 1 1"));
+  assert.ok(big.length > 16 * 1024 * 1024);
+  assert.deepEqual(parseBatch(transport(big), 150), { ok: false, open: undefined });
+});
+
+function lookups(answers: (data: string[]) => string, seen: string[][] = []) {
+  return (data: string[]) => {
+    seen.push(data);
+    return transport(answers(data));
+  };
+}
+const frame = (lines: string[]) =>
+  lines.flatMap((line, i) => ["SR1 BEGIN " + i, "SR1 " + line.replace("#", String(i))]).join("\n") +
+  "\nSR1 END " +
+  lines.length +
+  "\n";
+
+void test("WL-unreadable-git-identity batches by rows and argv bytes without truncation", () => {
+  const seen: string[][] = [];
+  const paths = Array.from({ length: 130 }, (_, i) => "/w/" + i);
+  const absent = lookups((data) => frame(data.slice(1).map(() => "ABSENT # ROOT ENOENT -")), seen);
+  const result = classifyAll(paths, "/r/.git", absent);
+  assert.equal(result.failed, false);
+  assert.equal(result.rows.length, 130);
+  assert.deepEqual(
+    seen.map((data) => data.length - 1),
+    [64, 64, 2],
+  );
+  assert.deepEqual(seen[2]?.slice(1), [hex("/w/128"), hex("/w/129")]);
+  for (const data of seen) assert.equal(data[0], hex("/r/.git"));
+  // 64 KiB of hex data per batch, including the common directory.
+  seen.length = 0;
+  const long = Array.from({ length: 6 }, (_, i) => "/" + String(i).repeat(9000));
+  assert.equal(classifyAll(long, "/r/.git", absent).failed, false);
+  assert.deepEqual(
+    seen.map((data) => data.length - 1),
+    [3, 3],
+  );
+  for (const data of seen)
+    assert.ok(data.reduce((sum, value) => sum + value.length + 1, 0) <= 65536);
+  // A path that cannot fit alone is unknown at its own position.
+  seen.length = 0;
+  const huge = classifyAll(["/w/0", "/" + "x".repeat(33000), "/w/2"], "/r/.git", absent);
+  assert.deepEqual([huge.failed, huge.at, huge.rows.length, seen.length], [true, 1, 1, 1]);
+  // Raw path bytes reach the worker unchanged.
+  seen.length = 0;
+  classifyAll([Buffer.from([0x2f, 0xff, 0x0a]).toString("latin1")], "/r/.git", absent);
+  assert.equal(seen[0]?.[1], "2fff0a");
+});
+
+void test("WL-unreadable-git-identity stops every batch after a failure", () => {
+  const paths = Array.from({ length: 70 }, (_, i) => "/w/" + i);
+  const seen: string[][] = [];
+  const unknown = classifyAll(
+    paths,
+    "/r/.git",
+    lookups(
+      () => "SR1 BEGIN 0\nSR1 ABSENT 0 ROOT ENOENT -\nSR1 BEGIN 1\nSR1 UNKNOWN 1 -\nSR1 END 2\n",
+      seen,
+    ),
+  );
+  assert.deepEqual([unknown.failed, unknown.at, seen.length], [true, 1, 1]);
+  seen.length = 0;
+  let batch = 0;
+  const second = classifyAll(paths, "/r/.git", (data) => {
+    seen.push(data);
+    batch++;
+    if (batch === 1) return transport(frame(data.slice(1).map(() => "ABSENT # ROOT ENOENT -")));
+    return transport("SR1 BEGIN 0\nSR1 ABSENT 0 ROOT ENOENT -\nSR1 BEGIN 1\n", {
+      status: null,
+      signal: "SIGTERM",
+    });
+  });
+  assert.deepEqual([second.failed, second.at, second.rows.length, seen.length], [true, 65, 64, 2]);
+  const thrown = classifyAll(paths, "/r/.git", () => {
+    throw new Error("E2BIG");
+  });
+  assert.deepEqual([thrown.failed, thrown.at, thrown.rows.length], [true, undefined, 0]);
+});
+
+function registration(path: string, valid = true): Registration {
+  return {
+    id: path,
+    path: valid ? path : "bytes:" + hex(path),
+    raw: path,
+    branch: null,
+    head: "",
+    primary: false,
+    pathValid: valid,
+    valid,
+    locked: false,
+    prunable: false,
+  };
+}
+const answered = (rows: Answer[]) => () =>
+  transport(
+    frame(
+      rows.map((row) =>
+        row.kind === "found"
+          ? "FOUND # " + hex(row.target) + " " + hex(row.admin) + " " + row.dev + " " + row.ino
+          : row.kind === "absent"
+            ? "ABSENT # " +
+              row.site +
+              " " +
+              row.cause +
+              " " +
+              (row.target === undefined ? "-" : hex(row.target))
+            : "UNKNOWN # " + (row.target === undefined ? "-" : hex(row.target)),
+      ),
+    ),
+  );
+const admin = (name: string, ino: string, dev = "7") => ({
+  admin: "/r/.git/worktrees/" + name,
+  dev,
+  ino,
+});
+
+void test("WL-unreadable-git-identity blocks every member of a collision and nobody else", () => {
+  const entries = ["/w/a", "/w/b", "/w/c", "/w/d", "/w/e", "/w/f"].map((path) =>
+    registration(path),
+  );
+  const rows: Answer[] = [
+    { kind: "found", target: "/w/a", ...admin("b", "2") },
+    { kind: "found", target: "/w/b", ...admin("b", "2") },
+    // A mount alias names one admin directory by another path.
+    { kind: "found", target: "/w/c", ...admin("c", "3"), admin: "/m/worktrees/c" },
+    { kind: "found", target: "/w/d", ...admin("d", "3") },
+    { kind: "absent", site: "DOT", cause: "ENOENT", target: "/w/e" },
+    { kind: "found", target: "/w/f", ...admin("f", "6") },
+  ];
+  const { targets, shared, identities } = resolveIdentities(
+    entries,
+    "/r/.git",
+    "git -C /r",
+    answered(rows),
+  );
+  assert.deepEqual(targets, ["/w/a", "/w/b", "/w/c", "/w/d", "/w/e", "/w/f"]);
+  assert.deepEqual(shared, [false, false, false, false, false, false]);
+  assert.deepEqual(
+    identities.map((identity) => identity.candidate?.target),
+    [undefined, undefined, undefined, undefined, undefined, "/w/f"],
+  );
+  assert.deepEqual(identities[5]?.candidate, { target: "/w/f", ...admin("f", "6") });
+  for (const [index, identity] of identities.entries())
+    assert.equal(identity.next, "git -C /w/" + "abcdef"[index] + " rev-parse --absolute-git-dir");
+  // Two registrations with one physical checkout share it.
+  const same = resolveIdentities(
+    entries.slice(0, 2),
+    "/r/.git",
+    "git -C /r",
+    answered([
+      { kind: "found", target: "/w/a", ...admin("a", "1") },
+      { kind: "absent", site: "DOT", cause: "ENOENT", target: "/w/a" },
+    ]),
+  );
+  assert.deepEqual(same.shared, [true, true]);
+  assert.equal(same.identities[0]?.candidate, undefined);
+  // One admin path seen with two identities was replaced between reads.
+  const replaced = resolveIdentities(
+    entries.slice(0, 3),
+    "/r/.git",
+    "git -C /r",
+    answered([
+      { kind: "found", target: "/w/a", ...admin("a", "1") },
+      { kind: "found", target: "/w/b", ...admin("a", "9") },
+      { kind: "found", target: "/w/c", ...admin("c", "3") },
+    ]),
+  );
+  assert.deepEqual(
+    replaced.identities.map((identity) => identity.candidate?.target),
+    [undefined, undefined, "/w/c"],
+  );
+});
+
+void test("WL-unreadable-git-identity names the failed lookup for every registration", () => {
+  const entries = [registration("/w/a"), registration("/w/b\xff", false), registration("/w/c")];
+  const unknownAt = (index: number) =>
+    resolveIdentities(entries, "/r/.git", "git -C /r", (data) =>
+      transport(
+        frame(
+          data
+            .slice(1, index + 2)
+            .map((_, i) =>
+              i === index
+                ? "UNKNOWN # -"
+                : "FOUND # " + hex("/w/a") + " " + hex("/r/.git/worktrees/a") + " 1 1",
+            ),
+        ),
+      ),
+    );
+  for (const identity of unknownAt(0).identities) {
+    assert.equal(identity.candidate, undefined);
+    assert.equal(identity.next, "git -C /w/a rev-parse --absolute-git-dir");
+  }
+  for (const identity of unknownAt(1).identities)
+    assert.equal(identity.next, "git -C /r worktree list --porcelain -z | od -An -tx1");
+  const lost = resolveIdentities(entries, "/r/.git", "git -C /r", () => transport(""));
+  for (const identity of lost.identities) {
+    assert.equal(identity.candidate, undefined);
+    assert.equal(identity.next, "git -C /r worktree list --porcelain");
+  }
+  assert.deepEqual(lost.targets, [undefined, undefined, undefined]);
+});
+
+void test("WL-unreadable-git-identity keeps every registration without a Node runtime", (t) => {
+  const real = process.execPath;
+  t.after(() => {
+    process.execPath = real;
+  });
+  process.execPath = join(fs.realpathSync(tmpdir()), "swarmready");
+  const result = lookupIdentities([hex("/r/.git"), hex("/w/a")]);
+  assert.match(String(result.error), /No Node runtime/u);
+  assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
+});
+
+void test("WL-unreadable-git-identity bounds a child that ignores SIGTERM", (t) => {
+  // The child would answer after four seconds, then never exit. The default
+  // deadline is two seconds, and only the supervisor's SIGKILL ends it.
+  const source =
+    'require("node:fs").writeSync(1, process.pid + "\\n"); process.on("SIGTERM", () => {}); process.stdout.on("error", () => {}); setTimeout(() => process.stdout.write("late\\n"), 4000); setInterval(() => {}, 1e6);';
+  // spawnSync returns only after the supervisor exits, so ETIMEDOUT with a
+  // reaped child shows the bound held without timing the call.
+  const result = superviseNode(process.execPath, source, []);
+  const pid = Number(result.stdout.toString().split("\n")[0]);
+  assert.ok(pid > 1);
+  // Never leave the child behind, even when an assertion below fails.
+  t.after(() => {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  });
+  assert.doesNotMatch(result.stdout.toString(), /late/u);
+  assert.equal((result.error as NodeJS.ErrnoException | undefined)?.code, "ETIMEDOUT");
+  assert.equal(result.status, 143);
+  // The supervisor killed its own child. Wait for the kernel to reap it.
+  // capability: the state check reads Linux procfs.
+  if (process.platform !== "linux") return;
+  let state = "";
+  // The supervisor sent SIGKILL before it exited; allow one second for reaping.
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      state = fs.readFileSync("/proc/" + pid + "/stat", "utf8").split(") ")[1]?.[0] ?? "";
+    } catch {
+      state = "gone";
+    }
+    if (state === "gone" || state === "Z" || state === "X") break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  assert.ok(state === "gone" || state === "Z" || state === "X", "child " + pid + " state " + state);
+});
+
+void test("WL-unreadable-git-identity child starts with an empty environment", (t) => {
+  const root = fs.mkdtempSync(join(tmpdir(), "identity-env-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const hook = join(root, "hook.cjs");
+  fs.writeFileSync(hook, 'process.stdout.write("preloaded\\n");');
+  const source =
+    'process.stdout.write(JSON.stringify([process.env, process.execArgv.length, process.argv.slice(1), process.cwd()]) + "\\n");';
+  const script = [
+    "const { superviseNode } = await import(process.argv[1]);",
+    "const result = superviseNode(process.execPath, " +
+      JSON.stringify(source) +
+      ', ["2f61", "-e"]);',
+    "process.stdout.write(result.stdout);",
+  ].join("\n");
+  const output = execFileSync(
+    process.execPath,
+    ["--input-type=module", "-e", script, join(import.meta.dirname, "git.ts")],
+    {
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "--require=" + hook,
+        NODE_V8_COVERAGE: join(root, "coverage"),
+        NODE_PATH: root,
+        GIT_DIR: root,
+        LC_CTYPE: "C.UTF-8",
+        HOME: root,
+      },
+      encoding: "utf8",
+    },
+  );
+  // The parent loads the hook. The child sees only LC_ALL and its own data.
+  assert.equal(
+    output,
+    "preloaded\n" + JSON.stringify([{ LC_ALL: "C" }, 2, ["2f61", "-e"], "/"]) + "\n",
+  );
+});

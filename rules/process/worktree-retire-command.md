@@ -60,6 +60,16 @@ missing-admin recovery have no measured effect or runtime yet; evaluate them
 before treating their design as proven. This documentation change adds no lint
 rule; one lint run took 0.95 s before and 0.88 s after (−0.07 s; single runs, subject to noise).
 
+The shared-admin lookup for [#451](https://github.com/swarm-ax/swarmready/issues/451)
+starts one Node child per batch of up to 64 registrations. Over 20 linked
+checkouts with 0, 1 and 5 locked, 31 alternating `worktree inventory --json`
+runs after two warm-ups added a median paired 20.0, 21.8 and 18.3 ms per
+inventory, at load average 24 on 32 CPUs. An unpaired series gave +24.0,
++28.3 and +31.2 ms between medians. Locking more checkouts in one batch adds
+no measurable cost. Medians of five alternating pairs: `pnpm check` 0.405 s
+before and 0.397 s after, `pnpm lint` 1.060 s before and 1.035 s after; the
+change adds no lint rule.
+
 ## Exceptions
 
 Preserve volumes only on explicit request, retaining their ownership records.
