@@ -4,7 +4,7 @@ import { ignoredRetry } from "../ignored-policy.ts";
 import { matches } from "../pattern.ts";
 
 // Verify the caller-supplied policy once per inventory, independently of checkout count.
-export function validPolicy(options: Options, git: Context["git"]): boolean {
+export async function validPolicy(options: Options, git: Context["git"]): Promise<boolean> {
   const { repo, defaultBranch, refs, patterns } = options;
   if (
     defaultBranch === undefined ||
@@ -20,9 +20,9 @@ export function validPolicy(options: Options, git: Context["git"]): boolean {
     ];
     for (const name of names) {
       if (!name.startsWith("refs/heads/")) return false;
-      git(repo, ["check-ref-format", name]);
+      await git(repo, ["check-ref-format", name]);
     }
-    git(repo, ["show-ref", "--verify", "--quiet", "refs/heads/" + defaultBranch]);
+    await git(repo, ["show-ref", "--verify", "--quiet", "refs/heads/" + defaultBranch]);
     return true;
   } catch {
     return false;

@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 
 import { containerMounts, runtimeSockets } from "./containers.ts";
-import { requireProgram, resolveProgram, runtimeProgram } from "./git-program.ts";
-import { observe } from "./git.ts";
+import { runtimeProgram } from "./git-program.ts";
+import { scanTool } from "./git.ts";
 import { canonicalPath, linuxPaths } from "./linux-process.ts";
 import { nestedMount, parseMounts } from "./mounts.ts";
 import type { Match } from "./mounts.ts";
@@ -16,7 +16,8 @@ export interface View {
   match?: (target: string, allow?: string[], admin?: string) => Match;
 }
 function macTool([name, ...args]: string[], timeout: number) {
-  return observe(requireProgram(resolveProgram(name ?? "")), args, timeout);
+  if (name !== "/bin/ps" && name !== "/usr/sbin/lsof") throw new Error("Unknown scanner");
+  return scanTool(name, args, timeout);
 }
 export function macPaths(run: typeof macTool = macTool, inspector?: number): View {
   const ps = run(["/bin/ps", "-A", "-o", "pid="], 5000);

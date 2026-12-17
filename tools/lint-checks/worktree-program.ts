@@ -9,7 +9,16 @@ import { repositoryRoot, runCommand } from "../git.ts";
 const src = "packages/swarmready-tools/src";
 const blocked = new Set(["module", "worker_threads", "vm"]);
 const launcher = "worktree/git.ts";
-const loaders = new Set(["createRequire", "getBuiltinModule", "binding", "Bun"]);
+const blocking = new Set([
+  "existsSync",
+  "realpathSync",
+  "accessSync",
+  "statSync",
+  "spawnSync",
+  "execSync",
+  "execFileSync",
+]);
+const loaders = new Set(["require", "createRequire", "getBuiltinModule", "binding", "Bun"]);
 
 // A consumer may use launch results, but must not expose the launcher
 // itself or a function that forwards its result unchanged.
@@ -50,11 +59,37 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
   const problems = new Set<string>();
   const reachable = new Set<string>();
   const dependencies = new Map<string, Set<string>>();
+  const blockingReports = new Map<string, Map<number, string>>();
   const reports = new Map<string, Set<number>>();
   for (const [file, source] of files) {
     if (file.endsWith(".test.ts") || file.startsWith("test/")) continue;
-    if (file.startsWith("worktree/") || file === "tools/worktree.ts") reachable.add(file);
+    if ((file.startsWith("worktree/") || file === "tools/worktree.ts") && file !== launcher)
+      reachable.add(file);
     const parsed = parseSync(file, source);
+    const unsafe = new Map<number, string>();
+    blockingReports.set(file, unsafe);
+    const scanner = file === "worktree/linux-process.ts" || file === "worktree/observation.ts";
+    const allowedStats = new Set<number>();
+    // Limit stat to the isolated scanner and unrelated temporary-file cleanup.
+    for (const statement of parsed.program.body) {
+      const decl = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+      if (
+        (file === "shared/files.ts" &&
+          decl?.type === "FunctionDeclaration" &&
+          decl.id?.name === "sweepTemporaries") ||
+        (file === "worktree/linux-process.ts" &&
+          ((decl?.type === "FunctionDeclaration" && decl.id?.name === "privatePath") ||
+            (decl?.type === "VariableDeclaration" &&
+              decl.declarations.some((d) => d.id.type === "Identifier" && d.id.name === "proc"))))
+      ) {
+        new Visitor({
+          CallExpression({ callee }) {
+            if (callee.type === "Identifier" && callee.name === "statSync")
+              allowedStats.add(callee.start);
+          },
+        }).visit({ ...parsed.program, body: [statement] });
+      }
+    }
     const offsets = new Set<number>();
     reports.set(file, offsets);
     const imports = new Set<string>();
@@ -73,6 +108,13 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       const target = path?.slice(root.length) ?? name;
       const child = target === "child_process" || target === "node:child_process";
       const spawn = child || target === launcher;
+      if (
+        file !== launcher &&
+        (target === "fs/promises" ||
+          target === "node:fs/promises" ||
+          (exported && (target === "fs" || target === "node:fs")))
+      )
+        offsets.add(start);
       if (exported && spawn) report(file, source, start);
       else if (
         (child && file !== launcher) ||
@@ -89,7 +131,25 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     for (const { moduleRequest, entries } of parsed.module.staticImports) {
       const spawn = dependency(moduleRequest.value, moduleRequest.start, false);
       for (const { localName, importName } of entries) {
-        if (spawn) launchers.add(localName.value);
+        if (spawn) {
+          launchers.add(localName.value);
+          if (
+            file !== launcher &&
+            (importName.name === null ||
+              importName.name === "observe" ||
+              (importName.name === "scanRealpath" && file !== "worktree/containers.ts") ||
+              (importName.name === "scanTool" && !scanner))
+          )
+            offsets.add(moduleRequest.start);
+        }
+        if (
+          file !== launcher &&
+          /^(?:node:)?fs$/u.test(moduleRequest.value) &&
+          (importName.name === null ||
+            importName.name === "default" ||
+            importName.name === "promises")
+        )
+          offsets.add(moduleRequest.start);
         if (importName.name === "ResolvedProgram") handles.add(localName.value);
       }
     }
@@ -117,15 +177,67 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     function checkKey(key: Node) {
       const name =
         key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : undefined;
+      if (
+        file !== launcher &&
+        !(file === "worktree/linux-process.ts" && name === "statSync") &&
+        !(file === "shared/files.ts" && name === "statSync") &&
+        typeof name === "string" &&
+        blocking.has(name)
+      )
+        unsafe.set(key.start, name);
       if (typeof name === "string" && loaders.has(name)) offsets.add(key.start);
     }
+    const readerImports = new Set<number>();
     new Visitor({
-      ImportExpression({ source }) {
-        if (source.type === "Literal" && typeof source.value === "string")
-          dependency(source.value, source.start, false);
-        else offsets.add(source.start);
+      VariableDeclarator({ id, init }) {
+        if (
+          file === "worktree/git-program.ts" &&
+          id.type === "ObjectPattern" &&
+          id.properties.length === 1 &&
+          init?.type === "AwaitExpression" &&
+          init.argument.type === "ImportExpression"
+        ) {
+          const key = id.properties[0];
+          if (
+            key?.type === "Property" &&
+            !key.computed &&
+            key.key.type === "Identifier" &&
+            key.key.name === "outside" &&
+            init.argument.source.type === "Literal" &&
+            init.argument.source.value === "./git.ts"
+          )
+            readerImports.add(init.argument.source.start);
+        }
       },
-      ImportSpecifier({ imported }) {
+      ImportExpression({ source }) {
+        if (source.type === "Literal" && typeof source.value === "string") {
+          const spawn = dependency(source.value, source.start, false);
+          if (
+            file !== launcher &&
+            !readerImports.has(source.start) &&
+            (spawn || /^(?:node:)?fs$/u.test(source.value))
+          )
+            offsets.add(source.start);
+        } else offsets.add(source.start);
+      },
+      Identifier({ name, start }) {
+        if (
+          file !== launcher &&
+          name === "statSync" &&
+          (file === "worktree/linux-process.ts" || file === "shared/files.ts") &&
+          !allowedStats.has(start)
+        )
+          unsafe.set(start, name);
+      },
+      ImportSpecifier({ imported, local }) {
+        if (
+          imported.type === "Identifier" &&
+          imported.name === "statSync" &&
+          local.name === "statSync"
+        ) {
+          allowedStats.add(imported.start);
+          allowedStats.add(local.start);
+        }
         checkKey(imported);
       },
       MemberExpression({ property }) {
@@ -136,6 +248,15 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       },
       CallExpression({ callee, arguments: args }) {
         const first = args[0];
+        if (
+          (callee.type === "Identifier" && callee.name === "require") ||
+          (callee.type === "MemberExpression" &&
+            callee.computed &&
+            first?.type === "Literal" &&
+            typeof first.value === "string" &&
+            /^(?:node:)?(?:child_process|fs(?:\/promises)?)$/u.test(first.value))
+        )
+          offsets.add(callee.start);
         if (
           callee.type === "Identifier" &&
           launchers.has(callee.name) &&
@@ -155,7 +276,14 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       },
     }).visit(parsed.program);
   }
+  reachable.add(launcher);
   for (const file of reachable) {
+    for (const [start, name] of blockingReports.get(file) ?? []) {
+      const line = files.get(file)?.slice(0, start).split("\n").length;
+      problems.add(
+        `${src}/${file}:${line}: swarmready-lint(worktree-program): Use the supervised async runner in worktree/git.ts for ${name}.`,
+      );
+    }
     for (const target of dependencies.get(file) ?? []) reachable.add(target);
     for (const start of reports.get(file) ?? []) report(file, files.get(file) ?? "", start);
   }

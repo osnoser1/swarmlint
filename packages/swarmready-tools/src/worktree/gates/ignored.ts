@@ -121,7 +121,7 @@ export async function inspectIgnored(
   }
 
   try {
-    const raw = git(root, [...list, "-z"]);
+    const raw = await git(root, [...list, "-z"]);
     if (clock() >= deadline) return failure;
     const names = decoder.decode(raw).split("\0");
     if (names.pop() !== "") return failure;

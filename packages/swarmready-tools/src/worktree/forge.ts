@@ -89,8 +89,9 @@ export function github(
   now = Date.now,
   lookup?: (args: string[]) => Promise<string>,
 ): Forge {
-  const program = lookup === undefined ? resolveProgram("gh") : undefined;
-  const gh = lookup ?? ((args) => inspectGithub(requireProgram(program), args, timeout));
+  const program = lookup === undefined ? resolveProgram("gh").catch(() => undefined) : undefined;
+  const gh =
+    lookup ?? (async (args) => inspectGithub(requireProgram(await program), args, timeout));
   return {
     repository,
     maxAgeMs,

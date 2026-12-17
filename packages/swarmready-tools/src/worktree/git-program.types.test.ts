@@ -22,21 +22,21 @@ export function rejectsProgramNames(node: ResolvedProgram): void {
   // @ts-expect-error -- An inspection tool takes a resolver-issued program.
   observe("getfacl", [], 2000);
   // @ts-expect-error -- A Git inspection takes a resolver-issued program.
-  inspectGit("git", "/", []);
+  void inspectGit("git", "/", []);
   // @ts-expect-error -- Input and discovery must use the same resolver.
-  inspectGitInput("git", "/", [], "");
+  void inspectGitInput("git", "/", [], "");
   // @ts-expect-error -- Only undefined requests unconfirmed discovery.
-  discoverGit("git", "/", "/", "registrations");
+  void discoverGit("git", "/", "/", "registrations");
   // @ts-expect-error -- A forge inspection takes a resolver-issued program.
   void inspectGithub("gh", [], 2000);
   // @ts-expect-error -- A remote inspection takes a resolver-issued program.
   void inspectRemote("git", "/", [], 2000);
   // @ts-expect-error -- A transport config inspection takes a resolver-issued program.
-  transportConfig("git", "/", []);
+  void transportConfig("git", "/", []);
   // @ts-expect-error -- A supervised child takes a resolver-issued program.
-  superviseNode("git", "", []);
+  void superviseNode("git", "", []);
   // @ts-expect-error -- A supervised identity check takes resolver-issued programs.
-  superviseIdentity(node, "git", "", []);
+  void superviseIdentity(node, "git", "", []);
   // @ts-expect-error -- The identity worker runtime also needs a handle.
-  superviseIdentity("node", node, "", []);
+  void superviseIdentity("node", node, "", []);
 }

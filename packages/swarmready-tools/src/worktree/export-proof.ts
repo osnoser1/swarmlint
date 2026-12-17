@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 
 import type { RepoEvidenceStore } from "../evidence/types.ts";
 import { isTimestamp } from "../shared/files.ts";
+import { outside } from "./git.ts";
 
 export type EvidenceAdapter = Pick<RepoEvidenceStore, "findRefs" | "verifyRef">;
 
@@ -61,7 +62,7 @@ export async function exported(
     // Passing headSha would switch to the commit index shared by other checkouts.
     const refs = await store.findRefs({ worktree, path, sha256 });
     if (!refs.length || expired()) return false;
-    const root = realpathSync(proof.root);
+    const root = await outside("real", proof.root);
     if (root === worktree || root.startsWith(worktree + "/")) return false;
     if (root === admin || root.startsWith(admin + "/")) return false;
     for (const ref of refs) {

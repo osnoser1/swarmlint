@@ -4,12 +4,12 @@ import { treeGate } from "../tree.ts";
 export const gate = treeGate(
   62,
   ["tracked-edits", "untracked-files"],
-  ({ git, target, command }) => {
+  async ({ git, target, command }) => {
     // Status refreshes stale stat data in memory with optional locks off.
     // Porcelain diff can still write the index under the same settings.
     let status: Buffer;
     try {
-      status = git(target, ["status", "--porcelain", "--untracked-files=all", "-z"]);
+      status = await git(target, ["status", "--porcelain", "--untracked-files=all", "-z"]);
     } catch (error) {
       // Git accepts a bare required key as true. Only query it for the failing driver.
       const driver =
@@ -18,14 +18,16 @@ export const gate = treeGate(
           : undefined;
       if (
         driver !== undefined &&
-        git(target, [
-          "config",
-          "--bool",
-          "--get",
-          "--default",
-          "false",
-          "filter." + driver + ".required",
-        ]).toString() === "true\n"
+        (
+          await git(target, [
+            "config",
+            "--bool",
+            "--get",
+            "--default",
+            "false",
+            "filter." + driver + ".required",
+          ])
+        ).toString() === "true\n"
       )
         throw new InvalidFilter("Required clean filter failed");
       throw error;

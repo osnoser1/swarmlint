@@ -1,4 +1,4 @@
-import { realpathSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 
 import { shellQuote, ToolError } from "../shared/output.ts";
 import type { Options, Context, Failure, Pass } from "./gate.ts";
@@ -9,6 +9,7 @@ import {
   checkoutCeiling,
   discoverGit,
   inspectGit,
+  outside,
   type DiscoveryQuery,
   type GitInspection,
 } from "./git.ts";
@@ -103,7 +104,7 @@ type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
 };
 
 export async function inventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
-  return withGitSelection(() => inspectInventory(options, runner));
+  return withGitSelection<Verdict[]>(() => inspectInventory(options, runner));
 }
 
 async function inspectInventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
@@ -116,26 +117,31 @@ async function inspectInventory(options: Options, runner?: GitInspection): Promi
   const gitRepo = "git -C " + shellQuote(repo);
   let entries: Registration[];
   let common: string;
+  let cwd: string;
   try {
-    entries = registrations(discover("registrations"));
+    entries = registrations(await discover("registrations"));
     // Keep the original bytes. The identity lookup compares physical paths.
-    const output = discover("common-dir");
+    const output = await discover("common-dir");
     if (output[output.length - 1] !== 10) throw new Error("Incomplete Git common directory");
-    common = utf8.decode(realpathSync.native(output.subarray(0, -1), { encoding: "buffer" }));
+    common = await outside("real", utf8.decode(output.subarray(0, -1)));
+    cwd = await outside("real", options.cwd);
   } catch {
     throw new ToolError(
       "WORKTREE_DISCOVERY",
-      "Could not read Git registrations.",
+      "Could not read Git registrations. Keep all checkouts.",
       gitRepo + " worktree list --porcelain",
     );
   }
-  const ownership = ownershipPass(options, entries.find((entry) => entry.head)?.head.length ?? 0);
+  const ownership = await ownershipPass(
+    options,
+    entries.find((entry) => entry.head)?.head.length ?? 0,
+  );
   const processes = processObservation(options.processes);
-  const effective = { ...options, cwd: realpathSync(options.cwd) };
-  if (program === undefined || !validPolicy(effective, git)) delete effective.defaultBranch;
+  const effective = { ...options, cwd };
+  if (program === undefined || !(await validPolicy(effective, git))) delete effective.defaultBranch;
   const retry = policyRetry(effective);
   const lookup = (data: string[]) => lookupIdentities(data, program ?? null);
-  const { targets, shared, identities } = resolveIdentities(
+  const { targets, shared, identities } = await resolveIdentities(
     entries,
     common,
     gitRepo,

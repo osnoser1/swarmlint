@@ -20,7 +20,7 @@ export interface Transport {
   stdout: Buffer;
   stderr: Buffer;
 }
-export type Lookup = (data: string[]) => Transport;
+export type Lookup = (data: string[]) => Transport | Promise<Transport>;
 // Only a candidate reaches verification. next names the command that shows
 // why a registration without a candidate failed the identity gate.
 export interface Candidate {
@@ -139,16 +139,19 @@ export function parseBatch(
   return { ok: false, open };
 }
 
-export function lookupIdentities(data: string[], git: ResolvedProgram | null): Transport {
+export async function lookupIdentities(
+  data: string[],
+  git: ResolvedProgram | null,
+): Promise<Transport> {
   const node = nodeProgram();
   if (node !== undefined && git !== null) {
-    const result = superviseIdentity(node, git, worker, data);
+    const result = await superviseIdentity(node, git, worker, data);
     return {
-      status: result.status,
-      signal: result.signal,
-      error: result.error,
-      stdout: result.stdout,
-      stderr: result.stderr,
+      status: 0,
+      signal: null,
+      error: undefined,
+      stdout: result,
+      stderr: Buffer.alloc(0),
     };
   }
   const empty = Buffer.alloc(0);
@@ -163,11 +166,11 @@ export function lookupIdentities(data: string[], git: ResolvedProgram | null): T
 
 // Classify every registration in listing order, in batches of at most 64
 // paths and 64 KiB of hex data. Stop at the first failure or unknown answer.
-export function classifyAll(
+export async function classifyAll(
   raw: readonly string[],
   common: string,
   lookup: Lookup,
-): { rows: Answer[]; failed: boolean; at: number | undefined } {
+): Promise<{ rows: Answer[]; failed: boolean; at: number | undefined }> {
   const classified: Answer[] = [];
   const root = Buffer.from(common).toString("hex");
   while (classified.length < raw.length) {
@@ -184,7 +187,7 @@ export function classifyAll(
     if (data.length === 1) return { rows: classified, failed: true, at: start };
     let batch: ReturnType<typeof parseBatch>;
     try {
-      batch = parseBatch(lookup(data), data.length - 1);
+      batch = parseBatch(await lookup(data), data.length - 1);
     } catch {
       return { rows: classified, failed: true, at: undefined };
     }
@@ -203,13 +206,13 @@ export function classifyAll(
 
 // The single consumer of classifier answers. Any unknown answer or failed
 // batch blocks every registration. A proven collision blocks its members.
-export function resolveIdentities(
+export async function resolveIdentities(
   entries: readonly Registration[],
   common: string,
   gitRepo: string,
   lookup: Lookup,
-): { targets: (string | undefined)[]; shared: boolean[]; identities: Identity[] } {
-  const result = classifyAll(
+): Promise<{ targets: (string | undefined)[]; shared: boolean[]; identities: Identity[] }> {
+  const result = await classifyAll(
     entries.map((entry) => entry.raw),
     common,
     lookup,

@@ -1,11 +1,10 @@
-import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { isTimestamp, readOptional } from "../shared/files.ts";
+import { isTimestamp } from "../shared/files.ts";
 import { shellQuote } from "../shared/output.ts";
 import type { Options, Context } from "./gate.ts";
 import { requireProgram, resolveProgram } from "./git-program.ts";
-import { observe } from "./git.ts";
+import { adapter, outside } from "./git.ts";
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
@@ -23,8 +22,8 @@ function text(value: unknown): value is string {
 function positive(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
-function read(path: string): unknown {
-  return JSON.parse(readOptional(path) ?? "") as unknown;
+async function read(path: string): Promise<unknown> {
+  return JSON.parse(await outside("record", path)) as unknown;
 }
 interface Claim {
   state: "active" | "unknown" | "clear";
@@ -33,7 +32,7 @@ interface Claim {
   branch?: string;
   pr?: { repo: string; head_sha: string };
 }
-function validClaim(value: unknown, length: number): value is Claim {
+async function validClaim(value: unknown, length: number) {
   if (
     !record(value) ||
     !text(value.owner_ref) ||
@@ -45,7 +44,7 @@ function validClaim(value: unknown, length: number): value is Claim {
   const [key] = keys;
   if (key === "path" || key === "admin_dir") {
     const path = value[key];
-    return text(path) && realpathSync(path) === path;
+    return text(path) && (await outside("real", path)) === path;
   }
   if (key === "branch") {
     if (!text(value.branch) || !value.branch.startsWith("refs/heads/")) return false;
@@ -76,7 +75,7 @@ function validClaim(value: unknown, length: number): value is Claim {
   );
 }
 
-function validate(data: unknown, repo: string, required: string[], length: number) {
+async function validate(data: unknown, repo: string, required: string[], length: number) {
   if (
     !record(data) ||
     data.repo !== repo ||
@@ -102,8 +101,8 @@ function validate(data: unknown, repo: string, required: string[], length: numbe
   if (!required.every((id) => ids.has(id))) return;
   const claims: Claim[] = [];
   for (const claim of data.claims) {
-    if (!validClaim(claim, length)) return;
-    claims.push(claim);
+    if (!(await validClaim(claim, length))) return;
+    claims.push(claim as Claim);
   }
   return { claims, observed: Date.parse(data.observed_at), until: Date.parse(data.valid_until) };
 }
@@ -116,7 +115,7 @@ export interface Ownership {
   ): "active" | "unknown" | "clear";
 }
 
-export function ownershipPass(options: Options, length: number): Ownership {
+export async function ownershipPass(options: Options, length: number): Promise<Ownership> {
   const { ownership } = options;
   if (ownership === "none") return { mode: "none", next: "", check: () => "clear" };
   let next = "swarmready help worktree";
@@ -124,7 +123,7 @@ export function ownershipPass(options: Options, length: number): Ownership {
   if (ownership === undefined) return unknown();
   try {
     next = "cat " + shellQuote(ownership);
-    const config = read(ownership);
+    const config = await read(ownership);
     if (!record(config)) return unknown();
     const { repo, requiredSources, maxAgeMs, command, file, timeoutMs } = config;
     if (
@@ -139,7 +138,7 @@ export function ownershipPass(options: Options, length: number): Ownership {
     if (text(file) && command === undefined) {
       const path = resolve(file);
       next = "cat " + shellQuote(path);
-      data = read(path);
+      data = await read(path);
     } else if (
       file === undefined &&
       Array.isArray(command) &&
@@ -149,10 +148,10 @@ export function ownershipPass(options: Options, length: number): Ownership {
     ) {
       const argv = command.map((arg) => (arg === "{repo-dir}" ? options.repo : arg));
       next = argv.map(shellQuote).join(" ");
-      const program = requireProgram(resolveProgram(argv[0] ?? ""));
-      data = JSON.parse(observe(program, argv.slice(1), timeoutMs).output) as unknown;
+      const program = requireProgram(await resolveProgram(argv[0] ?? ""));
+      data = await adapter(program, argv.slice(1), timeoutMs);
     } else return unknown();
-    const snapshot = validate(data, repo, requiredSources, length);
+    const snapshot = await validate(data, repo, requiredSources, length);
     if (!snapshot) return unknown();
     const { claims, observed, until } = snapshot;
     const clock = options.now ?? Date.now;

@@ -22,7 +22,9 @@ import { test, type TestContext } from "node:test";
 import { execFileSync, inspectGit, testGit } from "../test/worktree-process.ts";
 import { gates } from "./gates.generated.ts";
 import { gate as treeWalk } from "./gates/tree-walk.ts";
+import { outside } from "./git.ts";
 import { inventory } from "./inventory.ts";
+import { nestedMount, parseMounts } from "./mounts.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 function fixture(t: TestContext) {
@@ -177,8 +179,8 @@ void test("WL-registered-path-symlink", async (t) => {
   // Both spellings reach one physical checkout and one admin directory.
   const { classifyAll, lookupIdentities } = await import("./identity-batch.ts");
   const common = join(repo, ".git");
-  const { rows: spellings } = classifyAll([topic, target], common, (data) =>
-    lookupIdentities(data, testGit() ?? null),
+  const { rows: spellings } = await classifyAll([topic, target], common, async (data) =>
+    lookupIdentities(data, (await testGit()) ?? null),
   );
   assert.equal(spellings.length, 2);
   for (const row of spellings) assert.deepEqual(row, spellings[0]);
@@ -214,9 +216,9 @@ void test("WL-unreadable-git-identity", async (t) => {
     const results = await Promise.resolve(
       inventory(
         { repo, cwd: repo, processes: () => [], defaultBranch: "main", refs: [], patterns: [] },
-        (cwd, args) => {
+        async (cwd, args) => {
           if (cwd === topic && fault === "timeout") throw new Error("ETIMEDOUT");
-          const bytes = inspectGit(cwd, args);
+          const bytes = await inspectGit(cwd, args);
           return cwd === topic
             ? Buffer.from(bytes.toString().replace(git("rev-parse", "HEAD"), "0".repeat(40)))
             : bytes;
@@ -325,13 +327,13 @@ void test("WL-unreadable-git-identity checks pointer type and admin location bef
   } as const;
   renameSync(pointer, saved);
   symlinkSync(saved, pointer);
-  assert.equal(verified(entry, found, common, unexpected), false);
+  assert.equal(await verified(entry, found, common, unexpected), false);
   rmSync(pointer);
   const outside = join(root, "outside");
   mkdirSync(outside);
   writeFileSync(join(outside, "gitdir"), pointer + "\n");
   writeFileSync(pointer, "gitdir: " + outside + "\n");
-  assert.equal(verified(entry, found, common, unexpected), false);
+  assert.equal(await verified(entry, found, common, unexpected), false);
   // Even when the candidate names it, an admin outside common/worktrees fails.
   const { dev: outsideDev, ino: outsideIno } = statSync(outside, { bigint: true });
   const elsewhere = {
@@ -340,7 +342,7 @@ void test("WL-unreadable-git-identity checks pointer type and admin location bef
     dev: String(outsideDev),
     ino: String(outsideIno),
   };
-  assert.equal(verified(entry, elsewhere, common, unexpected), false);
+  assert.equal(await verified(entry, elsewhere, common, unexpected), false);
 });
 
 void test("WL-unreadable-git-identity verifies the admin the classifier found", async (t) => {
@@ -353,9 +355,12 @@ void test("WL-unreadable-git-identity verifies the admin the classifier found", 
   const admin = join(common, "worktrees", "child");
   const { dev, ino } = statSync(admin, { bigint: true });
   const found = { target: topic, admin, dev: String(dev), ino: String(ino) };
-  assert.equal(verified(entry, found, common, inspectGit), admin);
+  assert.equal(await verified(entry, found, common, inspectGit), admin);
   // Another path to the same directory, as through a mount alias.
-  assert.equal(verified(entry, { ...found, admin: admin + "-alias" }, common, inspectGit), false);
+  assert.equal(
+    await verified(entry, { ...found, admin: admin + "-alias" }, common, inspectGit),
+    false,
+  );
   // A back-pointer must keep the registered spelling, or resolve to this checkout.
   const back = join(admin, "gitdir");
   const saved = readFileSync(back);
@@ -365,14 +370,14 @@ void test("WL-unreadable-git-identity verifies the admin the classifier found", 
   writeFileSync(join(root, "other", ".git"), "gitdir: " + admin + "\n");
   for (const record of [join(alias, ".git"), "../../../../other/.git"]) {
     writeFileSync(back, record + "\n");
-    assert.equal(verified(entry, found, common, inspectGit), false, record);
+    assert.equal(await verified(entry, found, common, inspectGit), false, record);
   }
   writeFileSync(back, saved);
-  assert.equal(verified(entry, found, common, inspectGit), admin);
+  assert.equal(await verified(entry, found, common, inspectGit), admin);
   // A directory replaced at the same path after classification.
   renameSync(admin, admin + ".old");
   cpSync(admin + ".old", admin, { recursive: true });
-  assert.equal(verified(entry, found, common, inspectGit), false);
+  assert.equal(await verified(entry, found, common, inspectGit), false);
 });
 
 void test("WL-unreadable-git-identity reads a complete listing and reserves every name", async () => {
@@ -458,7 +463,7 @@ void test("WL-unreadable-git-identity fails discovery when the listing loses one
   const other = join(root, "other");
   git("worktree", "add", "--detach", other);
   git("worktree", "lock", "--reason", "kept\nfor review", other);
-  const bytes = inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]);
+  const bytes = await inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]);
   const paths = registrations(bytes).map((entry) => entry.raw);
   assert.equal(paths.length, 3);
   // No single lost NUL drops or merges a registration.
@@ -479,16 +484,16 @@ void test("WL-unreadable-git-identity fails discovery when the listing loses one
     defaultBranch: "main",
     refs: [],
     patterns: [],
-    identityLookup: (data: string[]) => {
+    identityLookup: async (data: string[]) => {
       lookups++;
-      return lookupIdentities(data, testGit() ?? null);
+      return lookupIdentities(data, (await testGit()) ?? null);
     },
   };
   await inventory(options);
   assert.equal(lookups, 1);
   // The lost NUL before other's record would hide other inside the topic record.
-  const lost = (cwd: string, args: string[]) => {
-    const result = inspectGit(cwd, args);
+  const lost = async (cwd: string, args: string[]) => {
+    const result = await inspectGit(cwd, args);
     if (args[0] !== "worktree") return result;
     const listing = result.toString("latin1");
     const record = "\0\0worktree " + other + "\0";
@@ -541,8 +546,8 @@ void test("WL-unreadable-git-identity bounds Git discovery in each checkout", as
   rmSync(join(topic, ".git"));
   writeFileSync(join(root, "harness", ".git"), "gitdir: " + admin + "\n");
   const query = ["rev-parse", "--absolute-git-dir"];
-  assert.equal(inspectGit(topic, query).toString().trim(), admin);
-  assert.throws(() => inspectGit(topic, query, checkoutCeiling(topic)));
+  assert.equal((await inspectGit(topic, query)).toString().trim(), admin);
+  await assert.rejects(() => inspectGit(topic, query, checkoutCeiling(topic)));
   assert.equal(checkoutCeiling("/a/b"), "/a");
   for (const path of ["/", "relative/b", "/a:b/c"]) assert.throws(() => checkoutCeiling(path));
 });
@@ -614,3 +619,45 @@ void test("WL-nested-repository tree walk sees the physical path of an aliased r
     gates.splice(0, gates.length, ...previous);
   }
 });
+
+void test("WL-stalled-fuse realpath rejects non-UTF8 link targets", async (t) => {
+  const { root } = fixture(t);
+  const raw = Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]);
+  mkdirSync(raw);
+  const link = join(root, "link");
+  symlinkSync(raw, link);
+  await assert.rejects(outside("real", link));
+});
+
+void test(
+  "WL-stalled-fuse nested mount errors keep and sibling prefixes pass",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const { repo, topic } = fixture(t);
+    const rows = await inventory({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      processes: () => ({
+        paths: [],
+        complete: false,
+        match() {
+          throw new Error("mountinfo");
+        },
+      }),
+    });
+    assert.equal(rows.find((row) => row.path === topic)?.reason, "unknown-checkout-process");
+    const check = (point: string) =>
+      nestedMount(
+        parseMounts("1 0 8:1 / " + point + " rw - ext4 /dev/sda rw\n"),
+        "/repo",
+        "/admin",
+      );
+    assert.equal(check("/repo2"), undefined);
+    assert.equal(check("/admin-copy"), undefined);
+    assert.equal(check("/repo/sub"), "/repo/sub");
+    assert.equal(check("/admin"), "/admin");
+  },
+);

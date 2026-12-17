@@ -20,7 +20,7 @@ import os, select, subprocess, sys
 from pathlib import Path
 shape, *cli = sys.argv[1:]
 base = Path.cwd()
-remote = base / "remote"
+remote = base / "first/cache" if shape == "nested" else base / "remote"
 view = base / "view"
 def serve():
     import ctypes, struct
@@ -73,8 +73,7 @@ def serve():
 if os.environ.get("SERVER"):
     serve()
     os._exit(0)
-for path in (remote, view):
-    path.mkdir()
+
 
 def git(*args):
     subprocess.run(["git", *args], check=True, stdout=subprocess.DEVNULL)
@@ -83,12 +82,18 @@ git("-C", "repo", "-c", "user.name=T", "-c", "user.email=test@localhost", "commi
 for name in ("first", "second"):
     git("-C", "repo", "worktree", "add", "-q", "--detach", str(base / name))
 
+for path in (remote, view):
+    path.mkdir()
+if shape == "nested": (base / "repo/.git/info/exclude").write_text("cache/\n")
 cmd = [sys.executable, "-I", __file__, *sys.argv[1:]]
 if shape == "foreign bindfs":
     cmd = ["unshare", "-m", "--propagation", "private", *cmd]
 server = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, SERVER="1"))
 try:
     assert select.select([server.stdout], [], [], 5)[0] and server.stdout.readline() == b"ready\n"
+    if shape == "alternates": (base / "repo/.git/objects/info/alternates").write_text(str(remote / "objects") + "\n")
+    if shape == "include":
+        with open(base / "repo/.git/config", "a") as config: config.write("\n[include]\n path = " + str(remote / "extra") + "\n")
     if shape == "TMPDIR": os.environ["TMPDIR"] = str(remote)
     held, inherited = os.pipe()
     child = subprocess.Popen([*cli, "worktree", "inventory", "--default-branch", "main",
@@ -96,6 +101,18 @@ try:
         pass_fds=(inherited,))
     os.close(inherited)
     out, err = child.communicate(timeout=5)
+    if shape == "nested":
+        assert child.returncode == 0 and not err, (out, err)
+        assert select.select([held], [], [], 1)[0] and os.read(held, 1) == b""
+        sys.stdout.buffer.write(out)
+        sys.exit(0)
+    if shape in ("alternates", "include"):
+        if shape == "include": assert child.returncode != 0 and b"Keep" in err, (out, err)
+        else: assert child.returncode == 0 and err == b"", (out, err)
+        assert select.select([held], [], [], 1)[0] and os.read(held, 1) == b""
+        assert select.select([server.stdout], [], [], 0)[0] and server.stdout.readline().startswith(b"blocked")
+        sys.stdout.buffer.write(out + err)
+        sys.exit(0)
     assert err == b"", err
     assert child.returncode == 0
     # The blocked helper must not hold a descriptor that the CLI inherited.
@@ -124,6 +141,9 @@ finally:
         child.wait()
 `;
 for (const shape of [
+  "nested",
+  "alternates",
+  "include",
   "TMPDIR",
   "no allow_other",
   "path source",
@@ -183,6 +203,31 @@ for (const shape of [
         },
       );
       assert.equal(result.status, 0, result.stderr);
+      if (shape === "nested") {
+        assert.ok(
+          result.stdout.includes(
+            command.length === 1 ? "keep first unreadable-git-identity" : "keep first nested-mount",
+          ),
+          result.stdout,
+        );
+        return;
+      }
+      if (shape === "alternates") {
+        for (const name of ["first", "second"])
+          assert.ok(
+            result.stdout.includes(
+              "keep " +
+                name +
+                (command.length === 1 ? " unreadable-git-identity" : " unverified-policy"),
+            ),
+            result.stdout,
+          );
+        return;
+      }
+      if (shape === "include") {
+        assert.match(result.stdout, /WORKTREE_DISCOVERY.*Keep/u);
+        return;
+      }
       assert.match(result.stdout, /Process scan failed or exceeded 2000 ms/u);
       for (const name of ["first", "second"])
         assert.ok(

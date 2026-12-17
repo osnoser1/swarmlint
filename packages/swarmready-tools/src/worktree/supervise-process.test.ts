@@ -47,7 +47,7 @@ void test(
       }
       console.log(JSON.stringify(inherited.filter(open)));
     `;
-    const result = await superviseProcess(requireProgram(resolveProgram("/bin/bash")), [
+    const result = await superviseProcess(requireProgram(await resolveProgram("/bin/bash")), [
       "-c",
       'exec 142>&1 145>&1; exec "$@"',
       "scan",

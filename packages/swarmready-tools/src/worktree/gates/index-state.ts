@@ -9,10 +9,12 @@ import { treeGate } from "../tree.ts";
 export const gate = treeGate(
   61,
   ["hidden-index-edits", "nested-repository"],
-  ({ git, program, admin, target, command, treeConfig }) => {
+  async ({ git, program, admin, target, command, treeConfig }) => {
     // Read stored bits before sparse checkout clears skip-worktree for present files.
     const entries = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-      .decode(git(target, ["-c", "core.sparseCheckout=false", "ls-files", "-v", "--stage", "-z"]))
+      .decode(
+        await git(target, ["-c", "core.sparseCheckout=false", "ls-files", "-v", "--stage", "-z"]),
+      )
       .split("\0");
     const hidden = {
       reason: "hidden-index-edits",
@@ -39,12 +41,14 @@ export const gate = treeGate(
     const input = [...included, ...skipped, ""].join("\0");
     const expected = Buffer.from(included.map((name) => name + "\0").join(""));
     if (
-      !inspectGitInput(
-        requireProgram(program),
-        target,
-        [...treeConfig.overrides, "sparse-checkout", "check-rules", "-z"],
-        input,
-        checkoutCeiling(target),
+      !(
+        await inspectGitInput(
+          requireProgram(program),
+          target,
+          [...treeConfig.overrides, "sparse-checkout", "check-rules", "-z"],
+          input,
+          checkoutCeiling(target),
+        )
       ).equals(expected)
     )
       return hidden;

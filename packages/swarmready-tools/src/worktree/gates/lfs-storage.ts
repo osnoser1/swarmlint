@@ -1,25 +1,18 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, resolve, sep } from "node:path";
+import { resolve, sep } from "node:path";
 
+import { outside } from "../git.ts";
 import { treeGate } from "../tree.ts";
-
-// A store may not exist yet. Resolve aliases in the existing prefix.
-function canonical(path: string): string {
-  let parent = path;
-  const tail: string[] = [];
-  while (!lstatSync(parent, { throwIfNoEntry: false })) {
-    tail.unshift(basename(parent));
-    parent = dirname(parent);
-  }
-  return resolve(realpathSync(parent), ...tail);
-}
 
 export const gate = treeGate(
   63,
   ["lfs-storage-in-checkout"],
-  ({ treeConfig, target, admin, common, command }) => {
+  async ({ treeConfig, target, admin, common, command }, pass) => {
     const path = treeConfig.storage;
-    const store = canonical(resolve(common, path || "lfs"));
+    const key = resolve(common, path || "lfs");
+    const cache = (pass.storage ??= new Map<string, Promise<string>>());
+    const pending = cache.get(key) ?? outside("storage", key);
+    cache.set(key, pending);
+    const store = await pending;
     if ([target, admin].some((root) => store === root || store.startsWith(root + sep)))
       return { reason: "lfs-storage-in-checkout", next: command + " lfs env" };
     return undefined;

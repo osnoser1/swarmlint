@@ -357,8 +357,8 @@ void test(unknown + "foreign PR at the same commit does not match", async () => 
 void test(unknown + "snapshot expires between candidates", async () => {
   await inspect({ observed_at: stamp(0) });
   let time = now;
-  const pass = ownershipPass({ ...options, now: () => time }, head.length);
-  const [entry] = registrations(inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]));
+  const pass = await ownershipPass({ ...options, now: () => time }, head.length);
+  const [entry] = registrations(await inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]));
   assert.ok(entry);
   assert.equal(pass.check({ entry, target: topic, admin: undefined }), "clear");
   time += 1000;
@@ -460,7 +460,7 @@ for (const kind of ["ignores SIGTERM", "grandchild holds stdout"])
     const script =
       kind === "ignores SIGTERM"
         ? child
-        : "require('node:child_process').spawn(process.execPath,['-e',process.argv[2],process.argv[1]],{stdio:'inherit'}).unref()";
+        : "require('node:child_process').spawn(process.execPath,['-e',process.argv[2],process.argv[1]],{stdio:'inherit'}).unref(); require('node:fs').writeFileSync(process.argv[1],'started')";
     const command = [process.execPath, "-e", script, marker, child];
     const row = candidate(await inspect({}, {}, { command, timeoutMs: 1000, file: undefined }));
     assert.equal(row.reason, "unknown-orchestration-owner");
@@ -541,8 +541,8 @@ void test(unknown + "invalid policy points to the configuration", async () => {
 });
 void test(unknown + "admin claim without verified admin identity", async () => {
   await inspect({ claims: [{ ...active, admin_dir: admin(topic) }] });
-  const pass = ownershipPass(options, head.length);
-  const [entry] = registrations(inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]));
+  const pass = await ownershipPass(options, head.length);
+  const [entry] = registrations(await inspectGit(repo, ["worktree", "list", "--porcelain", "-z"]));
   assert.ok(entry);
   assert.equal(pass.check({ entry, target: topic, admin: undefined }), "unknown");
 });
@@ -1058,27 +1058,30 @@ void test(busy + "failed launch preserves the deadline reason through inventory"
 });
 
 // The supervisor itself must exit while the descendant still holds stdout.
-void test(busy + "superviseProcess does not wait for descendants that keep the result pipe", () => {
-  const source = `
+void test(
+  busy + "superviseProcess does not wait for descendants that keep the result pipe",
+  async () => {
+    const source = `
     const { superviseProcess } = await import(process.argv[1]);
     const { shellProgram } = await import(new URL("./git-program.ts", process.argv[1]));
     const result = await superviseProcess(shellProgram(), ["-c", "echo done; sleep 5 &"], 300);
     if (result !== undefined) process.exitCode = 1;
   `;
-  const child = childProcess.spawnSync(
-    process.execPath,
-    ["-e", source, new URL("./supervise-process.ts", import.meta.url).href],
-    { timeout: 3000, encoding: "utf8" },
-  );
-  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
-});
+    const child = childProcess.spawnSync(
+      process.execPath,
+      ["-e", source, new URL("./supervise-process.ts", import.meta.url).href],
+      { timeout: 3000, encoding: "utf8" },
+    );
+    assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+  },
+);
 
-void test(unknown + "producer resolution rejects cwd-dependent commands", () => {
-  assert.equal(resolveProgram("./producer", "/bin"), undefined);
-  assert.equal(resolveProgram("sh", ":/bin"), undefined);
-  assert.equal(resolveProgram("sh", ".:/bin"), undefined);
-  assert.equal(programPath(requireProgram(resolveProgram("sh", "/bin:."))), "/bin/sh");
-  assert.equal(programPath(requireProgram(resolveProgram("/bin/sh", "."))), "/bin/sh");
+void test(unknown + "producer resolution rejects cwd-dependent commands", async () => {
+  assert.equal(await resolveProgram("./producer", "/bin"), undefined);
+  assert.equal(await resolveProgram("sh", ":/bin"), undefined);
+  assert.equal(await resolveProgram("sh", ".:/bin"), undefined);
+  assert.equal(programPath(requireProgram(await resolveProgram("sh", "/bin:."))), "/bin/sh");
+  assert.equal(programPath(requireProgram(await resolveProgram("/bin/sh", "."))), "/bin/sh");
 });
 
 void test(busy + "malformed scan arguments give one usage line", () => {

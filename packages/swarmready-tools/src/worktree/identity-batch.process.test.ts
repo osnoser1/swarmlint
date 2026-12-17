@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -30,7 +29,7 @@ import type { Registration } from "./registrations.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const hex = (path: string | Buffer) => Buffer.from(path).toString("hex");
-const program = programPath(requireProgram(testGit()));
+const program = programPath(requireProgram(await testGit()));
 
 // Checkout a reaches checkout b's admin through a .git symlink to b's gitfile.
 function fixture(t: TestContext) {
@@ -436,10 +435,10 @@ void test("WL-unreadable-git-identity classifier confirms the admin with Git", (
   assert.ok(!late.calls.some((entry) => entry.name === "spawnSync"));
 });
 
-void test("WL-unreadable-git-identity classifier answers for each pointer shape", (t) => {
+void test("WL-unreadable-git-identity classifier answers for each pointer shape", async (t) => {
   const { root, repo, a, b, admin, common, git } = fixture(t);
-  const run = (path: string | Buffer) => {
-    const result = lookupIdentities([hex(common), hex(path)], testGit() ?? null);
+  const run = async (path: string | Buffer) => {
+    const result = await lookupIdentities([hex(common), hex(path)], (await testGit()) ?? null);
     assert.equal(result.status, 0, result.stderr.toString());
     const parsed = parseBatch(result, 1);
     assert.ok(parsed.ok);
@@ -450,94 +449,94 @@ void test("WL-unreadable-git-identity classifier answers for each pointer shape"
     fs.rmSync(pointer, { recursive: true, force: true });
     fs.writeFileSync(pointer, content);
   };
-  const found = (path: string, target: string, admin: string) => {
-    const row = run(path);
+  const found = async (path: string, target: string, admin: string) => {
+    const row = await run(path);
     assert.equal(row?.kind, "found", path);
     assert.equal(row.target, target);
     assert.equal(row.admin, admin);
   };
-  const unknown = (label: string) =>
-    assert.deepEqual(run(a), { kind: "unknown", target: a }, label);
-  found(a, a, admin);
-  found(repo, repo, common);
+  const unknown = async (label: string) =>
+    assert.deepEqual(await run(a), { kind: "unknown", target: a }, label);
+  await found(a, a, admin);
+  await found(repo, repo, common);
   set("gitdir: ../b/../repo/.git/worktrees/b\n");
-  found(a, a, admin);
+  await found(a, a, admin);
   set(
     Buffer.concat([
       Buffer.from("gitdir: " + admin),
       Buffer.alloc((1 << 20) - admin.length - 8, 13),
     ]),
   );
-  found(a, a, admin);
+  await found(a, a, admin);
   set(
     Buffer.concat([
       Buffer.from("gitdir: " + admin),
       Buffer.alloc((1 << 20) - admin.length - 7, 10),
     ]),
   );
-  unknown("pointer over 1 MiB");
+  await unknown("pointer over 1 MiB");
   set("");
-  unknown("empty pointer");
+  await unknown("empty pointer");
   set("gitdir: \0" + admin + "\n");
-  unknown("empty path before NUL");
+  await unknown("empty path before NUL");
   set("gitdir:" + admin + "\n");
-  unknown("prefix without space");
+  await unknown("prefix without space");
   set("GITDIR: " + admin + "\n");
-  unknown("uppercase prefix");
+  await unknown("uppercase prefix");
   set("gitdir: " + admin + "\n\0");
-  unknown("newline kept before NUL");
+  await unknown("newline kept before NUL");
   set(Buffer.concat([Buffer.from("gitdir: " + root + "/"), Buffer.from([255])]));
   fs.symlinkSync(admin, Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]));
   // A lossy decoding would name another admin directory.
   fs.symlinkSync(join(common, "worktrees", "a"), root + "/\ufffd");
-  unknown("non-UTF-8 pointer value");
+  await unknown("non-UTF-8 pointer value");
   set("gitdir: " + join(root, "elsewhere") + "\n");
-  unknown("dangling pointer");
+  await unknown("dangling pointer");
   fs.mkdirSync(join(root, "elsewhere"));
   fs.writeFileSync(join(root, "elsewhere", "HEAD"), "ref: refs/heads/main\n");
-  unknown("admin outside the common directory");
+  await unknown("admin outside the common directory");
   set("gitdir: " + join(common, "worktrees") + "\n");
-  unknown("worktrees directory itself");
+  await unknown("worktrees directory itself");
   fs.mkdirSync(join(admin, "nested"));
   fs.writeFileSync(join(admin, "nested", "HEAD"), "ref: refs/heads/main\n");
   set("gitdir: " + join(admin, "nested") + "\n");
-  unknown("admin below a worktree admin");
+  await unknown("admin below a worktree admin");
   fs.rmSync(pointer);
   fs.mkdirSync(pointer);
-  unknown("empty directory pointer");
+  await unknown("empty directory pointer");
   fs.rmSync(pointer, { recursive: true });
   execFileSync("mkfifo", [pointer]);
-  unknown("FIFO pointer");
+  await unknown("FIFO pointer");
   fs.rmSync(pointer);
   fs.symlinkSync("/dev/null", pointer);
-  unknown("device pointer");
+  await unknown("device pointer");
   fs.rmSync(pointer);
   fs.symlinkSync(join(root, "nowhere"), pointer);
-  unknown("dangling pointer link");
+  await unknown("dangling pointer link");
   fs.rmSync(pointer);
   fs.symlinkSync(join(b, ".git"), pointer);
   const head = join(admin, "HEAD");
   const saved = fs.readFileSync(head);
   fs.rmSync(head);
   execFileSync("mkfifo", [head]);
-  unknown("FIFO HEAD");
+  await unknown("FIFO HEAD");
   fs.rmSync(head);
   fs.writeFileSync(join(root, "HEAD"), saved);
   fs.symlinkSync(join(root, "HEAD"), head);
-  unknown("HEAD symlink");
+  await unknown("HEAD symlink");
   fs.rmSync(head);
   fs.writeFileSync(head, "");
-  unknown("empty HEAD");
+  await unknown("empty HEAD");
   fs.rmSync(head);
   fs.writeFileSync(head, saved);
-  found(a, a, admin);
+  await found(a, a, admin);
   // A dangling registered path is present: its failed stat proves nothing.
   const link = join(root, "link");
   fs.symlinkSync(join(root, "nowhere"), link);
-  assert.deepEqual(run(link), { kind: "unknown", target: undefined });
+  assert.deepEqual(await run(link), { kind: "unknown", target: undefined });
   fs.writeFileSync(join(root, "file"), "");
-  assert.deepEqual(run(join(root, "file")), { kind: "unknown", target: undefined });
-  assert.deepEqual(run(join(root, "nowhere")), {
+  assert.deepEqual(await run(join(root, "file")), { kind: "unknown", target: undefined });
+  assert.deepEqual(await run(join(root, "nowhere")), {
     kind: "absent",
     site: "ROOT",
     cause: "ENOENT",
@@ -547,25 +546,29 @@ void test("WL-unreadable-git-identity classifier answers for each pointer shape"
   // Git looks for a repository above a checkout without .git: a HEAD, a .git
   // entry or a .git link, even a dangling one, makes absence unknown.
   const nothing = { kind: "unknown", target: b };
-  assert.deepEqual(run(b), nothing, "HEAD left above the checkout");
+  assert.deepEqual(await run(b), nothing, "HEAD left above the checkout");
   fs.rmSync(join(root, "HEAD"));
   const absent = { kind: "absent", site: "DOT", cause: "ENOENT", target: b };
-  assert.deepEqual(run(b), absent);
+  assert.deepEqual(await run(b), absent);
   fs.writeFileSync(join(b, "HEAD"), saved);
-  assert.deepEqual(run(b), nothing, "HEAD in the checkout");
+  assert.deepEqual(await run(b), nothing, "HEAD in the checkout");
   fs.rmSync(join(b, "HEAD"));
   fs.writeFileSync(join(root, ".git"), "gitdir: " + admin + "\n");
-  assert.deepEqual(run(b), nothing, "pointer copy above the checkout");
+  assert.deepEqual(await run(b), nothing, "pointer copy above the checkout");
   fs.rmSync(join(root, ".git"));
   fs.symlinkSync(join(root, "nowhere"), join(root, ".git"));
-  assert.deepEqual(run(b), nothing, "dangling .git link above the checkout");
+  assert.deepEqual(await run(b), nothing, "dangling .git link above the checkout");
   fs.rmSync(join(root, ".git"));
   // An ancestor of the registered spelling counts too.
   fs.mkdirSync(join(root, "alias"));
   fs.symlinkSync(b, join(root, "alias", "b"));
   fs.writeFileSync(join(root, "alias", ".git"), "gitdir: " + admin + "\n");
-  assert.deepEqual(run(join(root, "alias", "b")), nothing, "pointer above the registered path");
-  assert.deepEqual(run(b), absent);
+  assert.deepEqual(
+    await run(join(root, "alias", "b")),
+    nothing,
+    "pointer above the registered path",
+  );
+  assert.deepEqual(await run(b), absent);
   assert.ok(git("worktree", "list").includes(b));
 });
 
@@ -624,7 +627,7 @@ void test("WL-unreadable-git-identity rejects forbidden entries before asking Gi
     ],
   ];
   for (const [name, prepare] of cases) {
-    await t.test(name, (t) => {
+    await t.test(name, async (t) => {
       const paths = fixture(t);
       const { repo, common, a, b, admin } = paths;
       const own = join(common, "worktrees/a");
@@ -657,7 +660,7 @@ void test("WL-unreadable-git-identity rejects forbidden entries before asking Gi
       assert.ok(parsed.ok);
       assert.equal(parsed.rows[0]?.kind, "found");
       assert.deepEqual(parsed.rows[1], { kind: "unknown", target: a });
-      const { identities } = resolveIdentities(
+      const { identities } = await resolveIdentities(
         [registration(b), registration(a)],
         common,
         "git -C " + shellQuote(repo),
@@ -671,12 +674,15 @@ void test("WL-unreadable-git-identity rejects forbidden entries before asking Gi
   }
 });
 
-void test("WL-non-utf8-registration resolves a relative gitfile from a UTF-8 checkout", (t) => {
+void test("WL-non-utf8-registration resolves a relative gitfile from a UTF-8 checkout", async (t) => {
   const { root, b, common, admin } = fixture(t);
   const target = join(root, "café");
   fs.renameSync(b, target);
   fs.writeFileSync(join(target, ".git"), "gitdir: ../repo/.git/worktrees/b\n");
-  const result = parseBatch(lookupIdentities([hex(common), hex(target)], testGit() ?? null), 1);
+  const result = parseBatch(
+    await lookupIdentities([hex(common), hex(target)], (await testGit()) ?? null),
+    1,
+  );
   assert.ok(result.ok);
   const row = result.rows[0];
   assert.equal(row?.kind, "found");
@@ -684,14 +690,17 @@ void test("WL-non-utf8-registration resolves a relative gitfile from a UTF-8 che
   assert.equal(row.admin, admin);
 });
 
-void test("WL-unreadable-git-identity preserves the newline in a pointer before NUL", (t) => {
+void test("WL-unreadable-git-identity preserves the newline in a pointer before NUL", async (t) => {
   const { root, a, common, admin } = fixture(t);
   const alias = join(root, "admin\n");
   fs.symlinkSync(admin, alias);
   const dot = join(a, ".git");
   fs.rmSync(dot);
   fs.writeFileSync(dot, "gitdir: " + alias + "\0");
-  const result = parseBatch(lookupIdentities([hex(common), hex(a)], testGit() ?? null), 1);
+  const result = parseBatch(
+    await lookupIdentities([hex(common), hex(a)], (await testGit()) ?? null),
+    1,
+  );
   assert.ok(result.ok);
   const row = result.rows[0];
   assert.equal(row?.kind, "found");
@@ -840,11 +849,11 @@ const frame = (lines: string[]) =>
   lines.length +
   "\n";
 
-void test("WL-unreadable-git-identity batches by rows and argv bytes without truncation", () => {
+void test("WL-unreadable-git-identity batches by rows and argv bytes without truncation", async () => {
   const seen: string[][] = [];
   const paths = Array.from({ length: 130 }, (_, i) => "/w/" + i);
   const absent = lookups((data) => frame(data.slice(1).map(() => "ABSENT # ROOT ENOENT -")), seen);
-  const result = classifyAll(paths, "/r/.git", absent);
+  const result = await classifyAll(paths, "/r/.git", absent);
   assert.equal(result.failed, false);
   assert.equal(result.rows.length, 130);
   assert.deepEqual(
@@ -856,7 +865,7 @@ void test("WL-unreadable-git-identity batches by rows and argv bytes without tru
   // 64 KiB of hex data per batch, including the common directory.
   seen.length = 0;
   const long = Array.from({ length: 6 }, (_, i) => "/" + String(i).repeat(9000));
-  assert.equal(classifyAll(long, "/r/.git", absent).failed, false);
+  assert.equal((await classifyAll(long, "/r/.git", absent)).failed, false);
   assert.deepEqual(
     seen.map((data) => data.length - 1),
     [3, 3],
@@ -865,18 +874,18 @@ void test("WL-unreadable-git-identity batches by rows and argv bytes without tru
     assert.ok(data.reduce((sum, value) => sum + value.length + 1, 0) <= 65536);
   // A path that cannot fit alone is unknown at its own position.
   seen.length = 0;
-  const huge = classifyAll(["/w/0", "/" + "x".repeat(33000), "/w/2"], "/r/.git", absent);
+  const huge = await classifyAll(["/w/0", "/" + "x".repeat(33000), "/w/2"], "/r/.git", absent);
   assert.deepEqual([huge.failed, huge.at, huge.rows.length, seen.length], [true, 1, 1, 1]);
   // Raw path bytes reach the worker unchanged.
   seen.length = 0;
-  classifyAll([Buffer.from([0x2f, 0xff, 0x0a]).toString("latin1")], "/r/.git", absent);
+  await classifyAll([Buffer.from([0x2f, 0xff, 0x0a]).toString("latin1")], "/r/.git", absent);
   assert.equal(seen[0]?.[1], "2fff0a");
 });
 
-void test("WL-unreadable-git-identity stops every batch after a failure", () => {
+void test("WL-unreadable-git-identity stops every batch after a failure", async () => {
   const paths = Array.from({ length: 70 }, (_, i) => "/w/" + i);
   const seen: string[][] = [];
-  const unknown = classifyAll(
+  const unknown = await classifyAll(
     paths,
     "/r/.git",
     lookups(
@@ -887,7 +896,7 @@ void test("WL-unreadable-git-identity stops every batch after a failure", () => 
   assert.deepEqual([unknown.failed, unknown.at, seen.length], [true, 1, 1]);
   seen.length = 0;
   let batch = 0;
-  const second = classifyAll(paths, "/r/.git", (data) => {
+  const second = await classifyAll(paths, "/r/.git", (data) => {
     seen.push(data);
     batch++;
     if (batch === 1) return transport(frame(data.slice(1).map(() => "ABSENT # ROOT ENOENT -")));
@@ -897,7 +906,7 @@ void test("WL-unreadable-git-identity stops every batch after a failure", () => 
     });
   });
   assert.deepEqual([second.failed, second.at, second.rows.length, seen.length], [true, 65, 64, 2]);
-  const thrown = classifyAll(paths, "/r/.git", () => {
+  const thrown = await classifyAll(paths, "/r/.git", () => {
     throw new Error("E2BIG");
   });
   assert.deepEqual([thrown.failed, thrown.at, thrown.rows.length], [true, undefined, 0]);
@@ -940,7 +949,7 @@ const admin = (name: string, ino: string, dev = "7") => ({
   ino,
 });
 
-void test("WL-unreadable-git-identity blocks every member of a collision and nobody else", () => {
+void test("WL-unreadable-git-identity blocks every member of a collision and nobody else", async () => {
   const entries = ["/w/a", "/w/b", "/w/c", "/w/d", "/w/e", "/w/f"].map((path) =>
     registration(path),
   );
@@ -953,7 +962,7 @@ void test("WL-unreadable-git-identity blocks every member of a collision and nob
     { kind: "absent", site: "DOT", cause: "ENOENT", target: "/w/e" },
     { kind: "found", target: "/w/f", ...admin("f", "6") },
   ];
-  const { targets, shared, identities } = resolveIdentities(
+  const { targets, shared, identities } = await resolveIdentities(
     entries,
     "/r/.git",
     "git -C /r",
@@ -969,7 +978,7 @@ void test("WL-unreadable-git-identity blocks every member of a collision and nob
   for (const [index, identity] of identities.entries())
     assert.equal(identity.next, "git -C /w/" + "abcdef"[index] + " rev-parse --absolute-git-dir");
   // Two registrations with one physical checkout share it.
-  const same = resolveIdentities(
+  const same = await resolveIdentities(
     entries.slice(0, 2),
     "/r/.git",
     "git -C /r",
@@ -981,7 +990,7 @@ void test("WL-unreadable-git-identity blocks every member of a collision and nob
   assert.deepEqual(same.shared, [true, true]);
   assert.equal(same.identities[0]?.candidate, undefined);
   // One admin path seen with two identities was replaced between reads.
-  const replaced = resolveIdentities(
+  const replaced = await resolveIdentities(
     entries.slice(0, 3),
     "/r/.git",
     "git -C /r",
@@ -997,7 +1006,7 @@ void test("WL-unreadable-git-identity blocks every member of a collision and nob
   );
 });
 
-void test("WL-unreadable-git-identity names the failed lookup for every registration", () => {
+void test("WL-unreadable-git-identity names the failed lookup for every registration", async () => {
   const entries = [registration("/w/a"), registration("/w/b\xff", false), registration("/w/c")];
   const unknownAt = (index: number) =>
     resolveIdentities(entries, "/r/.git", "git -C /r", (data) =>
@@ -1013,13 +1022,13 @@ void test("WL-unreadable-git-identity names the failed lookup for every registra
         ),
       ),
     );
-  for (const identity of unknownAt(0).identities) {
+  for (const identity of (await unknownAt(0)).identities) {
     assert.equal(identity.candidate, undefined);
     assert.equal(identity.next, "git -C /w/a rev-parse --absolute-git-dir");
   }
-  for (const identity of unknownAt(1).identities)
+  for (const identity of (await unknownAt(1)).identities)
     assert.equal(identity.next, "git -C /r worktree list --porcelain -z | od -An -tx1");
-  const lost = resolveIdentities(entries, "/r/.git", "git -C /r", () => transport(""));
+  const lost = await resolveIdentities(entries, "/r/.git", "git -C /r", () => transport(""));
   for (const identity of lost.identities) {
     assert.equal(identity.candidate, undefined);
     assert.equal(identity.next, "git -C /r worktree list --porcelain");
@@ -1027,7 +1036,7 @@ void test("WL-unreadable-git-identity names the failed lookup for every registra
   assert.deepEqual(lost.targets, [undefined, undefined, undefined]);
 });
 
-void test("WL-unreadable-git-identity keeps every registration without a Node runtime", (t) => {
+void test("WL-unreadable-git-identity keeps every registration without a Node runtime", async (t) => {
   const real = process.execPath;
   t.after(() => {
     process.execPath = real;
@@ -1037,12 +1046,12 @@ void test("WL-unreadable-git-identity keeps every registration without a Node ru
   const executable = join(runtime, "swarmready");
   fs.symlinkSync(real, executable);
   process.execPath = executable;
-  const result = lookupIdentities([hex("/r/.git"), hex("/w/a")], testGit() ?? null);
+  const result = await lookupIdentities([hex("/r/.git"), hex("/w/a")], (await testGit()) ?? null);
   assert.match(String(result.error), /No Node runtime/u);
   assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
 });
 
-void test("WL-unreadable-git-identity keeps every registration without Git on PATH", (t) => {
+void test("WL-unreadable-git-identity keeps every registration without Git on PATH", async (t) => {
   const path = process.env.PATH;
   t.after(() => {
     if (path === undefined) delete process.env.PATH;
@@ -1053,21 +1062,22 @@ void test("WL-unreadable-git-identity keeps every registration without Git on PA
   t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
   fs.writeFileSync(join(bin, "git"), "#!/bin/sh\n", { mode: 0o755 });
   process.env.PATH = relative(process.cwd(), bin) + ":" + join(bin, "missing");
-  assert.equal(testGit(), undefined);
-  const result = lookupIdentities([hex("/r/.git"), hex("/w/a")], testGit() ?? null);
+  assert.equal(await testGit(), undefined);
+  const result = await lookupIdentities([hex("/r/.git"), hex("/w/a")], (await testGit()) ?? null);
   assert.match(String(result.error), /Unconfirmed Git executable/u);
   assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
 });
 
-void test("WL-unreadable-git-identity bounds a child that ignores SIGTERM", (t) => {
+void test("WL-unreadable-git-identity bounds a child that ignores SIGTERM", async (t) => {
   // The child would answer after four seconds, then never exit. The default
   // deadline is two seconds, and only the supervisor's SIGKILL ends it.
   const source =
-    'require("node:fs").writeSync(1, process.pid + "\\n"); process.on("SIGTERM", () => {}); process.stdout.on("error", () => {}); setTimeout(() => process.stdout.write("late\\n"), 4000); setInterval(() => {}, 1e6);';
-  // spawnSync returns only after the supervisor exits, so ETIMEDOUT with a
-  // reaped child shows the bound held without timing the call.
-  const result = superviseNode(requireProgram(nodeProgram()), source, []);
-  const pid = Number(result.stdout.toString().split("\n")[0]);
+    'require("node:fs").writeFileSync(process.argv[1], process.pid + "\\n"); process.on("SIGTERM", () => {}); process.stdout.on("error", () => {}); setTimeout(() => process.stdout.write("late\\n"), 4000); setInterval(() => {}, 1e6);';
+  const dir = fs.mkdtempSync(join(tmpdir(), "sr1-timeout-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const marker = join(dir, "pid");
+  await assert.rejects(superviseNode(requireProgram(nodeProgram()), source, [marker]), /deadline/u);
+  const pid = Number(fs.readFileSync(marker, "utf8"));
   assert.ok(pid > 1);
   // Never leave the child behind, even when an assertion below fails.
   t.after(() => {
@@ -1077,9 +1087,6 @@ void test("WL-unreadable-git-identity bounds a child that ignores SIGTERM", (t) 
       // Already gone.
     }
   });
-  assert.doesNotMatch(result.stdout.toString(), /late/u);
-  assert.equal((result.error as NodeJS.ErrnoException | undefined)?.code, "ETIMEDOUT");
-  assert.equal(result.status, 143);
   // The supervisor killed its own child. Wait for the kernel to reap it.
   // capability: the state check reads Linux procfs.
   if (process.platform !== "linux") return;
@@ -1097,49 +1104,16 @@ void test("WL-unreadable-git-identity bounds a child that ignores SIGTERM", (t) 
   assert.ok(state === "gone" || state === "Z" || state === "X", "child " + pid + " state " + state);
 });
 
-void test("WL-unreadable-git-identity delivers a stop requested before the supervisor has a PID", (t) => {
-  const spawnSync = childProcess.spawnSync;
-  const call = t.mock.method(
-    childProcess,
-    "spawnSync",
-    (file: string, args: string[], options: SpawnSyncOptions) => {
-      const script = args[1] ?? "";
-      assert.match(script, /^trap stop TERM$/mu);
-      return spawnSync(
-        file,
-        [
-          args[0] ?? "",
-          script.replace("trap stop TERM\n", "trap stop TERM\nstop\n"),
-          ...args.slice(2),
-        ],
-        options,
-      );
-    },
-  );
-  syncBuiltinESMExports();
-  try {
-    const result = superviseNode(requireProgram(nodeProgram()), "process.exit(17)", []);
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 143);
-  } finally {
-    call.mock.restore();
-    syncBuiltinESMExports();
-  }
-});
-
-void test("WL-unreadable-git-identity rejects a complete SR1 from a failed child", () => {
+void test("WL-unreadable-git-identity rejects a complete SR1 from a failed child", async () => {
   const output = "SR1 BEGIN 0\nSR1 ABSENT 0 ROOT ENOENT -\nSR1 END 1\n";
-  const result = superviseNode(
-    requireProgram(nodeProgram()),
-    "process.stdout.write(" + JSON.stringify(output) + "); process.exitCode = 17;",
-    [],
+  await assert.rejects(
+    superviseNode(
+      requireProgram(nodeProgram()),
+      "process.stdout.write(" + JSON.stringify(output) + "); process.exitCode=17;",
+      [],
+    ),
+    /failed/u,
   );
-  assert.equal(result.stdout.toString(), output);
-  assert.equal(result.status, 17);
-  assert.deepEqual(parseBatch({ ...result, error: result.error }, 1), {
-    ok: false,
-    open: undefined,
-  });
 });
 
 void test("WL-unreadable-git-identity child starts with an empty environment", (t) => {
@@ -1152,10 +1126,10 @@ void test("WL-unreadable-git-identity child starts with an empty environment", (
   const script = [
     "const { superviseNode } = await import(process.argv[1]);",
     'const { nodeProgram, requireProgram } = await import(new URL("git-program.ts", "file://" + process.argv[1]).href);',
-    "const result = superviseNode(requireProgram(nodeProgram()), " +
+    "const result = await superviseNode(requireProgram(nodeProgram()), " +
       JSON.stringify(source) +
       ', ["2f61", "-e"]);',
-    "process.stdout.write(result.stdout);",
+    "process.stdout.write(result);",
   ].join("\n");
   const output = execFileSync(
     process.execPath,
@@ -1278,10 +1252,10 @@ void test("WL-unreadable-git-identity matches the tool's Git or keeps every regi
         try {
           process.env.PATH = entries.join(":");
           fs.rmSync(log, { force: true });
-          const selectedProgram = testGit();
+          const selectedProgram = await testGit();
           if (selected === undefined) {
             const batch = parseBatch(
-              lookupIdentities([hex(common), hex(b)], selectedProgram ?? null),
+              await lookupIdentities([hex(common), hex(b)], selectedProgram ?? null),
               1,
             );
             assert.deepEqual(batch, { ok: false, open: undefined });
@@ -1308,14 +1282,16 @@ void test("WL-unreadable-git-identity matches the tool's Git or keeps every regi
             return;
           }
           assert.equal(
-            inspectGit(requireProgram(selectedProgram), b, [
-              "rev-parse",
-              "--absolute-git-dir",
-            ]).toString(),
+            (
+              await inspectGit(requireProgram(selectedProgram), b, [
+                "rev-parse",
+                "--absolute-git-dir",
+              ])
+            ).toString(),
             admin + "\n",
           );
           const batch = parseBatch(
-            lookupIdentities([hex(common), hex(b)], selectedProgram ?? null),
+            await lookupIdentities([hex(common), hex(b)], selectedProgram ?? null),
             1,
           );
           assert.ok(batch.ok && batch.rows[0]?.kind === "found");

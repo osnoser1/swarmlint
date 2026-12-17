@@ -1,6 +1,8 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { get } from "node:http";
 import { join } from "node:path";
+
+import { scanRealpath } from "./git.ts";
 
 export function runtimeSockets(env: NodeJS.ProcessEnv): string[] {
   const paths = ["/var/run/docker.sock", "/run/podman/podman.sock"];
@@ -130,7 +132,7 @@ function canonical(socket: string, value: unknown, kind: string) {
   if (typeof value !== "string" || !value.startsWith("/"))
     throw fail("container runtime socket " + socket + ": expected absolute " + kind + " path");
   try {
-    return realpathSync.native(value);
+    return scanRealpath(value);
   } catch (error) {
     const code = errorCode(error);
     throw fail(

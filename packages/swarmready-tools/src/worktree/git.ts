@@ -1,14 +1,17 @@
-import {
-  execFileSync,
-  spawn,
-  spawnSync,
-  type ChildProcess,
-  type SpawnSyncReturns,
-} from "node:child_process";
-import { dirname, isAbsolute } from "node:path";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 
+import { readOptional } from "../shared/files.ts";
 import { shellQuote } from "../shared/output.ts";
-import { inspectionPath, programPath, shellProgram, type ResolvedProgram } from "./git-program.ts";
+import {
+  inspectionPath,
+  scannerProgram,
+  programPath,
+  runtimeProgram,
+  shellProgram,
+  type ResolvedProgram,
+} from "./git-program.ts";
 
 const settings = [
   "--no-optional-locks",
@@ -81,7 +84,11 @@ function environment(readConfig: boolean, ceiling?: string) {
   };
 }
 
-export type GitInspection = (cwd: string, args: string[], ceiling?: string) => Buffer;
+export type GitInspection = (
+  cwd: string,
+  args: string[],
+  ceiling?: string,
+) => Buffer | Promise<Buffer>;
 export type RemoteLookup = (cwd: string, args: string[], timeout: number) => Promise<Buffer>;
 export type DiscoveryQuery = "registrations" | "common-dir";
 
@@ -91,7 +98,7 @@ export function inspectGit(
   cwd: string,
   args: string[],
   ceiling?: string,
-): Buffer {
+): Promise<Buffer> {
   return inspectGitInput(program, cwd, args, "", ceiling);
 }
 export function inspectGitInput(
@@ -100,17 +107,17 @@ export function inspectGitInput(
   args: string[],
   input: string,
   ceiling?: string,
-): Buffer {
+): Promise<Buffer> {
   return readGit(program, cwd, args, input, false, ceiling);
 }
 
-export function discoverGit(
+export async function discoverGit(
   program: ResolvedProgram | undefined,
   repo: string,
   caller: string,
   query: DiscoveryQuery,
   runner?: GitInspection,
-): Buffer {
+): Promise<Buffer> {
   const args =
     query === "registrations"
       ? ["worktree", "list", "--porcelain", "-z"]
@@ -122,15 +129,14 @@ export function discoverGit(
   return discoverUnconfirmed(caller, repo, args);
 }
 
-function discoverUnconfirmed(caller: string, repo: string, args: string[]): Buffer {
-  return execFileSync("git", [...settings, ...checkoutSettings, "-C", repo, ...args], {
-    cwd: caller,
-    timeout: 2000,
-    maxBuffer: limit,
-    input: "",
-    stdio: ["pipe", "pipe", "pipe"],
-    env: environment(false),
-  });
+function discoverUnconfirmed(caller: string, repo: string, args: string[]): Promise<Buffer> {
+  return run(
+    shellProgram(),
+    ["-c", 'exec git "$@"', "git", ...settings, ...checkoutSettings, "-C", repo, ...args],
+    inspectionTimeout,
+    environment(false),
+    caller,
+  );
 }
 
 // The parent of a physical checkout. Git splits the variable on colons.
@@ -141,39 +147,28 @@ export function checkoutCeiling(target: string): string {
   return parent;
 }
 
-// The shell only waits for its child. On the deadline's SIGTERM it kills that
-// child and exits without waiting for I/O, so a child blocked in
-// uninterruptible filesystem I/O cannot hold the caller. A TERM before the
-// child's PID is known is kept until it is. The child starts from an empty
-// environment: no NODE_OPTIONS, preload, coverage or Git variable reaches it.
-const supervisor = [
-  "pid=",
-  "pending=",
-  'stop() { pending=1; if [ -n "$pid" ]; then kill -KILL "$pid" 2>/dev/null; exit 143; fi; }',
-  "trap stop TERM",
-  '/usr/bin/env -i LC_ALL=C "$@" &',
-  "pid=$!",
-  'if [ -n "$pending" ]; then stop; fi',
-  'wait "$pid"',
-].join("\n");
-export type Supervised = SpawnSyncReturns<Buffer>;
 export function superviseNode(
   node: ResolvedProgram,
   source: string,
   data: string[],
-  timeout = 2000,
-): Supervised {
-  return spawnSync(
-    programPath(shellProgram()),
-    ["-c", supervisor, "sr1", programPath(node), "-e", source, "--", ...data],
-    {
-      cwd: "/",
-      env: { LC_ALL: "C" },
-      timeout,
-      killSignal: "SIGTERM",
-      maxBuffer: limit,
-      stdio: ["ignore", "pipe", "pipe"],
-    },
+  timeout = inspectionTimeout,
+): Promise<Buffer> {
+  return run(
+    shellProgram(),
+    [
+      "-c",
+      'exec /usr/bin/env -i -- LC_ALL=C "$@"',
+      "identity",
+      programPath(node),
+      "-e",
+      source,
+      "--",
+      ...data,
+    ],
+    timeout,
+    { LC_ALL: "C" },
+    "/",
+    { rejectStderr: true },
   );
 }
 
@@ -182,7 +177,7 @@ export function superviseIdentity(
   git: ResolvedProgram,
   source: string,
   data: string[],
-): Supervised {
+): Promise<Buffer> {
   return superviseNode(node, source, [Buffer.from(programPath(git)).toString("hex"), ...data]);
 }
 
@@ -195,7 +190,11 @@ function gitLauncher(program) {
 }
 `;
 
-export function transportConfig(program: ResolvedProgram, cwd: string, args: string[]): Buffer {
+export function transportConfig(
+  program: ResolvedProgram,
+  cwd: string,
+  args: string[],
+): Promise<Buffer> {
   return readGit(program, cwd, args, "", true);
 }
 
@@ -207,44 +206,34 @@ function readGit(
   transport: boolean,
   ceiling?: string,
 ) {
-  const executable = programPath(program);
-  const argv = [...settings, ...checkoutSettings, ...args];
-  const env = environment(transport, ceiling);
-  if (args.includes("--ignored")) {
-    // ls-files can report inaccessible directories on stderr and still exit zero.
-    const result = spawnSync(executable, argv, {
-      cwd,
-      timeout: inspectionTimeout,
-      maxBuffer: limit,
-      input,
-      env,
-      killSignal: "SIGKILL",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    if (result.error) throw result.error;
-    if (result.status !== 0 || result.stderr.length) throw new Error("Incomplete Git listing");
-    return result.stdout;
-  }
-  return execFileSync(executable, argv, {
+  return run(
+    program,
+    [...settings, ...checkoutSettings, ...args],
+    inspectionTimeout,
+    environment(transport, ceiling),
     cwd,
-    timeout: inspectionTimeout,
-    maxBuffer: limit,
-    input,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+    {
+      ...(input ? { input: Buffer.from(input) } : {}),
+      rejectStderr: args.includes("--ignored"),
+    },
+  );
 }
 
 const groups = new Set<number>();
 
-function killGroup(pid: number) {
+function killGroup(pid: number, verify = false) {
   if (!groups.delete(pid)) return false;
+  let alive = false;
   try {
+    if (verify) {
+      process.kill(-pid, 0);
+      alive = true;
+    }
     process.kill(-pid, "SIGKILL");
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    return false;
+    return alive;
   }
 }
 
@@ -291,74 +280,186 @@ function installHandlers() {
   };
 }
 
-// A transport can fork ssh, upload-pack or a credential helper. A deadline
-// on the immediate child alone leaves those processes running.
+// Keep the supervisor contract unchanged. Each argument array belongs to one
+// launch. Never expose environment values through the command line.
+interface Launch {
+  env: NodeJS.ProcessEnv;
+  diagnostic?: string;
+}
+const launches = new WeakMap<string[], Launch>();
+async function run(
+  program: ResolvedProgram,
+  args: string[],
+  timeout: number,
+  env: NodeJS.ProcessEnv,
+  cwd = "/",
+  options?: { input?: Buffer; rejectStderr?: boolean },
+  native = process.argv[0] === "scriptc",
+) {
+  const path = programPath(program);
+  // chdir and exec can themselves fault on a stalled mount before spawn
+  // returns. Do both in a local shell after its parent has regained control.
+  const direct = (path === process.execPath || path === "/bin/sh") && cwd === "/";
+  const argv = direct
+    ? [...args]
+    : [
+        "-c",
+        'CDPATH=; cd -P -- "$1" || exit 1; shift; exec "$@"',
+        "inspection",
+        isAbsolute(cwd) ? cwd : process.cwd() + "/" + cwd,
+        path,
+        ...args,
+      ];
+  const launch: Launch = { env };
+  // Only status needs a diagnostic to distinguish a failed clean filter.
+  if (args.includes("status") && !native && options !== undefined) launch.diagnostic = "";
+  launches.set(argv, launch);
+  const { superviseProcess } = await import("./supervise-process.ts");
+  const output = await superviseProcess(
+    direct ? program : shellProgram(),
+    argv,
+    timeout,
+    native,
+    options,
+  );
+  if (!output)
+    throw new Error(
+      launch.diagnostic !== undefined && launch.diagnostic !== ""
+        ? launch.diagnostic
+        : "Inspection failed or exceeded its deadline",
+    );
+  return output;
+}
+
+export async function adapter(
+  program: ResolvedProgram,
+  args: string[],
+  timeout: number,
+  native = process.argv[0] === "scriptc",
+): Promise<unknown> {
+  const deadline = performance.now() + timeout;
+  const result = await run(
+    program,
+    args,
+    deadline - performance.now(),
+    { ...callerEnvironment(), GIT_OPTIONAL_LOCKS: "0" },
+    process.cwd(),
+    undefined,
+    native,
+  );
+  const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result));
+  if (performance.now() >= deadline) throw new Error("Ownership inspection exceeded its deadline");
+  return parsed;
+}
+
+export const ioFlag = "--worktree-read";
+type Read = "mounts" | "program" | "record" | "real" | "storage" | "identity" | "paths" | "inodes";
+// Node runs this same function inline. Keep its dependencies limited to the
+// injected builtins so source and compiled workers need no module loader.
+function readOutside([op, path, search]: string[]): string {
+  if (path === undefined || path === "") throw new Error("Missing inspection path");
+  if (op === "program") {
+    for (const dir of path.includes("/") ? [""] : (search ?? "").split(":")) {
+      const candidate = path.includes("/") ? path : dir + "/" + path;
+      if (!isAbsolute(path.includes("/") ? path : dir)) break;
+      try {
+        accessSync(candidate, constants.X_OK);
+        if (statSync(candidate).isFile()) return candidate;
+      } catch (error) {
+        if (
+          !["ENOENT", "ENOTDIR", "EACCES", "ELOOP"].includes(
+            (error as NodeJS.ErrnoException).code ?? "",
+          )
+        )
+          throw error;
+      }
+    }
+    return "";
+  }
+  if (op === "mounts") return readFileSync("/proc/self/mountinfo", "latin1");
+  if (op === "paths" || op === "inodes") {
+    const paths: unknown = JSON.parse(path);
+    if (!Array.isArray(paths)) throw new Error("Invalid path list");
+    return JSON.stringify(
+      paths.map((item: unknown) => {
+        if (typeof item !== "string") throw new Error("Invalid path");
+        try {
+          return readOutside([op === "paths" ? "real" : "identity", item]);
+        } catch {
+          return null;
+        }
+      }),
+    );
+  }
+  if (op === "real")
+    return new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(
+      realpathSync.native(path, { encoding: "buffer" }),
+    );
+  if (op === "identity") {
+    const current = statSync(path, { bigint: true });
+    return String(current.dev) + ":" + String(current.ino);
+  }
+  if (op !== "storage") throw new Error("Unknown inspection");
+  const tail: string[] = [];
+  let parent = path;
+  while (!lstatSync(parent, { throwIfNoEntry: false })) {
+    tail.unshift(basename(parent));
+    parent = dirname(parent);
+  }
+  return resolve(realpathSync(parent), ...tail);
+}
+export function writeOutside(args: string[]): void {
+  if (args[1] === undefined || args[1] === "") throw new Error("Missing inspection path");
+  const result = args[0] === "record" ? (readOptional(args[1]) ?? "") : readOutside(args);
+  process.stdout.write(JSON.stringify(result));
+}
+function reader(): string {
+  return `"use strict";
+const {accessSync, constants, lstatSync, readFileSync, realpathSync, statSync}=require("node:fs");
+const {basename, dirname, isAbsolute, resolve}=require("node:path");
+const writeOutside=${Function.prototype.toString.call(readOutside)};
+const [url,op,path,search]=process.argv.slice(1);
+if(op==="record"){
+  const file=new URL(url.endsWith(".ts")?"../shared/files.ts":"../shared/files.js",url);
+  import(file).then(({readOptional})=>process.stdout.write(JSON.stringify(readOptional(path)??"")));
+}else{
+  process.stdout.write(JSON.stringify(writeOutside([op,path,search])));
+}`;
+}
+export async function outside(op: Read, path: string, search = ""): Promise<string> {
+  const data = [op, path, search];
+  const args =
+    process.argv[0] === "scriptc"
+      ? [ioFlag, ...data]
+      : ["-e", reader(), "--", import.meta.url, ...data];
+  const bytes = await run(runtimeProgram(), args, inspectionTimeout, { LC_ALL: "C" });
+  const value: unknown = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
+  if (typeof value !== "string") throw new Error("Invalid inspection result");
+  return value;
+}
+
+export async function outsideBatch(
+  op: "paths" | "inodes",
+  paths: string[],
+): Promise<(string | null)[]> {
+  const result: unknown = JSON.parse(await outside(op, JSON.stringify(paths)));
+  if (
+    !Array.isArray(result) ||
+    result.length !== paths.length ||
+    result.some((v: unknown) => v !== null && typeof v !== "string")
+  )
+    throw new Error("Incomplete path inspection");
+  return result as (string | null)[];
+}
+
 function transport(
-  command: ResolvedProgram,
+  program: ResolvedProgram,
   args: string[],
   cwd: string,
   timeout: number,
   env: NodeJS.ProcessEnv,
-): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    const child = spawn(programPath(command), args, {
-      cwd,
-      env,
-      detached: true,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    let pid = child.pid;
-    if (pid !== undefined && pid > 1) groups.add(pid);
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let failure = "";
-    function stop(reason: string) {
-      if (failure !== "") return;
-      failure = reason;
-      clearTimeout(timer);
-      try {
-        if (pid !== undefined) {
-          killGroup(pid);
-          pid = undefined;
-        }
-      } catch (error) {
-        reject(error);
-      }
-      // A descendant outside the group can retain the output pipe. Never
-      // wait for its EOF to settle a failed lookup. stderr is not piped.
-      child.stdout.destroy();
-      reject(new Error(reason));
-    }
-    const timer = setTimeout(() => stop("Transport timeout"), timeout);
-    // Reap any remaining group members when the leader exits. An escaped
-    // writer can delay close long enough for the original PGID to be reused.
-    child.on("exit", () => {
-      try {
-        if (pid !== undefined) {
-          killGroup(pid);
-          pid = undefined;
-        }
-      } catch (error) {
-        reject(error);
-      }
-    });
-    child.stdout.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > limit) stop("Transport output limit");
-      else chunks.push(chunk);
-    });
-    child.on("error", (error: Error) => {
-      clearTimeout(timer);
-      if (pid !== undefined) groups.delete(pid);
-      reject(error);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (pid !== undefined) groups.delete(pid);
-      if (code !== 0 || failure !== "") reject(new Error(failure || "Transport failed"));
-      else resolve(Buffer.concat(chunks));
-    });
-  });
+) {
+  return run(program, args, timeout, env, cwd);
 }
 function remoteSettings(program: string): string[] {
   // Only the nested get operation may see configured credential helpers.
@@ -415,7 +516,21 @@ export async function inspectGithub(
   ).toString();
 }
 
-// Run read-only inspection adapters without a shell. Discard stderr and bound output and runtime.
+// Only the supervised process scanner resolves container paths here. Keep
+// the original filesystem error code for the socket diagnostic.
+export function scanRealpath(path: string): string {
+  return realpathSync.native(path);
+}
+
+// Only the supervised process scanner uses synchronous system tools.
+export function scanTool(
+  name: Parameters<typeof scannerProgram>[0],
+  args: string[],
+  timeout: number,
+): ReturnType<typeof observe> {
+  return observe(scannerProgram(name), args, timeout);
+}
+
 export function observe(
   exe: ResolvedProgram,
   args: string[],
@@ -425,7 +540,7 @@ export function observe(
     killSignal: "SIGKILL",
     timeout,
     stdio: ["ignore", "pipe", "ignore"],
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: limit,
     env: { ...callerEnvironment(), GIT_OPTIONAL_LOCKS: "0" },
   });
   if (result.error) throw result.error;
@@ -444,7 +559,8 @@ export function launchObserver(
   rejectStderr = false,
 ): { child: ChildProcess; stop: () => boolean } {
   const path = programPath(executable);
-  const env = { LC_ALL: "C", PATH: inspectionPath };
+  const launch = launches.get(args);
+  const env = launch?.env ?? { LC_ALL: "C", PATH: inspectionPath };
   // scriptc requires literal stdin and stderr slots.
   let child: ChildProcess;
   if (output !== "pipe")
@@ -459,10 +575,19 @@ export function launchObserver(
       ? spawn(path, args, { cwd: "/", env, detached: true, stdio: ["pipe", "pipe", "pipe"] })
       : spawn(path, args, { cwd: "/", env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
   } else
-    child = rejectStderr
-      ? spawn(path, args, { cwd: "/", env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
-      : spawn(path, args, { cwd: "/", env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    child =
+      rejectStderr || launch?.diagnostic !== undefined
+        ? spawn(path, args, { cwd: "/", env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
+        : spawn(path, args, { cwd: "/", env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  if (launch?.diagnostic !== undefined) {
+    child.stderr?.on("error", () => {
+      launch.diagnostic = "";
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      launch.diagnostic = ((launch.diagnostic ?? "") + chunk.toString()).slice(-65536);
+    });
+  }
   const pid = child.pid;
   if (pid !== undefined && pid > 1) groups.add(pid);
-  return { child, stop: () => pid !== undefined && killGroup(pid) };
+  return { child, stop: () => pid !== undefined && killGroup(pid, output !== "pipe") };
 }

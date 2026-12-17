@@ -494,7 +494,7 @@ for (const kind of ["ignore", "attributes"])
     try {
       if (kind === "attributes")
         assert.match(
-          inspectGit(tree, ["check-attr", "text", "--", "file"]).toString(),
+          (await inspectGit(tree, ["check-attr", "text", "--", "file"])).toString(),
           /unspecified/u,
         );
       assert.equal(
@@ -547,7 +547,7 @@ for (const key of ["excludesFile", "attributesFile"])
     } else {
       assert.equal(local("check-attr", "text", "--", "file"), "file: text: set");
       assert.equal(
-        inspectGit(tree, ["check-attr", "text", "--", "file"]).toString().trim(),
+        (await inspectGit(tree, ["check-attr", "text", "--", "file"])).toString().trim(),
         "file: text: unspecified",
       );
     }
@@ -558,13 +558,17 @@ for (const [key, expected] of [
   ["GIT_ATTR_NOSYSTEM", "1"],
   ["LC_ALL", "C"],
 ] as const)
-  void test("WL-clean-idle isolate " + key, (t) => {
+  void test("WL-clean-idle isolate " + key, async (t) => {
     const { tree } = fixture(t);
     const old = process.env[key];
     process.env[key] = "inherited";
     try {
       // Observe the Git child's environment without changing system attributes.
-      const value = inspectGit(tree, ["-c", 'alias.probe=!printf "%s" "$' + key + '"', "probe"]);
+      const value = await inspectGit(tree, [
+        "-c",
+        'alias.probe=!printf "%s" "$' + key + '"',
+        "probe",
+      ]);
       assert.equal(value.toString(), expected);
     } finally {
       if (old === undefined) delete process.env[key];

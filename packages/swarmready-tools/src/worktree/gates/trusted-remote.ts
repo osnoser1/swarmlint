@@ -60,9 +60,13 @@ function checkLooseRefs(path: string, prefix: string, names: Set<string>) {
   }
 }
 
-function commits({ entry, git, admin }: Context) {
+async function commits({ entry, git, admin }: Context) {
   const refs = lines(
-    git(entry.path, ["for-each-ref", "--format=%(refname)%09%(objectname)", "refs/worktree/"]),
+    await git(entry.path, [
+      "for-each-ref",
+      "--format=%(refname)%09%(objectname)",
+      "refs/worktree/",
+    ]),
   );
   const result = new Set<string>();
   const names = new Set<string>();
@@ -79,9 +83,16 @@ function commits({ entry, git, admin }: Context) {
   return result;
 }
 
-function contains({ git, options }: Context, sha: string, tip: string) {
+async function contains({ git, options }: Context, sha: string, tip: string) {
   try {
-    git(options.repo, ["-c", "core.commitGraph=false", "merge-base", "--is-ancestor", sha, tip]);
+    await git(options.repo, [
+      "-c",
+      "core.commitGraph=false",
+      "merge-base",
+      "--is-ancestor",
+      sha,
+      tip,
+    ]);
     return true;
   } catch {
     return false;
@@ -101,13 +112,13 @@ async function verify(contexts: Context[]) {
   const tracking = new Map<string, string[]>();
   for (const context of contexts) {
     try {
-      const shas = commits(context);
+      const shas = await commits(context);
       for (const sha of shas) {
         if (!tracking.has(sha))
           tracking.set(
             sha,
             lines(
-              git(repo, [
+              await git(repo, [
                 "-c",
                 "core.commitGraph=false",
                 "for-each-ref",
@@ -131,7 +142,9 @@ async function verify(contexts: Context[]) {
     if (hasUserinfo(url) || !needed.size || !/^[\w][\w.-]*$/u.test(remote)) continue;
     try {
       const program = requireProgram(first.program);
-      const names = transportConfig(program, repo, ["config", "--null", "--name-only", "--list"])
+      const names = (
+        await transportConfig(program, repo, ["config", "--null", "--name-only", "--list"])
+      )
         .toString()
         .split("\0");
       if (
@@ -142,19 +155,23 @@ async function verify(contexts: Context[]) {
         continue;
       const expected = Buffer.from(url + "\n");
       if (
-        !transportConfig(program, repo, [
-          "config",
-          "--get-all",
-          "remote." + remote + ".url",
-        ]).equals(expected) ||
-        !transportConfig(program, repo, ["remote", "get-url", "--all", remote]).equals(expected) ||
-        !transportConfig(program, repo, ["remote", "get-url", "--push", "--all", remote]).equals(
+        !(
+          await transportConfig(program, repo, ["config", "--get-all", "remote." + remote + ".url"])
+        ).equals(expected) ||
+        !(await transportConfig(program, repo, ["remote", "get-url", "--all", remote])).equals(
           expected,
-        )
+        ) ||
+        !(
+          await transportConfig(program, repo, ["remote", "get-url", "--push", "--all", remote])
+        ).equals(expected)
       )
         continue;
       const specs = lines(
-        transportConfig(program, repo, ["config", "--get-all", "remote." + remote + ".fetch"]),
+        await transportConfig(program, repo, [
+          "config",
+          "--get-all",
+          "remote." + remote + ".fetch",
+        ]),
       );
       const candidates: { sha: string; ref: string; tip: string }[] = [];
       for (const [sha, rows] of tracking) {
@@ -178,7 +195,7 @@ async function verify(contexts: Context[]) {
       const base =
         transportUrl || isAbsolute(url)
           ? repo
-          : git(repo, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/u, "");
+          : (await git(repo, ["rev-parse", "--show-toplevel"])).toString().replace(/\n$/u, "");
       const target = transportUrl ? url : localTarget(base, url);
       const args = [
         "ls-remote",
@@ -203,7 +220,7 @@ async function verify(contexts: Context[]) {
       );
       for (const { sha, ref, tip } of candidates) {
         const current = advertised.get(ref);
-        if (current !== undefined && (current === tip || contains(first, sha, current))) {
+        if (current !== undefined && (current === tip || (await contains(first, sha, current)))) {
           for (const shas of needed.values()) shas.delete(sha);
         }
       }

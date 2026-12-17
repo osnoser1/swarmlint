@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { accessSync, constants, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
+
+import { ToolError } from "../shared/output.ts";
 
 const resolved = Symbol("resolved");
 export type ResolvedProgram = { readonly [resolved]: true };
@@ -18,30 +19,17 @@ export function programPath(program: ResolvedProgram): string {
   return path;
 }
 
-function absoluteProgram(path: string): ResolvedProgram | undefined {
-  if (!isAbsolute(path)) return undefined;
-  try {
-    accessSync(path, constants.X_OK);
-    return statSync(path).isFile() ? issue(path) : undefined;
-  } catch {
-    return undefined;
-  }
+async function findProgram(name: string, path = process.env.PATH ?? "") {
+  const { outside } = await import("./git.ts");
+  const found = await outside("program", name, path);
+  return found ? issue(found) : undefined;
+}
+export function scannerProgram(name: "getfacl" | "/bin/ps" | "/usr/sbin/lsof"): ResolvedProgram {
+  if (!["getfacl", "/bin/ps", "/usr/sbin/lsof"].includes(name)) throw new Error("Unknown scanner");
+  return issue(name === "getfacl" ? "/usr/bin/getfacl" : name);
 }
 
-// A relative or empty entry before a match makes the selection depend on
-// the working directory. Preserve each absolute spelling through exec.
-function findProgram(name: string, path = process.env.PATH ?? ""): ResolvedProgram | undefined {
-  if (name.includes("/")) return absoluteProgram(name);
-  if (!name) return undefined;
-  for (const dir of path.split(":")) {
-    if (!isAbsolute(dir)) return undefined;
-    const candidate = absoluteProgram(dir + "/" + name);
-    if (candidate !== undefined) return candidate;
-  }
-  return undefined;
-}
-
-export function resolveProgram(name: string, path?: string): ResolvedProgram | undefined {
+export function resolveProgram(name: string, path?: string): Promise<ResolvedProgram | undefined> {
   if (basename(name) === "git") throw new Error("Use the Git selection from inventory.");
   return findProgram(name, path);
 }
@@ -53,9 +41,19 @@ const key = Symbol.for("@swarm-ax/swarmready-tools/worktree/git-selection");
 const registry = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<Selection> };
 const selection = (registry[key] ??= new AsyncLocalStorage<Selection>());
 
-export function withGitSelection<T>(run: () => T): T {
+export async function withGitSelection<T>(run: () => T | Promise<T>): Promise<T> {
   if (selection.getStore() !== undefined) return run();
-  return selection.run({ program: findProgram("git") }, run);
+  let program: ResolvedProgram | undefined;
+  try {
+    program = await findProgram("git");
+  } catch {
+    throw new ToolError(
+      "WORKTREE_DISCOVERY",
+      "Git selection failed or exceeded its deadline. Keep all checkouts.",
+      "Run command -v git and check each directory on PATH.",
+    );
+  }
+  return selection.run({ program }, run);
 }
 
 export function gitProgram(): ResolvedProgram | undefined {
@@ -73,11 +71,11 @@ export function runtimeProgram(): ResolvedProgram {
 
 export function nodeProgram(): ResolvedProgram | undefined {
   // The packaged native binary cannot interpret the worker text.
-  return basename(process.execPath) === "node" ? absoluteProgram(process.execPath) : undefined;
+  return basename(process.execPath) === "node" ? runtimeProgram() : undefined;
 }
 
 export function shellProgram(): ResolvedProgram {
-  return requireProgram(absoluteProgram("/bin/sh"));
+  return issue("/bin/sh");
 }
 
 export function requireProgram(program: ResolvedProgram | undefined): ResolvedProgram {
