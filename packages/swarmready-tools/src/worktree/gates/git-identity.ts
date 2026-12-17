@@ -9,7 +9,10 @@ export const gate: Gate = {
     const { entry, target, sharedTarget, common, git } = context;
     const failure = {
       reason: "unreadable-git-identity",
-      next: "git -C " + shellQuote(entry.path) + " rev-parse --absolute-git-dir",
+      next:
+        "git -C " +
+        shellQuote(entry.adminUnknownAt ?? entry.path) +
+        " rev-parse --absolute-git-dir",
     };
     if (sharedTarget || entry.sharedAdmin || target === undefined) return failure;
     try {

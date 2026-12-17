@@ -343,7 +343,10 @@ void test("WL-worktree-lock keeps registrations shared by a checkout owned by an
   }).trim();
   const locked = rows();
   assert.equal(locked.find((row) => row.path === topic)?.reason, "worktree-lock");
-  assert.equal(locked.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+  const peer = locked.find((row) => row.path === other);
+  assert.equal(peer?.reason, "unreadable-git-identity");
+  // The lookup resolved the shared admin, so the next command names the peer, not the lookup.
+  assert.ok(peer.next.includes(other) && !peer.next.includes(topic));
 });
 
 for (const unreadable of ["pointer", "checkout"] as const) {
@@ -400,6 +403,66 @@ for (const unreadable of ["pointer", "checkout"] as const) {
     },
   );
 }
+
+for (const shape of ["an inaccessible parent", "a pointer link", "a gitdir link"] as const) {
+  void test("WL-worktree-lock keeps peers when a locked checkout has " + shape, (t) => {
+    // capability: root bypasses the permission bits this fixture relies on.
+    if (process.getuid?.() === 0) {
+      t.skip("This fixture requires a non-root user");
+      return;
+    }
+    const { root, topic, git, rows } = fixture(t);
+    const other = join(root, "other");
+    git("worktree", "add", "--detach", other);
+    git("worktree", "lock", topic);
+    const admin = git("-C", other, "rev-parse", "--absolute-git-dir");
+    const privateDir = join(root, "private");
+    mkdirSync(privateDir);
+    let denied = privateDir;
+    if (shape === "an inaccessible parent") {
+      writeFileSync(join(topic, ".git"), readFileSync(join(other, ".git")));
+      denied = join(root, "harness");
+    } else if (shape === "a pointer link") {
+      writeFileSync(join(privateDir, "pointer"), readFileSync(join(other, ".git")));
+      rmSync(join(topic, ".git"));
+      symlinkSync(join(privateDir, "pointer"), join(topic, ".git"));
+    } else {
+      symlinkSync(admin, join(privateDir, "alias"));
+      writeFileSync(join(topic, ".git"), "gitdir: " + join(privateDir, "alias") + "\n");
+    }
+    // The checkout's owner, who can traverse every directory, uses the other checkout's admin.
+    assert.equal(git("-C", topic, "rev-parse", "--absolute-git-dir"), admin);
+    chmodSync(denied, 0);
+    let inspected;
+    try {
+      inspected = rows();
+    } finally {
+      chmodSync(denied, 0o755);
+    }
+    assert.equal(inspected.find((row) => row.path === topic)?.reason, "worktree-lock");
+    const peer = inspected.find((row) => row.path === other);
+    assert.equal(peer?.reason, "unreadable-git-identity");
+    // The next command names the checkout whose admin could not be resolved.
+    assert.ok(peer.next.includes(topic));
+  });
+}
+
+void test("WL-worktree-lock ignores a locked checkout that is absent or has no pointer", (t) => {
+  const { root, topic, git, rows } = fixture(t);
+  const other = join(root, "other");
+  git("worktree", "add", "--detach", other);
+  git("worktree", "lock", topic);
+  const saved = join(root, "saved");
+  renameSync(topic, saved);
+  const absent = rows();
+  assert.equal(absent.find((row) => row.path === topic)?.reason, "worktree-lock");
+  assert.notEqual(absent.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+  // An empty mount point: the directory exists without a pointer.
+  mkdirSync(topic);
+  const empty = rows();
+  assert.equal(empty.find((row) => row.path === topic)?.reason, "worktree-lock");
+  assert.notEqual(empty.find((row) => row.path === other)?.reason, "unreadable-git-identity");
+});
 
 void test("WL-worktree-lock bounds a lookup whose child ignores SIGTERM", (t) => {
   let childPidFile = "";

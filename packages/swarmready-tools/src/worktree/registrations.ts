@@ -41,12 +41,14 @@ export function registrations(bytes: Buffer): Registration[] {
         prunable: fields.some((f) => f === "prunable" || f.startsWith("prunable ")),
       };
     });
-  const { shared, lockedTargets } = sharedAdmins(entries);
+  const { shared, lockedTargets, unknownAt } = sharedAdmins(entries);
+  // Name the checkout whose lookup left admin sharing unknown.
+  const adminUnknownAt = unknownAt === undefined ? undefined : entries[unknownAt]?.path;
   const issued = new Set<string>();
   return entries.map(({ name, raw, ...entry }, index) => {
     const sharedAdmin = shared.has(index);
     const lockedTarget = lockedTargets.get(index);
-    const registration = { ...entry, sharedAdmin, lockedTarget };
+    const registration = { ...entry, sharedAdmin, lockedTarget, adminUnknownAt };
     if (names.get(name) === 1) return { ...registration, id: name };
     const suffix =
       "~" + createHash("sha256").update(Buffer.from(raw, "latin1")).digest("hex").slice(0, 12);
@@ -72,4 +74,5 @@ export interface Registration {
   prunable: boolean;
   sharedAdmin: boolean;
   lockedTarget?: string | undefined;
+  adminUnknownAt?: string | undefined;
 }

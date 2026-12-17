@@ -73,24 +73,41 @@ function utf8Path(bytes: Buffer): string | undefined {
   return Buffer.from(path).equals(bytes) ? path : undefined;
 }
 
+// Classify a checkout path that the lookup could not enter. Exit 3 only when
+// the path is confirmed absent or its mount is disconnected; any other errno,
+// including EACCES and EPERM on an ancestor, leaves admin sharing unknown.
+const classifyUnenterable = `const fs = require("node:fs");
+const path = Buffer.from(process.argv[1].split("\\\\0").slice(1).map((o) => parseInt(o, 8)));
+let code = 125;
+try {
+  if (!fs.statSync(path).isDirectory()) code = 3;
+} catch (error) {
+  if (["ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG", "ENOTCONN"].includes(error.code)) code = 3;
+}
+process.exit(code);`;
+
 // The native filesystem runtime requires UTF-8 paths. Git's absolute admin
 // path is canonical and can contain raw bytes.
-function rawCheckoutAdmin(path: Buffer): { target?: string; admin?: string } {
+function rawCheckoutAdmin(path: Buffer): { target?: string; admin?: string; unknown?: true } {
   // Resolve the checkout and its pointer inside Git's deadline. Pass the path
   // as octal data and preserve any final newlines when the shell decodes it.
   let octal = "";
   for (const byte of path) octal += "\\0" + byte.toString(8).padStart(3, "0");
   let output: Buffer;
+  let status = 0;
   try {
     output = inspectGit("/", [
       "-c",
       // The waiting shell can exit on timeout even if its child is stuck in filesystem I/O.
       // On SIGTERM it kills the child so an interruptible wait cannot outlive the lookup.
       // The inner rev-parse only discovers an admin path, including on mounts with foreign UIDs.
-      // Exit 125 when the checkout or its pointer exists but cannot be read: its owner may still use it.
-      'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); trap \'kill -KILL $pid 2>/dev/null; exit 143\' TERM; (p=${path%.}; cd -P "$p" || { [ -d "$p" ] && exit 125; exit 1; }; printf "%s\\000" "$PWD"; [ -e .git ] && [ ! -r .git ] && exit 125; exec git -c "safe.directory=*" rev-parse --absolute-git-dir) & pid=$!; wait $pid; }; f',
+      // After cd succeeds every ancestor is searchable, so a missing .git is absent; mark it
+      // with an extra NUL. Any failure with a present pointer leaves sharing unknown.
+      'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); trap \'kill -KILL $pid 2>/dev/null; exit 143\' TERM; (p=${path%.}; cd -P "$p" || exec "$2" -e "$3" "$1"; printf "%s\\000" "$PWD"; [ -e .git ] || [ -L .git ] || printf "\\000"; exec git -c "safe.directory=*" rev-parse --absolute-git-dir) & pid=$!; wait $pid; }; f',
       "swarmready-admin",
       octal,
+      process.execPath,
+      classifyUnenterable,
     ]);
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & {
@@ -104,15 +121,20 @@ function rawCheckoutAdmin(path: Buffer): { target?: string; admin?: string } {
       failure.code === "ETIMEDOUT"
     )
       throw error;
-    if (failure.status === 125)
-      throw Object.assign(new Error("Unreadable locked checkout pointer"), { code: "EACCES" });
-    // A normal Git failure can still provide the physical checkout path.
+    status = failure.status;
     output = failure.stdout ?? Buffer.alloc(0);
   }
   const separator = output.indexOf(0);
-  if (separator === -1) return {};
+  // Exit 3: the checkout is confirmed absent or disconnected, so nobody reaches an admin through it.
+  if (separator === -1) return status === 3 ? {} : { unknown: true };
   const target = utf8Path(output.subarray(0, separator));
-  const admin = output.toString("latin1", separator + 1).replace(/\n$/u, "");
+  const pointerAbsent = output[separator + 1] === 0;
+  const admin = output.toString("latin1", separator + (pointerAbsent ? 2 : 1)).replace(/\n$/u, "");
+  if (status !== 0) {
+    if (pointerAbsent) return target === undefined ? {} : { target };
+    // A present pointer that Git cannot resolve may still reach any admin for its owner.
+    return target === undefined ? { unknown: true } : { target, unknown: true };
+  }
   return { ...(target === undefined ? {} : { target }), ...(admin === "" ? {} : { admin }) };
 }
 
@@ -121,17 +143,21 @@ const absent = new Set(["ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG"]);
 export function sharedAdmins(entries: readonly { raw: string; locked: boolean }[]): {
   shared: Set<number>;
   lockedTargets: Map<number, string>;
+  unknownAt?: number | undefined;
 } {
   const firstByAdmin = new Map<string, number>();
   const shared = new Set<number>();
   const lockedTargets = new Map<number, string>();
   let uncertain = false;
+  let unknownAt: number | undefined;
   for (const [index, entry] of entries.entries()) {
     try {
       let admin: string | undefined;
       if (entry.locked) {
         const lookup = rawCheckoutAdmin(Buffer.from(entry.raw, "latin1"));
         if (lookup.target !== undefined) lockedTargets.set(index, lookup.target);
+        if (lookup.unknown === true)
+          throw Object.assign(new Error("Unknown locked checkout admin"), { code: "EACCES" });
         admin = lookup.admin;
       } else admin = reachedAdmin(entry.raw);
       if (admin === undefined) continue;
@@ -145,11 +171,14 @@ export function sharedAdmins(entries: readonly { raw: string; locked: boolean }[
       // A timed-out or unreadable pointer may reach any administration directory.
       if (!absent.has((error as NodeJS.ErrnoException).code ?? "")) {
         uncertain = true;
+        unknownAt = index;
         break;
       }
     }
   }
-  return { shared: uncertain ? new Set(entries.keys()) : shared, lockedTargets };
+  return uncertain
+    ? { shared: new Set(entries.keys()), lockedTargets, unknownAt }
+    : { shared, lockedTargets };
 }
 
 export function verified(
