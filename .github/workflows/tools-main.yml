@@ -33,7 +33,9 @@ jobs:
     uses: ./.github/workflows/tools-matrix.yml
 
   report-macos:
-    if: always() && (needs.matrix.result == 'failure' || needs.matrix.result == 'cancelled')
+    # Any result other than success or skipped reports, including the undocumented `abandoned`
+    # that a leg never acquired by a runner produced in run 50162986435.
+    if: always() && needs.matrix.result != 'success' && needs.matrix.result != 'skipped'
     needs: matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 3

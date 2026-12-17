@@ -293,7 +293,72 @@ function runMatrix(mode: string, jobs: readonly object[]) {
   );
 }
 
-await test("main keeps all matrix legs and runs the reporter on failure or cancellation", () => {
+// Evaluates the Actions expression subset of a job condition whose only need is matrix.
+function runsAfterMatrix(condition: string, matrix: string) {
+  const tokens = condition.match(/\|\||&&|[!=]=|[!()]|'[^']*'|[\w.]+(?:\(\))?/gu) ?? [];
+  assert.equal(tokens.join(""), condition.replaceAll(/\s+/gu, ""), `Unsupported: ${condition}`);
+  const status = new Map([
+    ["always()", true],
+    ["success()", matrix === "success"],
+    ["failure()", matrix === "failure"],
+    ["cancelled()", false],
+  ]);
+  let position = 0;
+  const truthy = (value: string | boolean) => (typeof value === "string" ? value !== "" : value);
+  function primary(): string | boolean {
+    const token = tokens[position++] ?? "";
+    if (token === "!") return !truthy(primary());
+    if (token === "(") {
+      const value = or();
+      assert.equal(tokens[position++], ")");
+      return value;
+    }
+    if (token === "needs.matrix.result") return matrix;
+    if (token.startsWith("'")) return token.slice(1, -1);
+    const value = status.get(token);
+    assert.ok(value !== undefined, `Unsupported token ${token} in ${condition}`);
+    return value;
+  }
+  function comparison() {
+    let left = primary();
+    while (tokens[position] === "==" || tokens[position] === "!=") {
+      const equal = tokens[position++] === "==";
+      left = (left === primary()) === equal;
+    }
+    return left;
+  }
+  function and() {
+    let value = truthy(comparison());
+    while (tokens[position] === "&&") {
+      position++;
+      value = truthy(comparison()) && value;
+    }
+    return value;
+  }
+  function or(): boolean {
+    let value = and();
+    while (tokens[position] === "||") {
+      position++;
+      value = and() || value;
+    }
+    return value;
+  }
+  const value = or();
+  assert.equal(position, tokens.length, `Unsupported: ${condition}`);
+  // Without a status function, Actions adds success().
+  return value && (tokens.some((token) => status.has(token)) || matrix === "success");
+}
+
+// Actions run 50162986435 reported the undocumented `abandoned` for a leg no runner acquired.
+const reporterRows = [
+  ["success", false],
+  ["skipped", false],
+  ["failure", true],
+  ["cancelled", true],
+  ["abandoned", true],
+] as const;
+
+await test("main keeps all matrix legs and runs the reporter for every matrix result except success or skipped", () => {
   assert.deepEqual(mainWorkflow.on.push, { branches: ["main"] });
   assert.deepEqual(mainWorkflow.permissions, { contents: "read" });
   assert.equal(mainWorkflow.jobs.matrix?.uses, workflow.jobs.matrix?.uses);
@@ -304,10 +369,10 @@ await test("main keeps all matrix legs and runs the reporter on failure or cance
   );
   const reporter = mainWorkflow.jobs["report-macos"];
   assert.ok(reporter !== undefined);
-  assert.equal(
-    reporter.if,
-    "always() && (needs.matrix.result == 'failure' || needs.matrix.result == 'cancelled')",
-  );
+  assert.equal(reporter.needs, "matrix");
+  for (const [result, runs] of reporterRows) {
+    assert.equal(runsAfterMatrix(reporter.if ?? "", result), runs, `matrix=${result}`);
+  }
   assert.deepEqual(reporter.permissions, {
     actions: "read",
     checks: "read",

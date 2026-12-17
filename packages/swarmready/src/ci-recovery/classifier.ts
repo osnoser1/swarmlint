@@ -80,7 +80,7 @@ const signatures: readonly LogSignature[] = [
     id: "runner-communication",
     classification: "infrastructure",
     pattern:
-      /^The (?:self-hosted|hosted) runner (?:lost communication|lost connection|stopped communicating) with (?:the server|GitHub)\b/iu,
+      /^The (?:self-hosted|hosted) runner(?:: [^\r\n]{1,256}?)? (?:lost communication|lost connection|stopped communicating) with (?:the server|GitHub)\b/iu,
   },
   {
     id: "npm-connection",

@@ -36,6 +36,20 @@ for (const [signature, classification, log] of cases) {
   });
 }
 
+// GitHub names the runner after a colon in the messages it writes.
+const runnerMessages = [
+  "The hosted runner: GitHub Actions 15 lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.",
+  "The self-hosted runner: build-agent-3 lost communication with the server. Verify the machine is running and has a healthy network connection.",
+];
+
+for (const message of runnerMessages) {
+  await test(`classifies the named runner message ${message.slice(0, 22)}`, () => {
+    const result = classifyFailure({ complete: true, logs: [failedStep(`##[error]${message}`)] });
+    assert.equal(result.classification, "infrastructure");
+    assert.deepEqual(result.signatures, ["runner-communication"]);
+  });
+}
+
 const networkFailures = [
   ["pnpm-fetch-503", "pnpm-connection"],
   ["pnpm-resolver-network", "pnpm-connection"],
