@@ -5,12 +5,16 @@ import type { Candidate, Lookup } from "./identity-batch.ts";
 import type { Registration } from "./registrations.ts";
 
 export interface Options {
+  ownership?: string;
+  processAllowlist?: string[];
   now?: () => number;
   forge?: Forge;
   remoteLookup?: RemoteLookup;
   trustedRemotes?: Map<string, string>;
   lookupTimeoutMs?: number;
   identityLookup?: Lookup;
+  releasedAt?: number;
+  processes?: () => string[] | import("./observation.ts").View;
   repo: string;
   cwd: string;
   defaultBranch?: string;
@@ -23,6 +27,8 @@ export interface Options {
 export interface Context {
   admin?: string;
   treeConfig?: import("./tree-config.ts").TreeConfig;
+  ownership: import("./ownership.ts").Ownership;
+  processes: ReturnType<typeof import("./observation.ts").processObservation>;
   entry: Registration;
   options: Options;
   common: string;

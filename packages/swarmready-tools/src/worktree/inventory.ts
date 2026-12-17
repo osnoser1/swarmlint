@@ -13,6 +13,8 @@ import {
   type GitInspection,
 } from "./git.ts";
 import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
+import { processObservation } from "./observation.ts";
+import { ownershipPass } from "./ownership.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
 
@@ -76,6 +78,7 @@ function scoped(git: GitInspection, path: string, target: string | undefined) {
 }
 
 type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
+  ownership: Context["ownership"]["mode"];
   verdict: "keep";
   reason: string;
   next: string;
@@ -104,6 +107,8 @@ export async function inventory(options: Options, runner?: GitInspection): Promi
       gitRepo + " worktree list --porcelain",
     );
   }
+  const ownership = ownershipPass(options, entries.find((entry) => entry.head)?.head.length ?? 0);
+  const processes = processObservation(options.processes);
   const effective = { ...options, cwd: realpathSync(options.cwd) };
   if (program === undefined || !validPolicy(effective, git)) delete effective.defaultBranch;
   const retry = policyRetry(effective);
@@ -119,6 +124,8 @@ export async function inventory(options: Options, runner?: GitInspection): Promi
     ...targets.filter((t) => t !== undefined),
   ];
   const contexts = entries.map((entry, index): Context => ({
+    ownership,
+    processes,
     entry,
     options: effective,
     common,
@@ -142,6 +149,7 @@ export async function inventory(options: Options, runner?: GitInspection): Promi
       path,
       head,
       branch,
+      ownership: ownership.mode,
       verdict: "keep",
       reason: failure?.reason ?? "inspection-incomplete",
       next: hasUserinfo(next) ? "swarmready help worktree" : next,

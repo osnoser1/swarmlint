@@ -1,0 +1,190 @@
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { isTimestamp, readOptional } from "../shared/files.ts";
+import { shellQuote } from "../shared/output.ts";
+import type { Options, Context } from "./gate.ts";
+import { observe } from "./git.ts";
+
+type RecordValue = Record<string, unknown>;
+function record(value: unknown): value is RecordValue {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function text(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim() !== "" &&
+    !value.includes("\0") &&
+    !value.includes("\n") &&
+    !value.includes("\r")
+  );
+}
+function positive(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+function read(path: string): unknown {
+  return JSON.parse(readOptional(path) ?? "") as unknown;
+}
+interface Claim {
+  state: "active" | "unknown" | "clear";
+  path?: string;
+  admin_dir?: string;
+  branch?: string;
+  pr?: { repo: string; head_sha: string };
+}
+function validClaim(value: unknown, length: number): value is Claim {
+  if (
+    !record(value) ||
+    !text(value.owner_ref) ||
+    !["active", "unknown", "clear"].some((state) => state === value.state)
+  )
+    return false;
+  const keys = Object.keys(value).filter((key) => key !== "state" && key !== "owner_ref");
+  if (keys.length !== 1) return false;
+  const [key] = keys;
+  if (key === "path" || key === "admin_dir") {
+    const path = value[key];
+    return text(path) && realpathSync(path) === path;
+  }
+  if (key === "branch") {
+    if (!text(value.branch) || !value.branch.startsWith("refs/heads/")) return false;
+    const ref = value.branch;
+    // Full refs follow Git check-ref-format (without --branch shorthand expansion).
+    return (
+      !ref.endsWith(".") &&
+      !ref.includes("..") &&
+      !ref.includes("@{") &&
+      !/[ ~^:?*[\\]/u.test(ref) &&
+      !Array.from(ref).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) &&
+      ref
+        .split("/")
+        .every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"))
+    );
+  }
+  const { pr } = value;
+  return (
+    key === "pr" &&
+    record(pr) &&
+    text(pr.forge) &&
+    text(pr.repo) &&
+    (text(pr.id) || positive(pr.id)) &&
+    text(pr.head_sha) &&
+    (length === 40 || length === 64) &&
+    pr.head_sha.length === length &&
+    /^[0-9a-f]+$/iu.test(pr.head_sha)
+  );
+}
+
+function validate(data: unknown, repo: string, required: string[], length: number) {
+  if (
+    !record(data) ||
+    data.repo !== repo ||
+    data.complete !== true ||
+    !Array.isArray(data.sources) ||
+    !Array.isArray(data.claims) ||
+    !isTimestamp(data.observed_at) ||
+    !isTimestamp(data.valid_until)
+  )
+    return;
+  const ids = new Set<string>();
+  for (const source of data.sources) {
+    if (
+      !record(source) ||
+      Object.keys(source).length !== 2 ||
+      !text(source.id) ||
+      ids.has(source.id) ||
+      source.status !== "ok"
+    )
+      return;
+    ids.add(source.id);
+  }
+  if (!required.every((id) => ids.has(id))) return;
+  const claims: Claim[] = [];
+  for (const claim of data.claims) {
+    if (!validClaim(claim, length)) return;
+    claims.push(claim);
+  }
+  return { claims, observed: Date.parse(data.observed_at), until: Date.parse(data.valid_until) };
+}
+
+export interface Ownership {
+  mode: "none" | "snapshot" | "unknown";
+  next: string;
+  check(
+    context: Pick<Context, "entry" | "target"> & { admin: string | undefined },
+  ): "active" | "unknown" | "clear";
+}
+
+export function ownershipPass(options: Options, length: number): Ownership {
+  const { ownership } = options;
+  if (ownership === "none") return { mode: "none", next: "", check: () => "clear" };
+  let next = "swarmready help worktree";
+  const unknown = (): Ownership => ({ mode: "unknown", next, check: () => "unknown" });
+  if (ownership === undefined) return unknown();
+  try {
+    next = "cat " + shellQuote(ownership);
+    const config = read(ownership);
+    if (!record(config)) return unknown();
+    const { repo, requiredSources, maxAgeMs, command, file, timeoutMs } = config;
+    if (
+      !text(repo) ||
+      !Array.isArray(requiredSources) ||
+      !requiredSources.length ||
+      !requiredSources.every(text) ||
+      !positive(maxAgeMs)
+    )
+      return unknown();
+    let data: unknown;
+    if (text(file) && command === undefined) {
+      const path = resolve(file);
+      next = "cat " + shellQuote(path);
+      data = read(path);
+    } else if (
+      file === undefined &&
+      Array.isArray(command) &&
+      command.length &&
+      command.every(text) &&
+      positive(timeoutMs)
+    ) {
+      const argv = command.map((arg) => (arg === "{repo-dir}" ? options.repo : arg));
+      next = argv.map(shellQuote).join(" ");
+      data = JSON.parse(observe(argv, timeoutMs).output) as unknown;
+    } else return unknown();
+    const snapshot = validate(data, repo, requiredSources, length);
+    if (!snapshot) return unknown();
+    const { claims, observed, until } = snapshot;
+    const clock = options.now ?? Date.now;
+    // Check again for each checkout because the batch can outlive the observation.
+    const fresh = (now: number) =>
+      observed <= now &&
+      now < until &&
+      now - observed <= maxAgeMs &&
+      observed >= (options.releasedAt ?? -Infinity);
+    if (!fresh(clock())) return unknown();
+    return {
+      mode: "snapshot",
+      next,
+      check({ entry, target, admin }) {
+        if (!fresh(clock())) return "unknown";
+        let state: Claim["state"] | undefined;
+        for (const claim of claims) {
+          if (claim.admin_dir !== undefined && admin === undefined) return "unknown";
+          if (!(
+            (target !== undefined &&
+              (claim.path === target || claim.path?.startsWith(target + "/") === true)) ||
+            (admin !== undefined && claim.admin_dir === admin) ||
+            (entry.branch !== null && claim.branch === "refs/heads/" + entry.branch) ||
+            (claim.pr?.repo.toLowerCase() === repo.toLowerCase() &&
+              claim.pr.head_sha.toLowerCase() === entry.head)
+          ))
+            continue;
+          if (state !== undefined && state !== claim.state) return "unknown";
+          state = claim.state;
+        }
+        return state ?? "clear";
+      },
+    };
+  } catch {
+    return unknown();
+  }
+}

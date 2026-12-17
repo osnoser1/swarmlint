@@ -346,3 +346,22 @@ export async function inspectGithub(
     })
   ).toString();
 }
+
+// Run read-only inspection adapters without a shell. Discard stderr and bound output and runtime.
+export function observe(command: string[], timeout: number): { pid: number; output: string } {
+  const [exe, ...args] = command;
+  if (exe === undefined) throw new Error("Missing executable");
+  const result = spawnSync(exe, args, {
+    killSignal: "SIGKILL",
+    timeout,
+    stdio: ["ignore", "pipe", "ignore"],
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...callerEnvironment(), GIT_OPTIONAL_LOCKS: "0" },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error("Inspection command failed");
+  return {
+    pid: result.pid,
+    output: new TextDecoder("utf8", { fatal: true }).decode(result.stdout),
+  };
+}
