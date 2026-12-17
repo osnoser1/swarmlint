@@ -1,12 +1,21 @@
 // mountinfo uses paths relative to the reader's root. Bind sources are
 // identified by filesystem device and root, never by the source label.
+interface Layer {
+  key: string;
+  path: string;
+}
 interface Mount {
+  id: string;
+  parent: string;
   device: string;
   root: string;
   point: string;
   type: string;
   source: string;
-  layers: string[];
+  // Stacked filesystems expose other directories. Opaque ones do not list them.
+  stacked: boolean;
+  layers: Layer[];
+  opaque: boolean;
 }
 export type Table = Mount[];
 function decode(s: string) {
@@ -14,14 +23,16 @@ function decode(s: string) {
     String.fromCharCode(Number.parseInt(octal, 8)),
   );
 }
-function overlay(options: string) {
-  const layers: string[] = [];
+const layerKeys = ["lowerdir", "lowerdir+", "datadir+", "upperdir", "workdir"];
+// Split on commas before decoding: the kernel prints a comma in a path as \054.
+function overlay(options: string): Layer[] {
+  const layers: Layer[] = [];
   for (const option of options.split(",")) {
     const eq = option.indexOf("=");
     const key = eq < 0 ? option : option.slice(0, eq);
-    if (!key.includes("dir")) continue;
-    if (eq < 0 || !["lowerdir", "lowerdir+", "datadir+", "upperdir", "workdir"].includes(key)) {
-      layers.push("");
+    if (!key.includes("dir") || key === "redirect_dir") continue;
+    if (eq < 0 || !layerKeys.includes(key)) {
+      layers.push({ key, path: "" });
       continue;
     }
     const value = decode(option.slice(eq + 1));
@@ -30,16 +41,30 @@ function overlay(options: string) {
       const c = value[i];
       if (c === "\\") {
         i++;
-        if (i === value.length) layers.push("");
+        if (i === value.length) layers.push({ key, path: "" });
         else path += value[i];
       } else if (c === ":" && key === "lowerdir") {
-        if (path !== "") layers.push(path);
+        if (path !== "") layers.push({ key, path });
         path = "";
       } else path += c;
     }
-    layers.push(path);
+    layers.push({ key, path });
   }
-  return layers.length ? layers : [""];
+  return layers.length ? layers : [{ key: "lowerdir", path: "" }];
+}
+function fuse(type: string) {
+  return type === "fuse" || type.startsWith("fuse.");
+}
+function stacking(type: string, source: string, options: string) {
+  if (type === "overlay" || type === "overlayfs")
+    return { stacked: true, layers: overlay(options), opaque: false };
+  if (!fuse(type) && !["shiftfs", "ecryptfs", "aufs"].includes(type))
+    return { stacked: false, layers: [], opaque: false };
+  if (type !== "aufs" && source.startsWith("/"))
+    return { stacked: true, layers: [{ key: "source", path: source }], opaque: false };
+  // Without allow_other or allow_root, only the mounting user can use a FUSE mount.
+  const shared = options.split(",").some((o) => o === "allow_other" || o === "allow_root");
+  return { stacked: true, layers: [], opaque: !fuse(type) || shared };
 }
 function under(path: string, base: string) {
   return base === "/" || path === base || path.startsWith(base + "/");
@@ -52,6 +77,7 @@ function suffix(path: string, base: string) {
 }
 export function parseMounts(data: string, root = "/"): Table {
   const mounts: Table = [];
+  const ids = new Set<string>();
   for (const line of data.split("\n")) {
     if (!line) continue;
     const parts = line.split(" ");
@@ -67,6 +93,7 @@ export function parseMounts(data: string, root = "/"): Table {
       parent === "" ||
       !/^\d+$/u.test(id) ||
       !/^\d+$/u.test(parent) ||
+      ids.has(id) ||
       device === undefined ||
       device === "" ||
       !/^\d+:\d+$/u.test(device) ||
@@ -85,29 +112,58 @@ export function parseMounts(data: string, root = "/"): Table {
       parts.length !== dash + 4
     )
       throw new Error("Invalid mountinfo entry");
+    ids.add(id);
+    const decoded = decode(source);
     mounts.push({
+      id,
+      parent,
       device,
       root: decode(sourceRoot).replace(/\/\/deleted$/u, "") || "/",
       point: append(root, decode(point)),
       type,
-      source: decode(source),
-      layers: type === "overlay" ? overlay(options) : [],
+      source: decoded,
+      ...stacking(type, decoded, options),
     });
   }
   if (!mounts.length) throw new Error("Missing mountinfo");
   return mounts;
 }
 
-function index(table: Table) {
-  // Later entries shadow earlier mounts at the same point.
-  const points = new Map(table.map((m) => [m.point, m]));
-  return (name: string) => {
-    let path = name;
-    for (;;) {
-      const m = points.get(path);
-      if (m || path === "/") return m;
-      path = path.slice(0, path.lastIndexOf("/")) || "/";
+// Path resolution crosses the first mountpoint below the current mount. A mount
+// stacked at the same point is a child of the mount it covers, so the walk ends
+// at the top of each stack whatever the table order.
+function resolver(table: Table) {
+  const ids = new Set(table.map((m) => m.id));
+  const children = new Map<string, Mount[]>();
+  const roots: Mount[] = [];
+  for (const m of table) {
+    if (m.parent === m.id || !ids.has(m.parent)) roots.push(m);
+    else children.set(m.parent, [...(children.get(m.parent) ?? []), m]);
+  }
+  function pick(list: Mount[], path: string, deepest: boolean) {
+    let best: Mount[] = [];
+    for (const m of list) {
+      if (!under(path, m.point)) continue;
+      const order = best[0] === undefined ? 0 : m.point.length - best[0].point.length;
+      if (best[0] === undefined || (deepest ? order > 0 : order < 0)) best = [m];
+      else if (order === 0) best.push(m);
     }
+    return best.length === 1 ? best[0] : best.length ? null : undefined;
+  }
+  return (path: string): Mount | undefined => {
+    let current = pick(roots, path, true);
+    for (let steps = 0; current; steps++) {
+      if (steps > table.length) return undefined;
+      const parent: Mount = current;
+      const next = pick(
+        (children.get(parent.id) ?? []).filter((m) => under(m.point, parent.point)),
+        path,
+        false,
+      );
+      if (next === undefined) return parent;
+      current = next;
+    }
+    return undefined;
   };
 }
 function translate(checkout: string, root: string, point: string) {
@@ -118,69 +174,128 @@ function translate(checkout: string, root: string, point: string) {
 function nfs(m: Mount) {
   return m.type === "nfs" || m.type === "nfs4";
 }
+function push<T>(map: Map<string, T[]>, key: string, value: T) {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+// Reject . and .. when links cannot be followed. Missing paths return null.
+export function lexical(path: string): string | null {
+  if (path.split("/").some((p) => p === ".." || p === ".")) return null;
+  return path.replace(/\/+/gu, "/").replace(/\/$/u, "") || "/";
+}
 export interface Match {
   active: boolean;
   exposed: boolean;
   uncertain?: string;
 }
+interface Key {
+  device: string;
+  root: string;
+  home: boolean;
+}
 // Resolve layer paths once per pass. The same checkout can be visible in
-// another namespace, including through an inherited descriptor.
-export function mountMatcher(own: Table, tables: Table[], ancestors: Set<string>) {
-  const visible = index(own);
-  const mounts = tables.flat();
-  const layers: { mount: Mount; device?: string; root?: string }[] = [];
-  for (const table of tables) {
-    const local = table === own ? visible : index(table);
+// another namespace, including through an inherited descriptor. Table 0 is the
+// inspector's. canonical(path, table) follows links in that table's namespace.
+export function mountMatcher(
+  tables: Table[],
+  ancestors: Set<string>,
+  canonical: (path: string, table: number) => string | null = lexical,
+) {
+  const own = tables[0] ?? [];
+  const resolvers = tables.map(resolver);
+  const resolveOwn = resolvers[0] ?? (() => undefined);
+  const byDevice = new Map<string, Mount[]>();
+  for (const table of tables) for (const m of table) push(byDevice, m.device, m);
+  const unknown: Mount[] = [];
+  const layers = new Map<string, { mount: Mount; root: string }[]>();
+  // Docker layers exist only in the host namespace. Keep a layer unless no namespace resolves it.
+  function locate(raw: string, table: number) {
+    if (!raw.startsWith("/")) return undefined;
+    const found: { device: string; root: string }[] = [];
+    for (const index of new Set([0, table])) {
+      const path = canonical(raw, index);
+      if (path === null) continue;
+      const base = resolvers[index]?.(path);
+      if (!base || !base.root.startsWith("/")) return undefined;
+      found.push({ device: base.device, root: append(base.root, suffix(path, base.point)) });
+    }
+    return found.length ? found : undefined;
+  }
+  for (const [index, table] of tables.entries())
     for (const mount of table) {
-      for (const raw of mount.layers) {
-        if (!raw.startsWith("/") || raw.split("/").some((p) => p === ".." || p === ".")) {
-          layers.push({ mount });
-          continue;
-        }
-        const path = raw.replace(/\/+/gu, "/").replace(/\/$/u, "") || "/";
-        for (const base of new Set([visible(path), local(path)])) {
-          if (!base || !base.root.startsWith("/")) layers.push({ mount });
-          else
-            layers.push({
-              mount,
-              device: base.device,
-              root: append(base.root, suffix(path, base.point)),
-            });
-        }
+      if (mount.opaque) unknown.push(mount);
+      for (const { path } of mount.layers) {
+        const found = locate(path, index);
+        if (found === undefined) unknown.push(mount);
+        else for (const { device, root } of found) push(layers, device, { mount, root });
       }
     }
+  // Removing the checkout through a stacked mount deletes files in its upper
+  // directory or FUSE source. Follow that chain in the inspector's namespace.
+  function keys(m: Mount, path: string, depth: number): Key[] | string {
+    const key = {
+      device: m.device,
+      root: append(m.root, suffix(path, m.point)),
+      home: depth === 0,
+    };
+    if (!m.stacked) return [key];
+    const overlayHome = m.type === "overlay" || m.type === "overlayfs";
+    const backing = m.layers.filter((l) => l.key === (overlayHome ? "upperdir" : "source"));
+    if (overlayHome && backing.length === 0) return [key];
+    const raw = backing[0]?.path ?? "";
+    if (backing.length !== 1 || m.type === "ecryptfs" || depth > 3 || !raw.startsWith("/"))
+      return m.point;
+    const base = canonical(raw, 0);
+    if (base === null) return m.point;
+    const full = append(base, key.root);
+    const below = resolveOwn(full);
+    if (!below || !below.root.startsWith("/")) return m.point;
+    const more = keys(below, full, depth + 1);
+    return typeof more === "string" ? more : [key, ...more];
   }
-  return (target: string): Match => {
-    const home = visible(target);
-    if (!home || !home.root.startsWith("/"))
+  return (target: string, id?: string): Match => {
+    const home = id === undefined ? resolveOwn(target) : own.find((m) => m.id === id);
+    if (!home || !home.root.startsWith("/") || !under(target, home.point))
       return { active: false, exposed: true, uncertain: target };
-    const checkout = append(home.root, suffix(target, home.point));
+    const homeId = home.id;
+    const ownMounts = new Set(own);
+    // Only the checkout's own entry, by mount ID, is not another view of it.
+    const self = (m: Mount) => m.id === homeId && ownMounts.has(m);
+    if (nfs(home))
+      for (const m of tables.flat())
+        if (!self(m) && (m.device === home.device || (nfs(m) && m.source === home.source)))
+          return { active: false, exposed: true, uncertain: m.point };
     const match: Match = { active: ancestors.has(target), exposed: false };
-    function check(m: Mount, prefix: string | undefined) {
+    // Removal descends into a nested mount and deletes its files.
+    const nested = own.find((m) => m.point !== target && m.point.startsWith(target + "/"));
+    if (nested) {
+      match.exposed = true;
+      match.uncertain = nested.point;
+    }
+    const chain = keys(home, target, 0);
+    if (typeof chain === "string") {
+      match.exposed = true;
+      match.uncertain ??= chain;
+    }
+    function check(m: Mount, prefix: string | undefined, key: Key) {
       if (prefix === undefined) return;
-      if (m !== home && prefix !== target) match.exposed = true;
+      if (!(key.home && self(m)) && prefix !== target) match.exposed = true;
       if (ancestors.has(prefix)) match.active = true;
     }
-    function unknown(m: Mount) {
+    function opaque(m: Mount) {
       match.exposed = true;
-      if (ancestors.has(m.point)) match.uncertain = m.point;
+      if (ancestors.has(m.point)) match.uncertain ??= m.point;
     }
-    for (const m of mounts) {
-      if (
-        nfs(home) &&
-        m !== home &&
-        (m.device === home.device || (nfs(m) && m.source === home.source))
-      )
-        return { active: false, exposed: true, uncertain: m.point };
-      if (m.device === home.device) {
-        if (!m.root.startsWith("/")) unknown(m);
-        else check(m, translate(checkout, m.root, m.point));
+    for (const key of typeof chain === "string" ? [] : chain) {
+      for (const m of byDevice.get(key.device) ?? []) {
+        if (!m.root.startsWith("/")) opaque(m);
+        else check(m, translate(key.root, m.root, m.point), key);
       }
+      for (const { mount, root } of layers.get(key.device) ?? [])
+        check(mount, translate(key.root, root, mount.point), key);
     }
-    for (const { mount, device, root } of layers) {
-      if (root === undefined) unknown(mount);
-      else if (device === home.device) check(mount, translate(checkout, root, mount.point));
-    }
+    for (const m of unknown) opaque(m);
     return match;
   };
 }
