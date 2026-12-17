@@ -228,7 +228,7 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
   threshold(config);
   policy(config);
   const root = storeRoot(config, hooks);
-  const settings = { ...config };
+  const settings = Object.assign({}, config);
   return {
     metrics: async (scope) => metrics(root, settings, hooks, scope),
     size: (options) => boundary(() => hostSize(root, settings, options)),

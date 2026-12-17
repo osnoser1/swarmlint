@@ -553,7 +553,7 @@ void test("read-only producer directories publish, and cleanup keeps the produce
 
 void test("refuse unsafe roots, keys, links, policies and limits with recovery actions", async (t) => {
   const { config, root } = fixture(t);
-  assert.throws(() => createEvidenceStore({ root } as StoreConfig), code("EVIDENCE_CONFIG"));
+  assert.throws(() => makeStore({ root }), code("EVIDENCE_CONFIG"));
   assert.throws(
     () => makeStore({ ...config, root: join(import.meta.dirname, "inside") }),
     code("EVIDENCE_UNSAFE_ROOT"),

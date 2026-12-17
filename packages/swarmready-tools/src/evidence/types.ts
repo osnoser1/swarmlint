@@ -63,12 +63,24 @@ export interface SensitivityPolicy {
   inspector(relpath: string): { update(chunk: Uint8Array): Inspection; finish(): Inspection };
 }
 
+export interface SensitivityConfig {
+  blockedHostnames: string[];
+  blockedDatabaseNames: string[];
+  blockedContentPatterns: string[];
+  blockedPathGlobs: string[];
+}
+
 export interface StoreConfig {
   root?: string | null;
   defaultHost?: string;
   /** Environment variables read in order when the caller omits an actor field. */
   actorEnv?: { agentRunId?: string[]; sessionId?: string[] };
-  policy: SensitivityPolicy;
+  policy?: SensitivityPolicy;
+  sensitivityPolicy?: SensitivityPolicy;
+  sensitivity?: Partial<SensitivityConfig>;
+  schemaVersion?: 1;
+  ephemeralRoot?: string;
+  quarantineRefusals?: boolean;
   changeRequestResolver?: ChangeRequestResolver | Partial<ResolverConfig>;
   verifyOnReuse?: boolean;
   retention?: Partial<RetentionConfig>;
@@ -369,6 +381,7 @@ export interface QuotaConfig {
 }
 
 export interface RepoConfig {
+  sensitivity?: Partial<SensitivityConfig>;
   quotas?: Partial<
     Pick<
       QuotaConfig,

@@ -1,10 +1,25 @@
+import { addPolicy, configured } from "./guard/configured.ts";
 import type { StoreConfig } from "./types.ts";
 
 export function settings(config: StoreConfig, key: string): StoreConfig {
   const local = config.repos?.[key];
   if (!local) return config;
+  const sensitivity = Object.assign({}, config.sensitivity);
+  for (const key of [
+    "blockedHostnames",
+    "blockedDatabaseNames",
+    "blockedPathGlobs",
+    "blockedContentPatterns",
+  ] as const) {
+    const extra = local.sensitivity?.[key];
+    if (extra) sensitivity[key] = [...new Set([...(sensitivity[key] ?? []), ...extra])];
+  }
   return {
     ...config,
+    sensitivity,
+    ...(config.policy && local.sensitivity
+      ? { policy: addPolicy(config.policy, configured(local.sensitivity)) }
+      : {}),
     quotas: Object.assign({}, config.quotas, local.quotas),
     retention: Object.assign({}, config.retention, local.retention),
   };
