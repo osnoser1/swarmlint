@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { currentOwner, fingerprint, writeRecord } from "../shared/index.ts";
+import { currentOwner, fingerprint, shellQuote, writeRecord } from "../shared/index.ts";
 import { day } from "./links.ts";
 import { record } from "./records.ts";
 import { locked } from "./reservation.ts";
@@ -520,6 +520,7 @@ void test("hung callback leaves uncached runs intact and uses cached activity", 
 
 for (const scenario of [
   "unlinked",
+  "moved pin",
   "unknown",
   "open",
   "merged",
@@ -569,6 +570,7 @@ for (const scenario of [
       created +
       {
         unlinked: 14,
+        "moved pin": 14,
         unknown: 21,
         open: 24,
         merged: 33,
@@ -598,6 +600,27 @@ for (const scenario of [
         writeRecord(join(base, "pins", pin.pinId + ".json"), JSON.stringify(pin));
       }
       expected = !invalid && pin.expiresAt !== null ? Date.parse(pin.expiresAt) : null;
+    }
+    if (scenario === "moved pin") {
+      const bad = join(base, "pins/broken.json");
+      mkdirSync(join(base, "pins"), { recursive: true, mode: 0o700 });
+      writeFileSync(bad, "{");
+      const report = await store.prune({ apply: false });
+      const dest = join(base, "broken.json.invalid");
+      assert.ok(
+        report.issues.some(
+          (i) => i.nextAction?.endsWith("mv " + shellQuote(bad) + " " + shellQuote(dest)) === true,
+        ),
+        JSON.stringify(report.issues),
+      );
+      renameSync(bad, dest);
+      writeFileSync(bad + ".invalid", "{");
+      assert.deepEqual((await store.query({ pinned: true })).runs, []);
+      assert.equal((await store.size({ refresh: true })).runs, 1);
+      assert.equal((await makeStore(config).size({ all: true })).totals.runs, 1);
+      const preserved = (await store.prune({ apply: false })).issues;
+      assert.deepEqual(preserved.map((i) => i.path).sort(), [dest, bad + ".invalid"].sort());
+      for (const i of preserved) assert.match(i.message, /preserved/iu);
     }
     const result = await store.verifyRef({
       version: 1,

@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { fingerprint, isTimestamp, writeRecord } from "../shared/index.ts";
 import { runCommand } from "../shared/process.ts";
 import { present, refuse } from "./layout.ts";
-import { changeRequestId, validPin } from "./links.ts";
-import { directory } from "./query.ts";
+import { changeRequestId } from "./links.ts";
+import { directory, pinRecords } from "./query.ts";
 import { invalidRecord, record } from "./records.ts";
 import type {
   ChangeRequestResolver,
@@ -59,14 +59,16 @@ export function stamp(path: string): { dev: string; ino: string; size: string; m
   };
 }
 
+function preserved(path: string, issues?: MaintenanceIssue[]) {
+  issues?.push({
+    path,
+    code: "EVIDENCE_IO",
+    message: "Preserved record moved aside for inspection. Review it before restoring it.",
+  });
+}
 export function entries(dir: string, valid: RegExp, issues?: MaintenanceIssue[]): string[] {
   return list(dir).filter((name) => {
-    if (name.endsWith(".invalid"))
-      issues?.push({
-        path: join(dir, name),
-        code: "EVIDENCE_IO",
-        message: "Preserved record moved aside for inspection. Review it before restoring it.",
-      });
+    if (name.endsWith(".invalid")) preserved(join(dir, name), issues);
     return valid.test(name);
   });
 }
@@ -75,13 +77,14 @@ export function pins(
   base: string,
   issues?: MaintenanceIssue[],
 ): { pin: PinRecord; path: string; stamp: ReturnType<typeof stamp> }[] {
-  const dir = join(base, "pins");
-  return entries(dir, /\.json$/u, issues).map((name) => {
-    const path = join(dir, name);
-    const pin = record(path) as unknown as PinRecord | undefined;
-    if (!validPin(pin) || pin.pinId + ".json" !== name) invalidRecord(path);
-    return { pin, path, stamp: stamp(path) };
-  });
+  if (issues)
+    for (const name of list(base))
+      if (name.endsWith(".invalid")) preserved(join(base, name), issues);
+  return pinRecords(base, undefined, (path) => preserved(path, issues)).map(({ pin, path }) => ({
+    pin,
+    path,
+    stamp: stamp(path),
+  }));
 }
 
 export type Cache = ChangeRequestState & { checkedAt: string };

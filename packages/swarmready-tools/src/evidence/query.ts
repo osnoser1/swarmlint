@@ -37,22 +37,33 @@ export function entries(dir: string | undefined): string[] {
   }
   return names;
 }
-export function pins(base: string, onUnreadable?: (e: unknown) => void): PinRecord[] {
-  const active: PinRecord[] = [];
-  const now = new Date().toISOString();
+export function pinRecords(
+  base: string,
+  onUnreadable?: (e: unknown) => void,
+  preserved?: (path: string) => void,
+): { pin: PinRecord; path: string }[] {
+  const records: { pin: PinRecord; path: string }[] = [];
   for (const name of entries(directory(base, "pins"))) {
     const path = join(base, "pins", name);
+    if (name.endsWith(".invalid")) preserved?.(path);
+    if (!name.endsWith(".json")) continue;
     try {
       const p = record(path);
       if (!p) continue;
       if (!validPin(p) || name !== p.pinId + ".json") invalidRecord(path);
-      if (p.expiresAt === null || p.expiresAt > now) active.push(p);
+      records.push({ pin: p, path });
     } catch (e) {
       if (!onUnreadable) throw e;
       onUnreadable(e);
     }
   }
-  return active;
+  return records;
+}
+export function pins(base: string, onUnreadable?: (e: unknown) => void): PinRecord[] {
+  const now = new Date().toISOString();
+  return pinRecords(base, onUnreadable)
+    .map(({ pin }) => pin)
+    .filter((p) => p.expiresAt === null || p.expiresAt > now);
 }
 export function live(base: string, id: string): boolean {
   if (!RUN_ID.test(id)) usage("Invalid run ID.", "Use a run ID from swarmready evidence list.");

@@ -23,6 +23,7 @@ export function record(path: string): Record<string, unknown> | undefined {
   try {
     return readRecord(path);
   } catch (error) {
+    if (basename(dirname(path)) === "pins") invalidRecord(path);
     if (error instanceof ToolError)
       throw new ToolError("EVIDENCE_IO", error.message, error.nextAction);
     invalidRecord(path);
