@@ -2,6 +2,10 @@
 
 These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-cases.md#wl-mount-reexposure-fixtures). For `lines` or `inspector`, concatenate `base` entries selected by `base_indices` in order with `append`. Other tables are complete. In `foreign_fixtures`, compare each foreign table against the inspector-derived checkout identity; private-path verification and the private directory are explicit inputs. Stub filesystem state and process references as recorded; `Pass` means only this gate passes. `group` is an organizing label and does not change the verdict. Each fixture has an independent temporary process and mount source.
 
+When `checkout_lexical` and `private_dir_lexical` are present, start with those paths and resolve them using `fs.symlinks`. Check the result against `checkout` and the qualifying `private_dir` before comparing mounts. The mode, owner and ACL describe the candidate directory. Even a mode-0700 candidate fails verification if it lies outside the canonical checkout's ancestor chain. In that case expect `private_dir: null` and `private_verified: false`.
+
+The optional `mapping_unknown` stub marks the inspector's checkout mount (`inspector`) or the foreign same-device entry (`foreign`) as unable to report ID mapping reliably. Otherwise field 6 reports mapping status.
+
 ```json
 {
   "base": [
@@ -2568,7 +2572,9 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
           "/alias": "/work/users/u",
           "/private/wt": "/srv/wt"
         }
-      }
+      },
+      "checkout_lexical": "/alias/repos/wt",
+      "private_dir_lexical": "/alias"
     },
     {
       "id": "Y39",
@@ -2583,7 +2589,7 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "private_verified": false,
       "private_owner_matches": true,
       "private_acl": "none",
-      "private_mode": "0755",
+      "private_mode": "0700",
       "foreign_table": ["800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw"],
       "expected": "Keep",
       "fs": {
@@ -2591,7 +2597,9 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
           "/alias": "/work/users/u",
           "/private/wt": "/srv/wt"
         }
-      }
+      },
+      "checkout_lexical": "/private/wt",
+      "private_dir_lexical": "/private"
     },
     {
       "id": "Y40",
@@ -2759,6 +2767,75 @@ These synthetic inputs expand the [mount re-exposure matrix](worktree-lifecycle-
       "foreign_table": ["800 799 259:2 / / ro,noatime - ext4 /dev/nvme0n1p2 rw"],
       "expected": "Keep",
       "fs": null
+    },
+    {
+      "id": "Y48",
+      "description": "mapping status unknown on the foreign entry (stubbed)",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /app rw - ext4 /dev/nvme0n1p2 rw"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep",
+      "mapping_unknown": "foreign"
+    },
+    {
+      "id": "Y49",
+      "description": "mapping status unknown on the inspector checkout mount (stubbed)",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "800 799 0:70 / / rw - tmpfs tmpfs rw",
+        "811 800 259:2 /work /app rw - ext4 /dev/nvme0n1p2 rw"
+      ],
+      "fs": null,
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep",
+      "mapping_unknown": "inspector"
+    },
+    {
+      "id": "Y50",
+      "description": "FUSE allow_other path source under EACCES, no lexical overlap (type undetermined)",
+      "inspector": [
+        "43 1 259:2 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p2 rw",
+        "34 43 0:29 / /run rw,nosuid,nodev shared:13 - tmpfs tmpfs rw",
+        "52 43 0:25 / /proc rw - proc proc rw"
+      ],
+      "checkout": "/work/users/u/repos/wt",
+      "foreign_table": [
+        "900 899 0:70 / / rw - tmpfs tmpfs rw",
+        "913 900 0:151 / /pub rw - fuse.sshfs /var/lib/private/x rw,user_id=0,group_id=0,allow_other"
+      ],
+      "fs": {
+        "symlinks": {},
+        "missing": [],
+        "eacces": ["/var/lib/private"]
+      },
+      "private_dir": "/work/users/u",
+      "private_verified": true,
+      "private_mode": "0700",
+      "private_owner_matches": true,
+      "private_acl": "none",
+      "expected": "Keep"
     }
   ]
 }
