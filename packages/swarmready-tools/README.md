@@ -108,3 +108,21 @@ compiled `bin` and `exports` target and on each `native-*probe.ts`, and rejects
 blockers and Node divergences. A new entry point joins the gate through
 `package.json`. To run the linked smoke tests, put Clang on PATH and run
 `pnpm --filter @swarm-ax/swarmready-tools exec node native-smoke.ts` from the workspace root.
+
+### Evidence stress tests
+
+The default test runs eight writers and a reader twice, with SIGKILL in the
+second round. Set `SWARMREADY_STRESS_REPORT=1` to print per-round counts.
+Set `SWARMREADY_STRESS_SEED` to the reported seed to replay one round per
+selected width. A failure prints a command for replaying just its width.
+For the longer 32- and 128-writer runs, set `TMPDIR` to a writable directory
+on disk. The test rejects Linux tmpfs for these runs.
+
+```sh
+TMPDIR=/path/on/disk pnpm --filter @swarm-ax/swarmready-tools test:stress
+```
+
+Each width runs pairs of rounds for about a minute, up to 24 rounds.
+Each round removes its store before the next starts. Every chaotic round covers all seven kill points. Seeds determine
+which writer hits each point and the timer delay. Process scheduling can change the point at
+which a timed kill lands.
