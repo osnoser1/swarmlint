@@ -2,5 +2,8 @@
 import { basename } from "node:path";
 
 import { main } from "./main.ts";
+import { scanFlag, writeProcessScan } from "./worktree/observation.ts";
 
-await main(process.argv.slice(2), basename(process.argv[1] ?? ""));
+const args = process.argv.slice(2);
+if (args[0] === scanFlag) writeProcessScan(args.slice(1));
+else await main(args, basename(process.argv[1] ?? ""));

@@ -13,6 +13,10 @@ This is the public summary of the [design review for #423](https://github.com/sw
 - **B7. NFS.** A second mount with the same device or server and export keeps the checkout even without a reference. Include the mountpoint in the diagnostic.
 - **B8. Namespace visibility.** Inspect readable tasks across namespaces independently of container checks.
 
+## Pass deadline
+
+Run process inspection in one [supervised child](supervise-process.ts) per pass so that stalled filesystem I/O cannot block inventory. The two-second deadline covers process and mount discovery, the retry and every candidate match. The child runs from `/` with a fixed locale. stdin and stderr are `/dev/null`, and stdout is a private result file, unlinked before the child starts. The child closes inherited descriptors before it inspects anything, because the native runtime passes them on. If the deadline expires, send SIGKILL and return without waiting for the exit. A kernel request can leave the child blocked after SIGKILL, and a result pipe would stay open until then. An expired or failed scan keeps every candidate that reaches the process gate with `unknown-checkout-process`.
+
 ## Mount identification
 
 - **Checkout mount.** Take the checkout’s mount from the kernel: open it with `O_PATH` and read `mnt_id` from `/proc/self/fdinfo`. Exclude only that entry, by mount ID, when looking for other views.
