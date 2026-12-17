@@ -424,6 +424,9 @@ void test("WL-unreadable-git-identity validates every record of the listing", as
     ["an empty branch", listing(primary, linked + "\0branch ")],
     ["prunable without a reason", listing(primary, linked + "\0prunable")],
     ["an unknown line", listing(primary, linked + "\0detached\0shallow")],
+    ["a HEAD with a trailing byte", listing(primary, linked + "0")],
+    ["a word that starts with detached", listing(primary, linked + "\0detachedx")],
+    ["a word that starts with locked", listing(primary, linked + "\0lockedx")],
     ["an empty listing", Buffer.from("\0\0")],
     ["an empty record", Buffer.from(primary + "\0\0\0\0", "latin1")],
   ] as const)
