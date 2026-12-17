@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { isTimestamp, readOptional } from "../shared/files.ts";
 import { shellQuote } from "../shared/output.ts";
 import type { Options, Context } from "./gate.ts";
+import { requireProgram, resolveProgram } from "./git-program.ts";
 import { observe } from "./git.ts";
 
 type RecordValue = Record<string, unknown>;
@@ -148,7 +149,8 @@ export function ownershipPass(options: Options, length: number): Ownership {
     ) {
       const argv = command.map((arg) => (arg === "{repo-dir}" ? options.repo : arg));
       next = argv.map(shellQuote).join(" ");
-      data = JSON.parse(observe(argv, timeoutMs).output) as unknown;
+      const program = requireProgram(resolveProgram(argv[0] ?? ""));
+      data = JSON.parse(observe(program, argv.slice(1), timeoutMs).output) as unknown;
     } else return unknown();
     const snapshot = validate(data, repo, requiredSources, length);
     if (!snapshot) return unknown();

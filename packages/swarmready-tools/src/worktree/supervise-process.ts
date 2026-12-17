@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
+import type { ResolvedProgram } from "./git-program.ts";
 import { launchObserver } from "./git.ts";
 
 const limit = 16 * 1024 * 1024;
@@ -51,7 +52,7 @@ function contents(fd: number): Buffer | undefined {
 // Accept only a complete result and a successful exit within one deadline.
 // A blocked child can retain stdout after SIGKILL. Release it without waiting.
 export function superviseProcess(
-  executable: string,
+  executable: ResolvedProgram,
   args: string[],
   timeout = 2000,
   native = process.argv[0] === "scriptc",

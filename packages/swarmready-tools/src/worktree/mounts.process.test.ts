@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+
+import { childProcess } from "../test/worktree-process.ts";
 
 // Build the #481 review shapes on the real kernel inside a private mount
 // namespace. Run with: sudo -n node --test src/worktree/mounts.process.test.ts
@@ -57,7 +58,9 @@ void test(
   { skip: process.platform !== "linux" || process.getuid?.() !== 0 },
   (t) => {
     // capability: The Linux kernel must permit a private mount namespace with tmpfs and overlay.
-    if (spawnSync("unshare", ["-m", "--propagation", "private", "true"]).status !== 0) {
+    if (
+      childProcess.spawnSync("unshare", ["-m", "--propagation", "private", "true"]).status !== 0
+    ) {
       t.skip("Private mount namespace unavailable");
       return;
     }
@@ -71,8 +74,9 @@ void test(
       ["beneath.py", beneath],
     ] as const)
       writeFileSync(join(here, name), text);
-    const python = spawnSync("python3", ["-c", "import ctypes"]).status === 0 ? "python3" : "";
-    const run = spawnSync(
+    const python =
+      childProcess.spawnSync("python3", ["-c", "import ctypes"]).status === 0 ? "python3" : "";
+    const run = childProcess.spawnSync(
       "unshare",
       [
         "-m",

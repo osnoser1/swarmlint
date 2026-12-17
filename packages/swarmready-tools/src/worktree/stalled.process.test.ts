@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { childProcess } from "../test/worktree-process.ts";
+
 // While a fixture runs, every root process scan on the host blocks or times
 // out, so these tests run only on request, alone:
 //   sudo -n env SWARMREADY_TEST_STALLED_FUSE=1 node --test src/worktree/stalled.process.test.ts
-// SWARMREADY_TEST_WORKTREE_CLI selects a built CLI: dist/cli.js or a native binary.
+// SWARMREADY_TEST_WORKTREE_CLI selects dist/cli.js or a native binary.
+// For native builds set SWARMREADY_TEST_PROCESS_PROBE to compiled native-probe.ts.
 //
 // The server consumes requests without answering. Once FUSE has handed a
 // request to userspace, even SIGKILL may leave the reader blocked until the
@@ -97,6 +99,19 @@ try:
     assert child.returncode == 0
     # The blocked helper must not hold a descriptor that the CLI inherited.
     assert select.select([held], [], [], 1)[0] and os.read(held, 1) == b""
+    if len(cli) == 1:
+        # Native identity fails closed before scanning. Check the same
+        # supervisor separately with a pipe the blocked child must release.
+        for name in ("first", "second"):
+            assert ("keep " + name + " unreadable-git-identity").encode() in out, out
+        held, inherited = os.pipe()
+        child = subprocess.Popen([os.environ["SWARMREADY_TEST_PROCESS_PROBE"], "scan", str(base / "first")],
+            cwd="repo", stdout=subprocess.PIPE, pass_fds=(inherited,))
+        os.close(inherited)
+        scan, _ = child.communicate(timeout=5)
+        assert child.returncode == 0
+        assert select.select([held], [], [], 1)[0] and os.read(held, 1) == b""
+        out += scan
     assert select.select([server.stdout], [], [], 0)[0] and server.stdout.readline().startswith(b"blocked")
     sys.stdout.buffer.write(out)
 finally:
@@ -133,7 +148,7 @@ for (const shape of [
       // capability: Real FUSE requests require /dev/fuse, Python and private mounts.
       if (
         !existsSync("/dev/fuse") ||
-        spawnSync("unshare", [
+        childProcess.spawnSync("unshare", [
           "-m",
           "--propagation",
           "private",
@@ -149,21 +164,30 @@ for (const shape of [
       const cwd = mkdtempSync(join(tmpdir(), "stalled-"));
       t.after(() => rmSync(cwd, { recursive: true, force: true }));
       writeFileSync(join(cwd, "fixture.py"), fixture);
-      const result = spawnSync(
+      const result = childProcess.spawnSync(
         "unshare",
         ["-m", "--propagation", "private", "python3", "-I", "fixture.py", shape, ...command],
         {
           cwd,
           encoding: "utf8",
           timeout: 15000,
-          env: { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+          env: {
+            SWARMREADY_TEST_PROCESS_PROBE: process.env.SWARMREADY_TEST_PROCESS_PROBE,
+            PATH: "/usr/bin:/bin",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+          },
         },
       );
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /Process scan failed or exceeded 2000 ms/u);
       for (const name of ["first", "second"])
         assert.ok(
-          result.stdout.includes("keep " + name + " unknown-checkout-process"),
+          result.stdout.includes(
+            "keep " +
+              name +
+              (command.length === 1 ? " unreadable-git-identity" : " unknown-checkout-process"),
+          ),
           result.stdout,
         );
     },

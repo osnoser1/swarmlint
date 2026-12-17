@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdtempSync,
@@ -17,9 +16,10 @@ import { test, after } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 
 import { shellQuote } from "../shared/output.ts";
+import { childProcess, execFileSync, inspectGit, spawn } from "../test/worktree-process.ts";
 import { gates } from "./gates.generated.ts";
 import { gate as processGate } from "./gates/checkout-process.ts";
-import { inspectGit } from "./git.ts";
+import { resolveProgram } from "./git-program.ts";
 import { inventory } from "./inventory.ts";
 import { linuxPaths, processObservation } from "./observation.ts";
 import { ownershipPass } from "./ownership.ts";
@@ -638,7 +638,7 @@ void test(
   { skip: process.platform !== "linux" || process.getuid?.() !== 0 },
   async (t) => {
     // capability: The Linux kernel must permit a private bwrap mount namespace.
-    if (spawnSync("bwrap", ["--ro-bind", "/", "/", "true"]).status !== 0) {
+    if (childProcess.spawnSync("bwrap", ["--ro-bind", "/", "/", "true"]).status !== 0) {
       t.skip("Private bind mount unavailable");
       return;
     }
@@ -1053,13 +1053,22 @@ void test(busy + "failed launch preserves the deadline reason through inventory"
 void test(busy + "superviseProcess does not wait for descendants that keep the result pipe", () => {
   const source = `
     const { superviseProcess } = await import(process.argv[1]);
-    const result = await superviseProcess("/bin/sh", ["-c", "echo done; sleep 5 &"], 300);
+    const { shellProgram } = await import(new URL("./git-program.ts", process.argv[1]));
+    const result = await superviseProcess(shellProgram(), ["-c", "echo done; sleep 5 &"], 300);
     if (result !== undefined) process.exitCode = 1;
   `;
-  const child = spawnSync(
+  const child = childProcess.spawnSync(
     process.execPath,
     ["-e", source, new URL("./supervise-process.ts", import.meta.url).href],
     { timeout: 3000, encoding: "utf8" },
   );
   assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+});
+
+void test(unknown + "producer resolution rejects cwd-dependent commands", () => {
+  assert.equal(resolveProgram("./producer", "/bin"), undefined);
+  assert.equal(resolveProgram("sh", ":/bin"), undefined);
+  assert.equal(resolveProgram("sh", ".:/bin"), undefined);
+  assert.equal(resolveProgram("sh", "/bin:."), "/bin/sh");
+  assert.equal(resolveProgram("/bin/sh", "."), "/bin/sh");
 });

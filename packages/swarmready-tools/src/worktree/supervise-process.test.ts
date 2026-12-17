@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { runtimeProgram, shellProgram } from "./git-program.ts";
 import { closeInherited, superviseProcess } from "./supervise-process.ts";
 
 void test("superviseProcess isolates the pipe, arguments and environment", async () => {
@@ -11,21 +12,21 @@ void test("superviseProcess isolates the pipe, arguments and environment", async
     if (process.env.HOME || process.env.NODE_OPTIONS || process.cwd() !== "/") process.exit(3);
     process.stdout.write(process.argv[1]);
   `;
-  const result = await superviseProcess(process.execPath, ["-e", source, "--", "--literal"]);
+  const result = await superviseProcess(runtimeProgram(), ["-e", source, "--", "--literal"]);
   assert.equal(result?.toString(), "--literal");
 });
 void test(
   "superviseProcess passes no descriptor beyond stdout",
   { skip: process.platform !== "linux" },
   async () => {
-    const result = await superviseProcess("/bin/sh", ["-c", "ls /proc/$$/fd"]);
+    const result = await superviseProcess(shellProgram(), ["-c", "ls /proc/$$/fd"]);
     assert.equal(result?.toString(), "0\n1\n2\n");
   },
 );
 void test("superviseProcess rejects failed launch and nonzero exit with output", async () => {
-  assert.equal(await superviseProcess("/missing/node", []), undefined);
+  assert.equal(await superviseProcess(runtimeProgram(), ["bad\0arg"]), undefined);
   assert.equal(
-    await superviseProcess(process.execPath, ["-e", 'console.log("ok"); process.exitCode = 1']),
+    await superviseProcess(runtimeProgram(), ["-e", 'console.log("ok"); process.exitCode = 1']),
     undefined,
   );
 });
@@ -34,7 +35,7 @@ void test(
   { timeout: 5000 },
   async () => {
     const source = 'console.log("partial"); setInterval(() => {}, 1000)';
-    assert.equal(await superviseProcess(process.execPath, ["-e", source], 200), undefined);
+    assert.equal(await superviseProcess(runtimeProgram(), ["-e", source], 200), undefined);
   },
 );
 void test("closeInherited closes descriptors above stderr without close-on-exec", () => {
@@ -54,7 +55,7 @@ void test("closeInherited closes descriptors above stderr without close-on-exec"
 });
 
 void test("superviseProcess pins PATH for inspection tools", async () => {
-  const result = await superviseProcess(process.execPath, ["-p", "process.env.PATH"]);
+  const result = await superviseProcess(runtimeProgram(), ["-p", "process.env.PATH"]);
   assert.equal(result?.toString().trim(), "/usr/bin:/bin");
 });
 
@@ -65,7 +66,7 @@ for (const native of [false, true]) {
     async () => {
       const run = (size: number) =>
         superviseProcess(
-          process.execPath,
+          runtimeProgram(),
           ["-e", "process.stdout.write(Buffer.alloc(" + String(size) + "))"],
           5000,
           native,
@@ -81,7 +82,7 @@ void test(
   { skip: process.platform !== "linux" },
   async () => {
     const result = await superviseProcess(
-      process.execPath,
+      runtimeProgram(),
       [
         "-e",
         `

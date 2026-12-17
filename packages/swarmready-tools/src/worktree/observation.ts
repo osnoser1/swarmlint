@@ -1,3 +1,4 @@
+import { requireProgram, resolveProgram, runtimeProgram } from "./git-program.ts";
 import { observe } from "./git.ts";
 import { linuxPaths } from "./linux-process.ts";
 import type { Match } from "./mounts.ts";
@@ -10,7 +11,10 @@ export interface View {
   failure?: string;
   match?: (target: string, allow?: string[]) => Match;
 }
-export function macPaths(run: typeof observe = observe, inspector?: number): View {
+function macTool([name, ...args]: string[], timeout: number) {
+  return observe(requireProgram(resolveProgram(name ?? "")), args, timeout);
+}
+export function macPaths(run: typeof macTool = macTool, inspector?: number): View {
   const ps = run(["/bin/ps", "-A", "-o", "pid="], 5000);
   const excluded = inspector === undefined ? [process.pid] : [process.pid, inspector];
   const { output } = run(
@@ -81,7 +85,7 @@ async function batch(targets: string[], allow?: string[]): Promise<View> {
     process.argv[0] === "scriptc"
       ? [scanFlag, ...data]
       : ["-e", nodeWorker, "--", import.meta.url, ...data];
-  const output = await superviseProcess(process.execPath, args, deadline);
+  const output = await superviseProcess(runtimeProgram(), args, deadline);
   if (!output)
     return {
       paths: [],

@@ -29,6 +29,7 @@ import {
   paths,
   signatures,
 } from "./src/test/guard-fixtures.ts";
+import { processObservation, scanFlag, writeProcessScan } from "./src/worktree/observation.ts";
 
 // Check the sensitivity guard with the same tables as the Node tests.
 function probeGuard(): void {
@@ -102,7 +103,13 @@ function probeGuard(): void {
 // Modes: <root> exercises the runtime; contend <lock> expects LOCK_BUSY;
 // hold <lock> <ready> <release> keeps the lock until <release> exists.
 const [mode = "", lock = "", ready = "", release = ""] = process.argv.slice(2);
-if (mode === "contend") {
+// Native inventory keeps at the Node-only identity gate. Exercise the
+// supervised scan independently, with the CLI's re-entry protocol.
+if (mode === scanFlag) writeProcessScan(process.argv.slice(3));
+else if (mode === "scan") {
+  const view = await processObservation()([{ target: lock }]);
+  console.log(view.failure ?? JSON.stringify(view.match?.(lock)));
+} else if (mode === "contend") {
   try {
     await withMaintenanceLock(lock, () => undefined, { waitMs: 0 });
     throw new Error("Acquired " + lock + "; start a holder first.");
