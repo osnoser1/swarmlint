@@ -135,6 +135,9 @@ for (const [name, body] of [
   ["position", '{\n  "schemaVersion": 1,\n}'],
   ["token", '{"schemaVersion": 1, "root": }'],
   ["end", ""],
+  ["after", '{"schemaVersion":1} x'],
+  ["bom", '\uFEFF{"schemaVersion":1}'],
+  ["control-key", '{"schemaVersion":1,"quotas":{"a\\nb\\u001b[31m":1}}'],
   ["array", "[]"],
   ["version", "{}"],
   ["unknown", '{"schemaVersion":1,"quotas":{"repoHighByte":1}}'],
@@ -161,7 +164,22 @@ show("size", () => loadEvidenceConfig());
 rmSync(bad);
 chmodSync(fragments, 0o777);
 show("directory", () => loadEvidenceConfig());
+chmodSync(fragments, 0o600);
+show("search", () => loadEvidenceConfig());
 chmodSync(fragments, 0o700);
+const real = join(data, "real");
+mkdirSync(real, { mode: 0o700 });
+symlinkSync(fragments, join(real, "config.d"));
+json(join(real, "config.json"), {});
+process.env.AGENT_EVIDENCE_CONFIG = join(real, "config.json");
+show("fragments-link", () => loadEvidenceConfig());
+rmSync(join(real, "config.d"));
+symlinkSync(real, join(data, "linked"));
+process.env.AGENT_EVIDENCE_CONFIG = join(data, "linked", "config.json");
+show("folder-link", () => loadEvidenceConfig());
+symlinkSync(join(real, "config.json"), join(real, "base.json"));
+process.env.AGENT_EVIDENCE_CONFIG = join(real, "base.json");
+show("base-link", () => loadEvidenceConfig());
 process.env.AGENT_EVIDENCE_CONFIG = join(data, "missing.json");
 show("missing", () => loadEvidenceConfig());
 process.env.AGENT_EVIDENCE_CONFIG = "";

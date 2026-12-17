@@ -8,7 +8,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { shellQuote, ToolError } from "../shared/index.ts";
 import { adapt, addPolicy, configured, pattern } from "./guard/configured.ts";
@@ -146,7 +146,7 @@ function invalid(file: string, key: string, expected: string): never {
     file,
     key,
     "expected " + expected + ".",
-    "Set " + key + " to " + expected + " in " + where(file) + ".",
+    "Set " + JSON.stringify(key) + " to " + expected + " in " + where(file) + ".",
   );
 }
 
@@ -167,7 +167,7 @@ function repoKey(origin: Origin, shown: string, name: string): string {
       shown,
       "invalid repository key.",
       "Rename " +
-        shown +
+        JSON.stringify(shown) +
         " in " +
         where(origin.file) +
         " to <host>/<path>, owner/repo or local-<sha12> with segments matching [a-z0-9._-].",
@@ -195,7 +195,7 @@ function merge(
         shown,
         "unknown setting.",
         "Rename " +
-          shown +
+          JSON.stringify(shown) +
           " in " +
           where(origin.file) +
           " to one of: " +
@@ -231,11 +231,23 @@ function linked(path: string) {
   }
 }
 
+// Move an entry aside for review: a next action never adopts content that a
+// check refused.
+function aside(path: string, suffix: string) {
+  return (
+    "mv -- " +
+    shellQuote(path) +
+    " " +
+    shellQuote(path + suffix) +
+    ", then review it and copy only the settings you trust into a file you own."
+  );
+}
+
 // Open without following links and check the open descriptor, so a swapped
-// path cannot pass. Returns undefined for a missing path.
-function openChecked(path: string, directory: boolean): number | undefined {
+// path cannot pass. Returns undefined for a missing path. `link` builds the
+// next action for a symbolic link.
+function openChecked(path: string, directory: boolean, link: () => string): number | undefined {
   const q = shellQuote(path);
-  const copy = shellQuote(path + ".tmp");
   let fd: number;
   try {
     fd = openSync(path, directory ? READ_DIR : READ_FILE);
@@ -244,24 +256,7 @@ function openChecked(path: string, directory: boolean): number | undefined {
     if (code === "ENOENT") return undefined;
     // Linux reports ENOTDIR for a link opened with O_DIRECTORY | O_NOFOLLOW.
     if (code === "ELOOP" || (code === "ENOTDIR" && linked(path)))
-      fail(
-        path,
-        undefined,
-        "is a symbolic link.",
-        "Replace the link with a copy of its target: cp " +
-          (directory ? "-R " : "") +
-          '-- "$(realpath -- ' +
-          q +
-          ')" ' +
-          copy +
-          " && " +
-          (directory ? "rm -- " + q + " && mv -- " : "mv -f -- ") +
-          copy +
-          " " +
-          q +
-          " && chmod go-w -- " +
-          q,
-      );
+      fail(path, undefined, "is a symbolic link.", link());
     if (code === "EACCES")
       fail(path, undefined, "is not readable.", "chmod u+r" + (directory ? "x" : "") + " -- " + q);
     if (code === "ENOTDIR")
@@ -293,18 +288,14 @@ function openChecked(path: string, directory: boolean): number | undefined {
         undefined,
         "is owned by another user.",
         directory
-          ? "Move the configuration to a directory you own and point AGENT_EVIDENCE_CONFIG at its config.json."
-          : "Replace it with your own copy: cp -- " +
+          ? "Review the files in " +
               q +
-              " " +
-              copy +
-              " && mv -f -- " +
-              copy +
-              " " +
-              q +
-              " && chmod go-w -- " +
-              q,
+              ", copy only the settings you trust into a config file in a directory you own, and set AGENT_EVIDENCE_CONFIG to that file."
+          : aside(path, ".foreign"),
       );
+    // Without search permission every entry would fail to open; name the directory.
+    if (directory && (info.mode & 0o100) === 0)
+      fail(path, undefined, "is not searchable.", "chmod u+x -- " + q);
     if ((info.mode & 0o022) !== 0)
       fail(path, undefined, "is writable by group or others.", "chmod go-w -- " + q);
     if (!directory && info.size > MAX_FILE_BYTES)
@@ -324,7 +315,7 @@ function openChecked(path: string, directory: boolean): number | undefined {
 // Name V8's error location without echoing file content.
 function syntax(error: unknown, raw: string): [reason: string, at: string] {
   const message = error instanceof Error ? error.message : "";
-  const located = /^(.{1,200}) in JSON at position (\d+)(?: \(line \d+ column \d+\))?$/u.exec(
+  const located = /^(.{1,200}?)(?: in JSON)? at position (\d+)(?: \(line \d+ column \d+\))?$/u.exec(
     message,
   );
   const position = located
@@ -348,6 +339,8 @@ function read(file: string, fd: number): Fields {
   } finally {
     closeSync(fd);
   }
+  // Some editors save a UTF-8 byte order mark, which JSON.parse refuses.
+  if (raw.startsWith("\uFEFF")) raw = raw.slice(1);
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -371,30 +364,66 @@ function read(file: string, fd: number): Fields {
   return value;
 }
 
-function missingExplicit(file: string): never {
+function missingExplicit(file: string, fallback: string): never {
   fail(
     file,
     undefined,
     "AGENT_EVIDENCE_CONFIG names a missing file.",
-    "Point AGENT_EVIDENCE_CONFIG at your config file, or create it: (umask 077 && mkdir -p -- " +
-      shellQuote(dirname(file)) +
-      " && printf '%s\\n' '{\"schemaVersion\":1}' > " +
+    "Set AGENT_EVIDENCE_CONFIG to your existing config file instead of " +
       shellQuote(file) +
-      ")",
+      "; list candidates with ls -la -- " +
+      shellQuote(dirname(file)) +
+      ". To use the default path " +
+      shellQuote(fallback) +
+      ", unset AGENT_EVIDENCE_CONFIG.",
   );
 }
 
 // Read the base file and config.d fragments in merge order.
-function load(base: string, explicit: boolean): [string, Fields][] {
-  const folder = openChecked(dirname(base), true);
-  if (folder === undefined) return explicit ? missingExplicit(base) : [];
+function load(base: string, explicit: boolean, fallback: string): [string, Fields][] {
+  const parent = dirname(base);
+  const real = (path: string) => '"$(realpath -- ' + shellQuote(path) + ')"';
+  const folder = openChecked(
+    parent,
+    true,
+    () =>
+      "Read the link target instead: export AGENT_EVIDENCE_CONFIG=" +
+      real(parent) +
+      "/" +
+      shellQuote(basename(base)),
+  );
+  if (folder === undefined) return explicit ? missingExplicit(base, fallback) : [];
   closeSync(folder);
   const files: [string, Fields][] = [];
-  const fd = openChecked(base, false);
+  const fd = openChecked(
+    base,
+    false,
+    () =>
+      "Read the link target instead; config.d is then read next to it: export AGENT_EVIDENCE_CONFIG=" +
+      real(base),
+  );
   if (fd !== undefined) files.push([base, read(base, fd)]);
-  else if (explicit) missingExplicit(base);
-  const dir = join(dirname(base), "config.d");
-  const handle = openChecked(dir, true);
+  else if (explicit) missingExplicit(base, fallback);
+  const dir = join(parent, "config.d");
+  const handle = openChecked(dir, true, () => {
+    const copy = shellQuote(dir + ".tmp");
+    return (
+      "Check with ls -la -- " +
+      real(dir) +
+      "/ that you own every fragment, then copy them into a directory you own: mkdir -m 700 -- " +
+      copy +
+      ' && cp -R -- "$(realpath -- ' +
+      shellQuote(dir) +
+      ')/." ' +
+      copy +
+      " && rm -- " +
+      shellQuote(dir) +
+      " && mv -- " +
+      copy +
+      " " +
+      shellQuote(dir)
+    );
+  });
   if (handle === undefined) return files;
   closeSync(handle);
   const entries = readdirSync(dir)
@@ -403,7 +432,7 @@ function load(base: string, explicit: boolean): [string, Fields][] {
   for (const name of entries) {
     const file = join(dir, name);
     // A fragment removed after the listing was removed by its owner.
-    const fragment = openChecked(file, false);
+    const fragment = openChecked(file, false, () => aside(file, ".link"));
     if (fragment !== undefined) files.push([file, read(file, fragment)]);
   }
   return files;
@@ -478,19 +507,17 @@ function nonempty(value: string | undefined) {
 
 export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
   const explicit = nonempty(process.env.AGENT_EVIDENCE_CONFIG);
-  const base = resolve(
-    explicit ??
-      join(
-        nonempty(process.env.XDG_CONFIG_HOME) ?? join(homedir(), ".config"),
-        "agent-evidence/config.json",
-      ),
+  const fallback = resolve(
+    nonempty(process.env.XDG_CONFIG_HOME) ?? join(homedir(), ".config"),
+    "agent-evidence/config.json",
   );
+  const base = explicit === undefined ? fallback : resolve(explicit);
   const { policy, sensitivityPolicy, changeRequestResolver } = options;
   const fields = Object.assign({}, options) as Fields;
   delete fields.policy;
   delete fields.sensitivityPolicy;
   if (typeof changeRequestResolver === "function") delete fields.changeRequestResolver;
-  const inputs = load(base, explicit !== undefined);
+  const inputs = load(base, explicit !== undefined, fallback);
   inputs.push([OPTIONS, fields]);
   // Repo keys expand shorthand with the final defaultHost, as openRepo does.
   let host = "github.com";
