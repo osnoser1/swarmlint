@@ -686,21 +686,30 @@ wait
   assert.match(state, /^Z/u);
 });
 
-void test("WL-detached-untrusted-remote ignores a remote named after the allowed URL", async (t) => {
-  const f = fixture(t);
-  f.checkoutGit("switch", "--detach");
-  f.checkoutGit("commit", "--allow-empty", "-m", "unpublished");
-  const x = f.checkoutGit("rev-parse", "HEAD");
-  const url = "file://" + f.remote;
-  f.main("remote", "set-url", "origin", url);
-  f.main("branch", "forged", x);
-  f.main("update-ref", "refs/remotes/origin/forged", x);
-  f.main("config", "remote." + url + ".url", f.repo);
-  f.options.trustedRemotes = new Map([["origin", url]]);
-  assert.throws(() => f.server("cat-file", "-e", x));
-  assert.equal(await f.reason(), "unpublished-commit");
-  assert.equal(f.commands.filter((a) => a.includes("ls-remote")).length, 1);
-});
+// The lookup reads neither repository nor global configuration.
+for (const scope of ["local", "global"]) {
+  void test(
+    "WL-detached-untrusted-remote ignores a remote named after the allowed URL in " +
+      scope +
+      " config",
+    async (t) => {
+      const f = fixture(t);
+      f.checkoutGit("switch", "--detach");
+      f.checkoutGit("commit", "--allow-empty", "-m", "unpublished");
+      const x = f.checkoutGit("rev-parse", "HEAD");
+      const url = "file://" + f.remote;
+      f.main("remote", "set-url", "origin", url);
+      f.main("branch", "forged", x);
+      f.main("update-ref", "refs/remotes/origin/forged", x);
+      if (scope === "local") f.main("config", "remote." + url + ".url", f.repo);
+      else f.main("config", "--file", join(f.root, ".gitconfig"), "remote." + url + ".url", f.repo);
+      f.options.trustedRemotes = new Map([["origin", url]]);
+      assert.throws(() => f.server("cat-file", "-e", x));
+      assert.equal(await f.reason(), "unpublished-commit");
+      assert.equal(f.commands.filter((a) => a.includes("ls-remote")).length, 1);
+    },
+  );
+}
 for (const status of [200, 401]) {
   void test("WL-detached-trusted-remote get-only helper HTTP " + status, async (t) => {
     const f = fixture(t);
@@ -1076,3 +1085,102 @@ for (const useHttpPath of [true, false]) {
     assert.deepEqual(readFileSync(file), before);
   });
 }
+
+// A descendant that leaves the process group can keep the output pipe open.
+// The CLI must still exit at the lookup deadline.
+void test("WL-detached-trusted-remote CLI exits at the deadline while an escaped writer keeps the output", async (t) => {
+  const f = fixture(t);
+  f.checkoutGit("switch", "--detach");
+  const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const marker = join(f.root, "escaped");
+  const bin = join(f.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh
+for a in "$@"; do if [ "$a" = ls-remote ]; then
+  setsid sleep 60 &
+  echo $! > "${marker}"
+  sleep 60 &
+  wait
+  exit 1
+fi; done
+exec "${real}" "$@"
+`,
+    { mode: 0o755 },
+  );
+  // The fixture removes its directory before later after() hooks run, so
+  // stop the writer inside the test.
+  try {
+    const output = execFileSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, "../cli.ts"),
+        "worktree",
+        "inventory",
+        "--json",
+        "--default-branch",
+        "main",
+        "--trusted-remote",
+        "origin=" + f.remote,
+        "--lookup-timeout-ms",
+        "500",
+      ],
+      {
+        cwd: f.repo,
+        env: { ...process.env, PATH: bin + ":" + process.env.PATH },
+        encoding: "utf8",
+        timeout: 15000,
+      },
+    );
+    const { data } = JSON.parse(output) as { data: { path: string; reason: string }[] };
+    assert.equal(data.find((r) => r.path === f.topic)?.reason, "unpublished-commit");
+    // The writer outlives the CLI: only the pipe was released, not awaited.
+    assert.doesNotMatch(
+      execFileSync("ps", ["-o", "stat=", "-p", readFileSync(marker, "utf8").trim()], {
+        encoding: "utf8",
+      }).trim(),
+      /^Z/u,
+    );
+  } finally {
+    try {
+      process.kill(Number(readFileSync(marker, "utf8")), "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+});
+void test("WL-detached-trusted-remote reaps the transport group when the leader exits", async (t) => {
+  const f = fixture(t);
+  const { inspectRemote } = await import("./git.ts");
+  const marker = join(f.root, "member");
+  const bin = join(f.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh
+sleep 60 >/dev/null 2>&1 &
+echo $! > "${marker}"
+printf '${f.head}\trefs/heads/topic\n'
+`,
+    { mode: 0o755 },
+  );
+  const original = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = original;
+  });
+  process.env.PATH = bin + ":" + original;
+  const output = await inspectRemote("/", ["ls-remote", f.remote], 5000);
+  process.env.PATH = original;
+  assert.equal(output.toString(), f.head + "\trefs/heads/topic\n");
+  const pid = Number(readFileSync(marker, "utf8"));
+  assert.ok(pid > 1);
+  let state = "";
+  try {
+    state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+  } catch {
+    return;
+  }
+  if (!state.startsWith("Z")) process.kill(pid, "SIGKILL");
+  assert.match(state, /^Z/u);
+});
