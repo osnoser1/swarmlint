@@ -147,48 +147,115 @@ class TagProtection(unittest.TestCase):
 class Publication(unittest.TestCase):
     def setUp(self):
         self.version = "0.1.0"
-        self.batch = [(p["name"], Path(str(i)), f"hash-{i}")
-                      for i, p in enumerate([*release.packages[1:], release.packages[0]])]
+        self.batch = {p["name"]: (Path(str(i)), f"hash-{i}")
+                      for i, p in enumerate(release.packages)}
+        names = list(self.batch)
+        self.order = names[1:] + names[:1]
         self.records = {}
         self.calls = []
+        self.checks = {}
+        self.hidden = {}
+        self.conflict = None
+        self.clock = 0
         for replacement in (
             patch.dict(os.environ, TOOLS_NPM_PUBLISH="1", GITHUB_EVENT_NAME="push",
-                       GITHUB_REPOSITORY="swarm-ax/swarmready", GITHUB_REF="refs/tags/tools-v0.1.0"),
+                       GITHUB_REPOSITORY="swarm-ax/swarmready", GITHUB_REF="refs/tags/tools-v0.1.0",
+                       GITHUB_RUN_ID="123"),
             patch.object(release, "inspect", return_value=self.batch),
-            patch.object(release, "view", side_effect=lambda npm, spec: self.records.get(spec)),
-            patch.object(release.subprocess, "run", side_effect=self.write),
+            patch.object(release.npm, "read", side_effect=self.registry),
+            patch.object(bootstrap.shared, "monotonic", side_effect=lambda: self.clock),
+            patch.object(bootstrap.shared, "sleep", side_effect=self.advance_clock),
         ):
             replacement.start()
             self.addCleanup(replacement.stop)
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
-    def write(self, command, check):
-        self.assertTrue(check)
+    def advance_clock(self, seconds):
+        self.clock += seconds
+
+    def registry(self, command, *, timeout=None):
+        self.assertEqual(command[0], "npm")
+        if command[1:3] == ["dist-tag", "ls"]:
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if command[1] == "view":
+            name, version = command[2].rsplit("@", 1)
+            self.assertEqual(version, self.version)
+            self.checks[name] = self.checks.get(name, 0) + 1
+            if self.hidden.get(name, 0):
+                self.hidden[name] -= 1
+            elif name in self.records:
+                return subprocess.CompletedProcess(command, 0, json.dumps(self.records[name]), "")
+            return subprocess.CompletedProcess(command, 1, "", "npm error code E404")
         self.assertEqual(command[:2], ["npm", "publish"])
         self.assertIn("--provenance", command)
-        name, _, digest = self.batch[int(command[2])]
+        name = next(name for name, (path, _) in self.batch.items() if str(path) == command[2])
         self.calls.append(name)
-        self.records[name + "@" + self.version] = {
+        if name in self.records:
+            self.assertIn(self.conflict, ("E409", "E403"))
+            return subprocess.CompletedProcess(command, 1, "", f"npm error code {self.conflict}")
+        self.records[name] = {
             "version": self.version, "dist-tags": {"latest": self.version},
-            "dist": {"integrity": digest, "attestations": {
+            "dist": {"integrity": self.batch[name][1], "attestations": {
                 "provenance": {"predicateType": "https://slsa.dev/provenance/v1"}}},
         }
+        return subprocess.CompletedProcess(command, 0, "", "")
 
     def test_resume_then_skip(self):
         release.publish(self.version)
-        self.assertEqual(self.calls, [p["name"] for p in release.packages[1:] + release.packages[:1]])
+        self.assertEqual(self.calls, self.order)
         self.calls.clear()
-        self.records.pop(self.batch[-1][0] + "@" + self.version)
+        self.records.pop(self.order[-1])
         release.publish(self.version)
         release.publish(self.version)
-        self.assertEqual(self.calls, [release.packages[0]["name"]])
+        self.assertEqual(self.calls, [self.order[-1]])
+
+    def test_delayed_readback_succeeds_in_one_run(self):
+        name = self.order[0]
+        self.hidden[name] = 3
+        release.publish(self.version)
+        self.assertEqual(self.calls, self.order)
+        self.assertEqual(self.checks[name], 4)
+
+    def test_readback_timeout_names_exact_rerun(self):
+        name = self.order[0]
+        self.hidden[name] = 100
+        with self.assertRaisesRegex(release.Hold, f"registry propagation timed out for {name}") as raised:
+            release.publish(self.version)
+        self.assertEqual(self.clock, release.trust["propagation_timeout_seconds"])
+        self.assertEqual(raised.exception.command,
+                         ["gh", "run", "rerun", "123", "--failed", "--repo", "swarm-ax/swarmready"])
+        self.assertEqual(self.calls, [name])
+
+    def test_conflicting_publish_reuses_matching_registry_version(self):
+        release.publish(self.version)
+        name = self.order[0]
+        for code in ("E409", "E403"):
+            with self.subTest(code=code):
+                self.calls.clear()
+                self.hidden[name] = 2
+                self.conflict = code
+                release.publish(self.version)
+                release.publish(self.version)
+                self.assertEqual(self.calls, [name])
+
+    def test_conflicting_publish_rejects_mismatched_integrity(self):
+        release.publish(self.version)
+        name = self.order[0]
+        self.calls.clear()
+        self.hidden[name] = 1
+        self.conflict = "E409"
+        self.records[name]["dist"]["integrity"] = "different"
+        with self.assertRaisesRegex(release.Hold, "integrity mismatch"):
+            release.publish(self.version)
+        self.assertEqual(self.calls, [name])
 
     def test_preflight_rejects_conflicts_before_writing(self):
         release.publish(self.version)
         self.calls.clear()
-        self.records.pop(self.batch[0][0] + "@" + self.version)
-        last = self.records[self.batch[-1][0] + "@" + self.version]
+        self.records.pop(self.order[-1])
+        last = self.records[self.order[-2]]
         for field in ("integrity", "attestations"):
-            with patch.dict(last["dist"], {field: None}), self.assertRaises(ValueError):
+            with patch.dict(last["dist"], {field: None}), self.assertRaises(release.Hold):
                 release.publish(self.version)
         self.assertEqual(self.calls, [])
 
@@ -197,7 +264,8 @@ class Publication(unittest.TestCase):
         self.calls.clear()
         self.records = {spec: [record] for spec, record in self.records.items()}
         release.publish(self.version)
-        with patch.object(release, "view", return_value=[{}, {}]), self.assertRaises(ValueError):
+        self.records[self.order[0]] = [{}, {}]
+        with self.assertRaises(release.Hold):
             release.publish(self.version)
         self.assertEqual(self.calls, [])
 

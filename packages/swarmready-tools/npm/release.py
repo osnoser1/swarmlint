@@ -14,8 +14,8 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from tools.npm_bootstrap import Hold, NpmCommand, has_provenance, load_npm_manifest, view, view_records
-from tools.npm_publish import pack
+from tools.npm_bootstrap import Hold, NpmCommand, load_npm_manifest
+from tools.npm_publish import pack, publish_batch, report_hold
 
 root = Path(__file__).resolve().parent
 packages, trust, registry, _ = load_npm_manifest(root / "packages.json")
@@ -70,17 +70,18 @@ def stage():
 def prepare(version):
     with TemporaryDirectory() as folder:
         batch = pack(npm, packages, trust, Path(folder), False, root, version,
-                     retry=["gh", "run", "rerun", os.getenv("GITHUB_RUN_ID", "")])
+                     retry=rerun_command())
         for path, _ in batch.values():
             shutil.copy2(path, out)
-    for _, path, _ in inspect(version):
+    for path, _ in inspect(version).values():
         subprocess.run(npm.command("publish", str(path), "--dry-run", "--ignore-scripts",
                                    "--access", "public", "--no-provenance"), check=True)
 
 
 def inspect(version):
-    result = []
-    for package in [*packages[1:], packages[0]]:
+    result = {}
+    # The shared publisher expects the wrapper first and publishes it last.
+    for package in packages:
         name = package["name"]
         path = out / f"{name[1:].replace('/', '-')}-{version}.tgz"
         with tarfile.open(path) as archive:
@@ -93,24 +94,15 @@ def inspect(version):
                 if hashlib.sha256(binary).digest() != hashlib.sha256(expected).digest():
                     raise ValueError(f"Repack {name} from the release executable")
         digest = base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
-        result.append((name, path, "sha512-" + digest))
+        result[name] = (path, "sha512-" + digest)
     return result
 
 
-def verified(name, version, digest):
-    spec = f"{name}@{version}"
-    record = view(npm, spec)
-    if record is None:
-        return False
-    records = view_records(record)
-    if len(records) != 1 or not isinstance(records[0], dict):
-        raise ValueError(f"Check the single version with npm view {spec} --json")
-    record = records[0]
-    if (record.get("version") != version or record.get("dist", {}).get("integrity") != digest
-            or not has_provenance(record, release=True)
-            or record.get("dist-tags", {}).get("latest") != version):
-        raise ValueError(f"Inspect integrity, latest and provenance with npm view {spec} --json")
-    return True
+def rerun_command():
+    command = ["gh", "run", "rerun"]
+    if run_id := os.getenv("GITHUB_RUN_ID"):
+        command.append(run_id)
+    return [*command, "--failed", "--repo", trust["repository"]]
 
 
 def publish(version):
@@ -122,14 +114,8 @@ def publish(version):
             or os.environ.get("GITHUB_REPOSITORY") != trust["repository"]
             or os.environ.get("GITHUB_REF") != "refs/tags/tools-v" + version):
         raise ValueError("Enable tools publishing and push the matching tools-v tag")
-    batch = inspect(version)
-    missing = [(name, path, digest) for name, path, digest in batch
-               if not verified(name, version, digest)]
-    for name, path, digest in missing:
-        subprocess.run(npm.command("publish", str(path), "--provenance", "--ignore-scripts",
-                                   "--access", "public", "--tag", "latest"), check=True)
-        if not verified(name, version, digest):
-            raise ValueError(f"Rerun failed jobs once npm view {name}@{version} resolves")
+    publish_batch(npm, inspect(version), version, rerun_command(), options=[],
+                  timeout=trust["propagation_timeout_seconds"])
 
 
 if __name__ == "__main__":
@@ -144,5 +130,8 @@ if __name__ == "__main__":
             with TemporaryDirectory() as cwd:
                 os.chdir(cwd)
                 {"pack": prepare, "verify": inspect, "publish": publish}[mode](version)
-    except (Hold, ValueError, OSError, subprocess.CalledProcessError) as error:
+    except Hold as error:
+        report_hold(error, mode, rerun_command())
+        sys.exit(1)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"tools release: {error}")
