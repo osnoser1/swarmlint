@@ -1,5 +1,5 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
 import { superviseNode } from "./git.ts";
@@ -148,11 +148,14 @@ function interpreter(): string | undefined {
 }
 
 // The child starts from an empty environment, so it runs the Git that the
-// caller's PATH names, by absolute path.
+// caller's PATH names, by absolute path. Like exec's PATH search, append
+// "/git" to the entry as written: access, stat and exec then walk the same
+// components, and the kernel follows a symlink before any "..". Lexical
+// normalization could select a file that the tool's other Git calls never run.
 export function gitProgram(): string | undefined {
   for (const dir of (process.env.PATH ?? "").split(":")) {
     if (!isAbsolute(dir)) continue;
-    const candidate = join(dir, "git");
+    const candidate = dir + "/git";
     try {
       accessSync(candidate, constants.X_OK);
       if (statSync(candidate).isFile()) return candidate;

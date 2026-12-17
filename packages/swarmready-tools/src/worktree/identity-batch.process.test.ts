@@ -7,7 +7,8 @@ import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import vm from "node:vm";
 
-import { superviseNode } from "./git.ts";
+import { shellQuote } from "../shared/output.ts";
+import { inspectGit, superviseNode } from "./git.ts";
 import {
   classifyAll,
   gitProgram,
@@ -990,4 +991,82 @@ void test("WL-unreadable-git-identity child starts with an empty environment", (
     output,
     "preloaded\n" + JSON.stringify([{ LC_ALL: "C" }, 2, ["2f61", "-e"], "/"]) + "\n",
   );
+});
+
+void test("WL-unreadable-git-identity respects a PATH symlink before dot-dot", (t) => {
+  const { root } = fixture(t);
+  const bin = join(root, "bin");
+  fs.mkdirSync(join(bin, "sub"), { recursive: true });
+  fs.symlinkSync(join(bin, "sub"), join(root, "link"));
+  fs.symlinkSync(program, join(bin, "git"));
+  fs.symlinkSync(process.execPath, join(root, "git"));
+  const saved = process.env.PATH;
+  try {
+    process.env.PATH = root + "/link/..";
+    assert.equal(fs.realpathSync.native(gitProgram() ?? ""), fs.realpathSync.native(program));
+  } finally {
+    if (saved === undefined) delete process.env.PATH;
+    else process.env.PATH = saved;
+  }
+});
+
+// The tool's other Git calls find git through libuv's PATH search: it appends
+// "/git" to each entry and lets the kernel walk the result. The child must
+// execute that same file, by device and inode, for every kind of entry.
+void test("WL-unreadable-git-identity child executes the Git file the tool's own PATH search selects", (t) => {
+  const { root, b, common, admin } = fixture(t);
+  const ran = join(root, "ran");
+  const dirs = join(root, "path");
+  // Each stub records the path the kernel executed, then runs the real Git.
+  const stub =
+    "#!/bin/sh\nprintf '%s\\n' \"$0\" >>" +
+    shellQuote(ran) +
+    "\nexec " +
+    shellQuote(program) +
+    ' "$@"\n';
+  for (const dir of [".", "one", "two", "deep"]) {
+    fs.mkdirSync(join(dirs, dir), { recursive: true });
+    fs.writeFileSync(join(dirs, dir, "git"), stub, { mode: 0o755 });
+  }
+  fs.mkdirSync(join(dirs, "deep", "sub"));
+  fs.symlinkSync(join(dirs, "deep", "sub"), join(dirs, "link"));
+  fs.symlinkSync(join(dirs, "one"), join(dirs, "alias"));
+  fs.writeFileSync(join(dirs, "file"), "");
+  const id = (file: string) => {
+    const stat = fs.statSync(file, { bigint: true });
+    return stat.dev + " " + stat.ino;
+  };
+  // Entries, relative to dirs, and the directory whose stub PATH search runs.
+  // A lexically normalized entry names the stub in "." or "one" instead in
+  // every row with a missing directory, a file or a symlink before dot-dot.
+  const rows: [string, string[], string][] = [
+    ["dot-dot after a missing directory", ["missing/../one", "two"], "two"],
+    ["dot-dot after a file", ["file/../one", "two"], "two"],
+    ["dot-dot after a directory", ["one/../two"], "two"],
+    ["a symlinked directory", ["alias", "two"], "one"],
+    ["duplicate entries", ["two", "two", "one"], "two"],
+    ["a symlinked directory before dot-dot", ["link/..", "two"], "deep"],
+    ["dot-dot through a symlink, duplicated", ["link/../sub/..", "link/../sub/..", "two"], "deep"],
+    ["every kind", ["missing/..", "file/..", "link/..", "link/..", "alias", "two"], "deep"],
+  ];
+  const saved = process.env.PATH;
+  t.after(() => {
+    if (saved === undefined) delete process.env.PATH;
+    else process.env.PATH = saved;
+  });
+  for (const [label, entries, expected] of rows) {
+    process.env.PATH = entries.map((entry) => dirs + "/" + entry).join(":");
+    fs.rmSync(ran, { force: true });
+    // First the tool's own Git, as every inspection starts it, then the child.
+    assert.equal(
+      inspectGit(b, ["rev-parse", "--absolute-git-dir"]).toString(),
+      admin + "\n",
+      label,
+    );
+    const batch = parseBatch(lookupIdentities([hex(common), hex(b)]), 1);
+    assert.ok(batch.ok && batch.rows[0]?.kind === "found", label);
+    const runs = fs.readFileSync(ran, "utf8").split("\n").slice(0, -1).map(id);
+    const selected = id(join(dirs, expected, "git"));
+    assert.deepEqual(runs, [selected, selected], label);
+  }
 });
