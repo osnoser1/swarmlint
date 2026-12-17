@@ -33,6 +33,12 @@
       }
     },
     {
+      "files": ["packages/swarmready-tools/src/worktree/git.ts"],
+      "rules": {
+        "swarmready/no-direct-process-group-signals": "off"
+      }
+    },
+    {
       "files": [
         "packages/swarmready/src/index.ts",
         "packages/swarmready/src/rules/no-raw-regex.ts"

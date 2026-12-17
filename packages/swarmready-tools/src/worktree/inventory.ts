@@ -1,12 +1,13 @@
 import { realpathSync, readdirSync } from "node:fs";
 
 import { shellQuote, ToolError } from "../shared/output.ts";
-import type { Options, Context } from "./gate.ts";
+import type { Options, Context, Failure, Pass } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { inspectGit } from "./git.ts";
 import { canonicalCheckout } from "./identity.ts";
 import { registrations, type Registration } from "./registrations.ts";
+import { hasUserinfo } from "./remote-url.ts";
 
 export function contract(): {
   version: number;
@@ -36,12 +37,25 @@ export function checkIndex(): void {
     );
 }
 
-function inspect(context: Context) {
+// Only verified candidates reach the next gate. Share a pass across bounded
+// groups so every remote sees all required patterns in a single lookup.
+async function inspect(contexts: Context[]) {
+  const failures = new Map<Context, Failure>();
+  let remaining = contexts;
   for (const gate of gates) {
-    const result = gate.check(context);
-    if (result) return result;
+    const pass: Pass = { candidates: remaining };
+    for (let i = 0; i < remaining.length; i += 5) {
+      const group = remaining.slice(i, i + 5);
+      await Promise.all(
+        group.map(async (context) => {
+          const failure = await gate.check(context, pass);
+          if (failure) failures.set(context, failure);
+        }),
+      );
+    }
+    remaining = remaining.filter((c) => !failures.has(c));
   }
-  return { reason: "inspection-incomplete", next: "swarmready worktree contract --json" };
+  return failures;
 }
 
 type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
@@ -67,7 +81,8 @@ function resolveTargets(entries: Registration[]) {
   return { targets, shared };
 }
 
-export function inventory(options: Options, git = inspectGit): Verdict[] {
+export async function inventory(options: Options, runner?: typeof inspectGit): Promise<Verdict[]> {
+  const git = runner ?? inspectGit;
   const { repo } = options;
   const gitRepo = "git -C " + shellQuote(repo);
   let entries: Registration[];
@@ -94,27 +109,34 @@ export function inventory(options: Options, git = inspectGit): Verdict[] {
     ...entries.filter((e) => e.pathValid).map((e) => e.path),
     ...targets.filter((t) => t !== undefined),
   ];
-  return entries.map((entry, index) => {
+  const contexts = entries.map((entry, index): Context => {
     const target = targets[index];
     const sharedTarget = target !== undefined && shared.has(target);
-    const { id, path, head, branch } = entry;
+    return {
+      entry,
+      options: effective,
+      common,
+      git,
+      target,
+      sharedTarget,
+      registeredPaths,
+      gitRepo,
+      retry,
+    };
+  });
+  const failures = await inspect(contexts);
+  return contexts.map((context) => {
+    const { id, path, head, branch } = context.entry;
+    const failure = failures.get(context);
+    const next = failure?.next ?? "swarmready worktree contract --json";
     return {
       id,
       path,
       head,
       branch,
       verdict: "keep",
-      ...inspect({
-        entry,
-        options: effective,
-        common,
-        git,
-        target,
-        sharedTarget,
-        registeredPaths,
-        gitRepo,
-        retry,
-      }),
+      reason: failure?.reason ?? "inspection-incomplete",
+      next: hasUserinfo(next) ? "swarmready help worktree" : next,
     };
   });
 }

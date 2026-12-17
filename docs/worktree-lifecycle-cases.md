@@ -524,6 +524,7 @@ A setup-time ownership receipt establishes resource scope only. Recheck publicat
 - A writer outside admission can race the final check. With `status.showUntrackedFiles=normal` and `core.fsmonitor=false` pinned, unforced Git removal rejects visible tracked changes, non-ignored untracked files and a Git lock. Recovery without Git administration lacks that last Git check. A new ignored file written after the final check can be deleted, including a newly written ignored artifact. [agent-orchestration #1028](https://github.com/swarm-ax/agent-orchestration/pull/1028).
 - A checkout kept after project release may have lost its released volumes or ports. The release hook rechecks process activity and ownership immediately before destroying a volume. Final revalidation and Git removal can still fail after release. Durable receipts record which resources were released.
 - Unpublished edits can remain in the repository-wide `refs/stash` without a checkout-level diagnostic. Retirement leaves those entries in the shared stash, subject to the repository's normal stash retention.
+- Local ancestry checks assume the Git object store is intact. Inspection ignores grafts, replacement objects and the commit graph, but a corrupted or falsified commit object can still misrepresent its parents.
 
 ## Interfaces
 

@@ -84,7 +84,8 @@ function fixture(t: TestContext) {
     assert.equal(row.verdict, "keep");
     return row;
   };
-  const pending = async () => assert.match((await inspect()).next, /worktree contract --json/u);
+  // A clean tree reaches the publication gate, which keeps an attached branch without a forge.
+  const pending = async () => assert.equal((await inspect()).reason, "unknown-pr");
   const remove = () =>
     main(
       "-c",
@@ -245,7 +246,7 @@ void test("WL-recent-activity ignored files and Git metadata", async (t) => {
     const recent = new Date(now - hour);
     utimesSync(path, recent, recent);
     assert.equal((await inspect()).reason, "recent-activity");
-    assert.match((await inspect({ minIdleHours: 0.5 })).next, /worktree contract/u);
+    assert.equal((await inspect({ minIdleHours: 0.5 })).reason, "unknown-pr");
     utimesSync(path, old, old);
   }
   const args = ["inventory", "--repo-dir", repo, "--default-branch", "main", "--min-idle-hours"];
@@ -260,9 +261,9 @@ void test("WL-incomplete-tree-inspection deadline and unreadable ignored directo
   assert.equal(row.reason, "inspection-incomplete");
   assert.match(row.next, /worktree inventory.*--min-idle-hours 24 --walk-budget-ms 2 /u);
   tick = 0;
-  assert.match(
-    (await inspect({ walkBudgetMs: 500, monotonic: () => tick++ })).next,
-    /worktree contract/u,
+  assert.equal(
+    (await inspect({ walkBudgetMs: 500, monotonic: () => tick++ })).reason,
+    "unknown-pr",
   );
   chmodSync(ignored, 0);
   try {

@@ -1,51 +1,240 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 
-// Keep registration bytes intact and ignore any repository inherited from a hook.
+import { shellQuote } from "../shared/output.ts";
+
+const settings = [
+  "--no-optional-locks",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "status.showUntrackedFiles=normal",
+  "-c",
+  "credential.interactive=false",
+];
+// Checkout inspection reads no attribute, exclude or stat preference from outside the repository.
+const checkoutSettings = [
+  "-c",
+  "core.excludesFile=/dev/null",
+  "-c",
+  "core.attributesFile=/dev/null",
+  "-c",
+  "core.ignoreCase=false",
+  "-c",
+  "core.trustctime=true",
+  "-c",
+  "core.checkStat=default",
+];
+const limit = 16 * 1024 * 1024;
+
+// Ignore repositories inherited from hooks. Only identity checks and credential
+// reads need the caller's Git configuration.
+function callerEnvironment() {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env))
+    if (!key.startsWith("GIT_")) env[key] = value;
+  return env;
+}
+// No Git, SSH or credential call may prompt.
+const promptless = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "false",
+  SSH_ASKPASS: "false",
+  SSH_ASKPASS_REQUIRE: "never",
+  GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o UpdateHostKeys=no",
+};
+// The transport runs outside the repository and reads no configuration. Its
+// nested credential fill restores the caller's global, XDG and system files,
+// so checkout isolation (an XDG_CONFIG_HOME override, for example) belongs in
+// environment() only.
+const transportSettings = {
+  ...promptless,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+function environment(readConfig: boolean) {
+  const env = callerEnvironment();
+  if (!readConfig) {
+    env.XDG_CONFIG_HOME = "/dev/null";
+    env.GIT_ATTR_NOSYSTEM = "1";
+    env.GIT_CONFIG_GLOBAL = "/dev/null";
+    env.GIT_CONFIG_NOSYSTEM = "1";
+  }
+  return {
+    ...env,
+    // Match config keys bytewise so invalid UTF-8 cannot hide a filter driver.
+    LC_ALL: "C",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_GRAFT_FILE: "/dev/null",
+    ...promptless,
+  };
+}
+
 export function inspectGit(cwd: string, args: string[]): Buffer {
   return inspectGitInput(cwd, args, "");
 }
 export function inspectGitInput(cwd: string, args: string[], input: string): Buffer {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env))
-    if (!key.startsWith("GIT_")) env[key] = value;
-  return execFileSync(
-    "git",
-    [
-      "--no-optional-locks",
-      "-c",
-      "core.fsmonitor=false",
-      "-c",
-      "status.showUntrackedFiles=normal",
-      "-c",
-      "core.excludesFile=/dev/null",
-      "-c",
-      "core.attributesFile=/dev/null",
-      "-c",
-      "core.ignoreCase=false",
-      "-c",
-      "core.trustctime=true",
-      "-c",
-      "core.checkStat=default",
-      ...args,
-    ],
-    {
+  return readGit(cwd, args, input, false);
+}
+
+export function transportConfig(cwd: string, args: string[]): Buffer {
+  return readGit(cwd, args, "", true);
+}
+
+function readGit(cwd: string, args: string[], input: string, transport: boolean) {
+  return execFileSync("git", [...settings, ...checkoutSettings, ...args], {
+    cwd,
+    timeout: 2000,
+    maxBuffer: limit,
+    input,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: environment(transport),
+  });
+}
+
+const groups = new Set<number>();
+
+function killGroup(pid: number) {
+  if (!groups.delete(pid)) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+function killGroups() {
+  for (const pid of groups) killGroup(pid);
+}
+
+// The CLI owns signal handling. Importing the inventory library installs none.
+// SIGHUP arrives when the terminal or SSH session closes. A transport has no
+// deadline of its own once the CLI is gone.
+export function protectTransports(): () => void {
+  const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => {
+    function stop() {
+      killGroups();
+      process.kill(process.pid, signal);
+    }
+    process.once(signal, stop);
+    return [signal, stop] as const;
+  });
+  process.once("exit", killGroups);
+  return () => {
+    for (const [signal, stop] of handlers) process.off(signal, stop);
+    process.off("exit", killGroups);
+  };
+}
+
+// A transport can fork ssh, upload-pack or a credential helper. A deadline
+// on the immediate child alone leaves those processes running.
+function transport(
+  command: string,
+  args: string[],
+  cwd: string,
+  timeout: number,
+  env: NodeJS.ProcessEnv,
+): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    const child = spawn(command, args, {
       cwd,
-      timeout: 2000,
-      maxBuffer: 16 * 1024 * 1024,
-      input,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...env,
-        // Match config keys bytewise so invalid UTF-8 cannot hide a filter driver.
-        LC_ALL: "C",
-        XDG_CONFIG_HOME: "/dev/null",
-        GIT_ATTR_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_OPTIONAL_LOCKS: "0",
-        GIT_NO_LAZY_FETCH: "1",
-        GIT_TERMINAL_PROMPT: "0",
-      },
-    },
-  );
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let pid = child.pid;
+    if (pid !== undefined && pid > 1) groups.add(pid);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let failure = "";
+    function stop(reason: string) {
+      if (failure !== "") return;
+      failure = reason;
+      clearTimeout(timer);
+      try {
+        if (pid !== undefined) {
+          killGroup(pid);
+          pid = undefined;
+        }
+      } catch (error) {
+        reject(error);
+      }
+      // A descendant outside the group can retain the output pipe. Never
+      // wait for its EOF to settle a failed lookup. stderr is not piped.
+      child.stdout.destroy();
+      reject(new Error(reason));
+    }
+    const timer = setTimeout(() => stop("Transport timeout"), timeout);
+    // Reap any remaining group members when the leader exits. An escaped
+    // writer can delay close long enough for the original PGID to be reused.
+    child.on("exit", () => {
+      try {
+        if (pid !== undefined) {
+          killGroup(pid);
+          pid = undefined;
+        }
+      } catch (error) {
+        reject(error);
+      }
+    });
+    child.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) stop("Transport output limit");
+      else chunks.push(chunk);
+    });
+    child.on("error", (error: Error) => {
+      clearTimeout(timer);
+      if (pid !== undefined) groups.delete(pid);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (pid !== undefined) groups.delete(pid);
+      if (code !== 0 || failure !== "") reject(new Error(failure || "Transport failed"));
+      else resolve(Buffer.concat(chunks));
+    });
+  });
+}
+// Only the nested get operation may see configured credential helpers.
+// Remove the outer helper override first so fill cannot invoke itself.
+const getOnly =
+  'credential.helper=!f() { if test "$1" = get; then env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM git -c credential.interactive=false credential fill; else cat >/dev/null; fi; }; f';
+// Always send the URL path. The nested fill drops it unless the caller set
+// credential.useHttpPath, which the outer Git cannot read.
+const remoteSettings = [
+  "-c",
+  "credential.helper=",
+  "-c",
+  getOnly,
+  "-c",
+  "credential.useHttpPath=true",
+];
+
+export function remoteCommand(args: string[]): string {
+  return [
+    ...Object.entries(transportSettings).map(([key, value]) => key + "=" + shellQuote(value)),
+    "git -C /",
+    ...[...remoteSettings, ...args].map(shellQuote),
+  ].join(" ");
+}
+
+export function inspectRemote(cwd: string, args: string[], timeout: number): Promise<Buffer> {
+  return transport("git", [...settings, ...remoteSettings, ...args], cwd, timeout, {
+    ...callerEnvironment(),
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_NO_LAZY_FETCH: "1",
+    ...transportSettings,
+  });
+}
+export async function inspectGithub(args: string[], timeout: number): Promise<string> {
+  // gh reads its authentication state from the caller's HOME and XDG_CONFIG_HOME.
+  return (
+    await transport("gh", args, "/", timeout, {
+      ...callerEnvironment(),
+      GIT_TERMINAL_PROMPT: "0",
+      GH_PROMPT_DISABLED: "1",
+      GH_NO_UPDATE_NOTIFIER: "1",
+    })
+  ).toString();
 }

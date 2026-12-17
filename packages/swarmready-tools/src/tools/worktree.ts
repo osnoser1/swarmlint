@@ -1,13 +1,16 @@
 import { resolve } from "node:path";
 
 import { ToolError } from "../shared/output.ts";
+import { github } from "../worktree/forge.ts";
 import type { Options } from "../worktree/gate.ts";
+import { protectTransports } from "../worktree/git.ts";
 import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
+import { hasUserinfo } from "../worktree/remote-url.ts";
 
 export const schema = {
   name: "worktree",
   description:
-    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Missing policy keeps the checkout.",
+    "List registered checkouts without changing them. Supply the default branch name and repeat protected full refs or patterns (* spans slashes). Supply --github-repo OWNER/REPO to check PRs and --trusted-remote NAME=URL for detached HEAD and worktree refs. Missing policy keeps the checkout.",
   commands: ["inventory", "contract"],
   flags: [
     "--help",
@@ -19,6 +22,10 @@ export const schema = {
     "--default-branch NAME",
     "--protected-ref REF",
     "--protected-pattern GLOB",
+    "--github-repo OWNER/REPO",
+    "--forge-max-age-ms N",
+    "--trusted-remote NAME=URL",
+    "--lookup-timeout-ms N",
   ],
 };
 export const codes: ReadonlyMap<string, string> = new Map<string, string>();
@@ -29,21 +36,48 @@ function usage(): never {
     "Run swarmready help worktree.",
   );
 }
-export function run([command, ...args]: string[], json = true): unknown {
-  checkIndex();
-  if (command === "contract" && !args.length) return contract();
-  if (command !== "inventory") usage();
+export function parseOptions(args: string[]): Options {
   const cwd = process.cwd();
-  const options: Options = { repo: cwd, cwd, refs: [], patterns: [] };
+  const options: Options = { repo: cwd, cwd, refs: [], patterns: [], lookupTimeoutMs: 15000 };
+  let repository: string | undefined;
+  let maxAge = 60000;
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i],
       value = args[i + 1];
     if (value === undefined || value === "" || value.startsWith("--")) usage();
+    if (flag !== "--trusted-remote" && hasUserinfo(value)) usage();
     if (flag === "--repo-dir") options.repo = resolve(cwd, value);
     else if (flag === "--default-branch") options.defaultBranch = value;
     else if (flag === "--protected-ref") options.refs.push(value);
     else if (flag === "--protected-pattern") options.patterns.push(value);
-    else if (flag === "--mode") {
+    else if (flag === "--github-repo") {
+      if (!/^[\w-]+\/[\w.-]+$/u.test(value) || repository !== undefined) usage();
+      repository = value;
+    } else if (flag === "--trusted-remote") {
+      const split = value.indexOf("=");
+      const name = value.slice(0, split),
+        url = value.slice(split + 1);
+      options.trustedRemotes ??= new Map();
+      if (
+        split < 1 ||
+        !url ||
+        !/^\w[\w.-]*$/u.test(name) ||
+        /[\r\n]/u.test(url) ||
+        options.trustedRemotes.has(name)
+      )
+        usage();
+      if (hasUserinfo(url))
+        throw new ToolError(
+          "WORKTREE_USAGE",
+          "Remote " + name + " contains user information.",
+          "Pass a URL without user information and configure a credential helper.",
+        );
+      options.trustedRemotes.set(name, url);
+    } else if (flag === "--forge-max-age-ms" || flag === "--lookup-timeout-ms") {
+      if (!/^[1-9]\d*$/u.test(value) || Number(value) > 2147483647) usage();
+      if (flag === "--forge-max-age-ms") maxAge = Number(value);
+      else options.lookupTimeoutMs = Number(value);
+    } else if (flag === "--mode") {
       if (value !== "advise" && value !== "auto") usage();
     } else if (flag === "--min-idle-hours" || flag === "--walk-budget-ms") {
       if (!/^\d+(?:\.\d+)?$/u.test(value) || !Number.isFinite(Number(value))) usage();
@@ -51,7 +85,20 @@ export function run([command, ...args]: string[], json = true): unknown {
       else options.walkBudgetMs = Number(value);
     } else usage();
   }
-  const rows = inventory(options);
-  if (json) return rows;
-  return rows.map((row) => [row.verdict, row.id, row.reason, row.next].join(" "));
+  if (repository !== undefined)
+    options.forge = github(repository, options.lookupTimeoutMs ?? 15000, maxAge);
+  return options;
+}
+export async function run([command, ...args]: string[], json = true): Promise<unknown> {
+  checkIndex();
+  if (command === "contract" && !args.length) return contract();
+  if (command !== "inventory") usage();
+  const cleanup = protectTransports();
+  try {
+    const rows = await inventory(parseOptions(args));
+    if (json) return rows;
+    return rows.map((row) => [row.verdict, row.id, row.reason, row.next].join(" "));
+  } finally {
+    cleanup();
+  }
 }
