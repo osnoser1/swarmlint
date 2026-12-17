@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import { dirname, isAbsolute } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
@@ -364,4 +364,13 @@ export function observe(command: string[], timeout: number): { pid: number; outp
     pid: result.pid,
     output: new TextDecoder("utf8", { fatal: true }).decode(result.stdout),
   };
+}
+
+// Only the pass supervisor owns this child's lifetime and result file.
+export function launchObserver(executable: string, args: string[], output: number): ChildProcess {
+  return spawn(executable, args, {
+    cwd: "/",
+    env: { LC_ALL: "C" },
+    stdio: ["ignore", output, "ignore"],
+  });
 }

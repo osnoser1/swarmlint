@@ -192,7 +192,7 @@ function permission(fs: Proc, dir: string): Permission {
         .includes("--user"),
   };
 }
-function scan(fs: Proc) {
+function scan(fs: Proc, inspector?: number) {
   const pids = fs.list("/proc");
   const info = fs.read("/proc/self/mountinfo");
   const own = parseMounts(info);
@@ -232,7 +232,8 @@ function scan(fs: Proc) {
     }
   }
   for (const pid of pids) {
-    if (!/^\d+$/u.test(pid) || Number(pid) === process.pid) continue;
+    const number = Number(pid);
+    if (!/^\d+$/u.test(pid) || number === process.pid || number === inspector) continue;
     const base = "/proc/" + pid;
     let tids: string[];
     try {
@@ -404,10 +405,10 @@ function scan(fs: Proc) {
     partial: !complete || changed,
   };
 }
-export function linuxPaths(fs: Proc = proc): View {
+export function linuxPaths(fs: Proc = proc, inspector?: number): View {
   try {
-    const view = scan(fs);
-    return view.changed ? scan(fs) : view;
+    const view = scan(fs, inspector);
+    return view.changed ? scan(fs, inspector) : view;
   } catch {
     return { paths: [], complete: false };
   }

@@ -4,9 +4,11 @@ import type { Gate } from "../gate.ts";
 export const gate: Gate = {
   order: 91,
   reasons: ["checkout-process", "unknown-checkout-process"],
-  check({ entry, target, processes, options }) {
-    const view = processes();
+  async check({ entry, target, processes, options }, pass) {
+    const view = await processes(pass.candidates, options.processAllowlist);
     const next = "lsof -nP +D " + shellQuote(entry.path);
+    if (view.failure !== undefined)
+      return { reason: "unknown-checkout-process", next: next + " # " + view.failure };
     if (target !== undefined && view.match) {
       try {
         const result = view.match(target, options.processAllowlist);
