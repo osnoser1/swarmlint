@@ -191,6 +191,7 @@ export interface Match {
   exposed: boolean;
   uncertain?: string;
 }
+const maxStackedHops = 8;
 interface Key {
   device: string;
   root: string;
@@ -305,13 +306,31 @@ export function mountMatcher(
       match.exposed = true;
       if (ancestors.has(m.point)) match.uncertain ??= m.point;
     }
-    for (const key of typeof chain === "string" ? [] : chain) {
+    // A layer can itself be bound or used by another stacked mount.
+    // Breadth-first traversal visits each device/root at its shortest depth.
+    const queue = (typeof chain === "string" ? [] : chain).map((key) => ({ ...key, depth: 0 }));
+    const seen = new Set(queue.map(({ device, root }) => device + "\0" + root));
+    for (const key of queue) {
       for (const m of byDevice.get(key.device) ?? []) {
         if (!m.root.startsWith("/")) opaque(m);
         else check(m, translate(key.root, m.root, m.point), key);
       }
-      for (const { mount, root } of layers.get(key.device) ?? [])
-        check(mount, translate(key.root, root, mount.point), key);
+      for (const { mount, root } of layers.get(key.device) ?? []) {
+        const prefix = translate(key.root, root, mount.point);
+        if (prefix === undefined) continue;
+        const nextRoot = append(mount.root, suffix(prefix, mount.point));
+        const identity = mount.device + "\0" + nextRoot;
+        check(mount, prefix, key);
+        if (seen.has(identity)) continue;
+        const depth = key.depth + 1;
+        if (depth === maxStackedHops || !mount.root.startsWith("/")) {
+          match.uncertain ??= mount.point;
+          match.exposed = true;
+          continue;
+        }
+        seen.add(identity);
+        queue.push({ device: mount.device, root: nextRoot, home: false, depth });
+      }
     }
     for (const m of unknown) opaque(m);
     return match;

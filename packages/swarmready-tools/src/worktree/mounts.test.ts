@@ -566,3 +566,38 @@ void test(busy + "threads of an unreadable leader are not read", () => {
   assert.deepEqual(reads, []);
   assert.equal(view.complete, false);
 });
+
+function stacked(count: number) {
+  let table = "";
+  for (let i = 1; i <= count; i++) {
+    const lower = i === 1 ? "/ck" : "/view" + (i - 1);
+    table += [
+      100 + i,
+      10,
+      "0:" + (100 + i),
+      "/",
+      "/view" + i,
+      "rw - overlay overlay rw,lowerdir=" + lower + "\n",
+    ].join(" ");
+  }
+  return table;
+}
+const alias = ext4("99", "10", "0:101", "/wt", "/alias");
+for (const [name, shape, expected] of [
+  ["C1 bind of an overlay view", { own: stacked(1) + alias, cwd: "/alias/sub" }, "used"],
+  ["C2 overlay on an overlay view", { own: stacked(2), cwd: "/view2/wt/sub" }, "used"],
+  [
+    "C3 foreign bind of an overlay view",
+    { own: stacked(1), foreign: alias, cwd: "/alias/sub" },
+    "used",
+  ],
+  ["seven stacked hops without a user stay clear", { own: stacked(7) }, "clear"],
+  [
+    "eight stacked hops at the cap with a visible user",
+    { own: stacked(8), cwd: "/view8/wt/sub" },
+    "used",
+  ],
+  ["eight stacked hops at the cap without a visible user", { own: stacked(8) }, "uncertain"],
+  ["nine stacked hops exceed the cap without a visible user", { own: stacked(9) }, "uncertain"],
+] as const)
+  void test(busy + name, () => assert.equal(verdict({ target: "/ck/wt", ...shape }), expected));
