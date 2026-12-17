@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { allowedMedia, databaseUris, paths, signatures } from "../../test/guard-fixtures.ts";
+import {
+  allowedMedia,
+  databaseUris,
+  databaseUriWindows,
+  paths,
+  signatures,
+} from "../../test/guard-fixtures.ts";
 import {
   composePolicies,
   createCoreSensitivityPolicy,
@@ -58,12 +64,15 @@ for (const [expected, uri] of databaseUris) {
   });
 }
 
-void test("refuses a possible variable prefix when the URI start would leave the overlap", () => {
-  const uri = "postgres://host/" + "a".repeat(4096) + "?password=${DB_PASSWORD";
-  const prefix = Buffer.alloc(16 * 1024 - uri.length, 32);
-  const result = inspect([prefix, Buffer.from(uri), Buffer.from("}suffix")]);
-  assert.equal(result.ok ? undefined : result.ruleId, "content.database-uri");
-});
+for (const [name, chunks, expected] of databaseUriWindows()) {
+  void test(`database URI window ${name}`, () => {
+    const result = inspect(chunks);
+    assert.equal(
+      result.ok ? "accept" : result.ruleId,
+      expected === "accept" ? "accept" : "content.database-uri",
+    );
+  });
+}
 
 for (const [extension, header] of allowedMedia) {
   void test(`allows ${extension} files and magic`, () => {
@@ -202,7 +211,7 @@ void test("rules provide recovery tailored to the restricted material", () => {
   assert.equal(credentials.ok, false);
   assert.equal(
     credentials.alternative,
-    "Redact the database credentials and submit the sanitized file.",
+    "Redact database credentials before submitting the file. For URI templates, keep each database URI under 4 KiB.",
   );
 });
 

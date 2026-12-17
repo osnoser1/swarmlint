@@ -5,14 +5,18 @@ import { verified } from "../identity.ts";
 export const gate: Gate = {
   order: 40,
   reasons: ["unreadable-git-identity"],
-  check({ entry, target, sharedTarget, common, git }) {
+  check(context) {
+    const { entry, target, sharedTarget, common, git } = context;
     const failure = {
       reason: "unreadable-git-identity",
       next: "git -C " + shellQuote(entry.path) + " rev-parse --absolute-git-dir",
     };
     if (sharedTarget || target === undefined) return failure;
     try {
-      return verified(entry, target, common, git) ? undefined : failure;
+      const admin = verified(entry, target, common, git);
+      if (admin === false) return failure;
+      context.admin = admin;
+      return undefined;
     } catch {
       return failure;
     }

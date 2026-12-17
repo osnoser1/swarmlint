@@ -92,7 +92,7 @@ void test("WL-protected-checkout", (t) => {
   const { repo, topic, git, list, rows, reason } = fixture(t);
   assert.equal(rows()[0]?.reason, "primary-checkout");
   assert.equal(list()[1]?.reason, "unverified-policy");
-  assert.equal(reason(), "inspection-incomplete");
+  assert.equal(reason(), "recent-activity");
   assert.equal(reason(repo, "--protected-ref", "refs/heads/bad..ref"), "unverified-policy");
   assert.equal(list(repo, "--default-branch", "bad name")[1]?.reason, "unverified-policy");
   assert.equal(reason(topic), "invoking-checkout");
@@ -124,7 +124,7 @@ void test("WL-worktree-lock", (t) => {
         }),
     );
   const unlocked = snapshot();
-  assert.equal(rows()[1]?.reason, "inspection-incomplete");
+  assert.equal(rows()[1]?.reason, "recent-activity");
   assert.deepEqual(snapshot(), unlocked);
   git("worktree", "lock", topic);
   const plain = snapshot();
@@ -158,7 +158,7 @@ void test("WL-registered-path-symlink", async (t) => {
   symlinkSync(target, topic);
   mkdirSync(join(target, "sub"));
   assert.equal(reason(join(target, "sub")), "invoking-checkout");
-  assert.equal(reason(repo), "inspection-incomplete");
+  assert.equal(reason(repo), "recent-activity");
   const { canonicalCheckout } = await import("./identity.ts");
   assert.equal(canonicalCheckout(topic), canonicalCheckout(target));
   rmSync(topic);
@@ -190,18 +190,17 @@ void test("WL-unreadable-git-identity", async (t) => {
   const { inventory } = await import("./inventory.ts");
   const { inspectGit } = await import("./git.ts");
   for (const fault of ["timeout", "head"]) {
-    const results = inventory(
-      { repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] },
-      (cwd, args) => {
+    const results = await Promise.resolve(
+      inventory({ repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] }, (cwd, args) => {
         if (cwd === topic && fault === "timeout") throw new Error("ETIMEDOUT");
         const bytes = inspectGit(cwd, args);
         return cwd === topic
           ? Buffer.from(bytes.toString().replace(git("rev-parse", "HEAD"), "0".repeat(40)))
           : bytes;
-      },
+      }),
     );
     assert.equal(results.find((row) => row.path === topic)?.reason, "unreadable-git-identity");
-    assert.equal(results.find((row) => row.path === other)?.reason, "inspection-incomplete");
+    assert.equal(results.find((row) => row.path === other)?.reason, "recent-activity");
   }
   assert.ok(existsSync(pointer) && existsSync(other));
   assert.equal(git("worktree", "list").split("\n").length, 3);
@@ -311,7 +310,7 @@ void test("worktree next commands identify the inspection or policy retry", (t) 
     /show-ref --verify refs\/heads\/topic/u,
   );
   assert.match(rows()[0]?.next ?? "", /rev-parse --git-common-dir/u);
-  assert.match(rows()[1]?.next ?? "", /worktree contract --json/u);
+  assert.match(rows()[1]?.next ?? "", /worktree inventory/u);
 });
 
 void test("inventory fails closed when a gate was added after generation", (t) => {
