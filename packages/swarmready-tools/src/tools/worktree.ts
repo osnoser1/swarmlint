@@ -49,9 +49,15 @@ export function parseOptions(args: string[]): Options {
     if (value === undefined || value === "" || value.startsWith("--")) usage();
     if (flag !== "--trusted-remote" && hasUserinfo(value)) usage();
     if (flag === "--repo-dir") options.repo = resolve(cwd, value);
-    else if (flag === "--process-allowlist")
+    else if (flag === "--process-allowlist") {
       options.processAllowlist = value === "none" ? [] : value.split(",");
-    else if (flag === "--ownership") {
+      if (options.processAllowlist.includes(""))
+        throw new ToolError(
+          "WORKTREE_USAGE",
+          "Empty name in --process-allowlist.",
+          "Pass comma-separated names or --process-allowlist none.",
+        );
+    } else if (flag === "--ownership") {
       if (options.ownership !== undefined) usage();
       options.ownership = value === "none" ? value : resolve(cwd, value);
     } else if (flag === "--default-branch") options.defaultBranch = value;

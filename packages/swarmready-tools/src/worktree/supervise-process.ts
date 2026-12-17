@@ -139,10 +139,9 @@ const procDescriptors: Descriptors = {
 };
 // O_CLOEXEC in the octal flags of /proc/self/fdinfo.
 const closeOnExec = 0o2000000;
-// Call first in a supervised child. Node marks inherited descriptors
-// close-on-exec at startup; the native runtime passes them to its children.
-// Close every descriptor above stderr without that flag, so a blocked child
-// holds no descriptor of the caller's callers. Linux only.
+// Both runtimes can pass through descriptors inherited by the parent.
+// On Linux, close these above stderr before decoding the scan request.
+// Leave the runtime's own close-on-exec descriptors alone.
 export function closeInherited(fds: Descriptors = procDescriptors): void {
   if (process.platform !== "linux" && fds === procDescriptors) return;
   for (const name of fds.list()) {

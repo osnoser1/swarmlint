@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 
-import { runtimeProgram, shellProgram } from "./git-program.ts";
+import { requireProgram, resolveProgram, runtimeProgram } from "./git-program.ts";
 import { closeInherited, requireTmpfs, superviseProcess } from "./supervise-process.ts";
 
 for (const native of [false, true])
@@ -29,11 +31,32 @@ for (const native of [false, true])
     },
   );
 void test(
-  "superviseProcess passes no descriptor beyond stdout",
+  "process scan closes inherited descriptors above stderr at startup",
   { skip: process.platform !== "linux" },
   async () => {
-    const result = await superviseProcess(shellProgram(), ["-c", "ls /proc/$$/fd"]);
-    assert.equal(result?.toString(), "0\n1\n2\n");
+    const source = `
+      import { existsSync } from "node:fs";
+      const { writeProcessScan } = await import(process.argv[1]);
+      const inherited = ["142", "145"];
+      const open = fd => existsSync("/proc/self/fd/" + fd);
+      if (!inherited.every(open)) process.exit(1);
+      try {
+        writeProcessScan(["{"]);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+      console.log(JSON.stringify(inherited.filter(open)));
+    `;
+    const result = await superviseProcess(requireProgram(resolveProgram("/bin/bash")), [
+      "-c",
+      'exec 142>&1 145>&1; exec "$@"',
+      "scan",
+      process.execPath,
+      "-e",
+      source,
+      new URL("./observation.ts", import.meta.url).href,
+    ]);
+    assert.equal(result?.toString(), "[]\n");
   },
 );
 void test("superviseProcess rejects failed launch and nonzero exit with output", async () => {
@@ -123,4 +146,20 @@ void test("native file requires one tmpfs mount at /dev/shm", () => {
     shm.replace("tmpfs", "ext4"),
   ])
     assert.throws(() => requireTmpfs(table), /Missing tmpfs/u, table);
+});
+
+void test("native launch checks mountinfo before creating a result directory", async (t) => {
+  const read = t.mock.method(fs, "readFileSync", () => shm.replace("tmpfs", "ext4"));
+  const create = t.mock.method(fs, "mkdtempSync", () => {
+    throw new Error("unexpected result directory");
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await superviseProcess(runtimeProgram(), [], 2000, true), undefined);
+    assert.equal(read.mock.calls[0]?.arguments[0], "/proc/self/mountinfo");
+    assert.equal(create.mock.callCount(), 0);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
