@@ -85,9 +85,10 @@ function rawCheckoutAdmin(path: Buffer): { target?: string; admin?: string } {
     output = inspectGit("/", [
       "-c",
       // The waiting shell can exit on timeout even if its child is stuck in filesystem I/O.
+      // On SIGTERM it kills the child so an interruptible wait cannot outlive the lookup.
       // The inner rev-parse only discovers an admin path, including on mounts with foreign UIDs.
       // Exit 125 when the checkout or its pointer exists but cannot be read: its owner may still use it.
-      'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); (p=${path%.}; cd -P "$p" || { [ -d "$p" ] && exit 125; exit 1; }; printf "%s\\000" "$PWD"; [ -e .git ] && [ ! -r .git ] && exit 125; exec git -c "safe.directory=*" rev-parse --absolute-git-dir) & wait $!; }; f',
+      'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); trap \'kill -KILL $pid 2>/dev/null; exit 143\' TERM; (p=${path%.}; cd -P "$p" || { [ -d "$p" ] && exit 125; exit 1; }; printf "%s\\000" "$PWD"; [ -e .git ] && [ ! -r .git ] && exit 125; exec git -c "safe.directory=*" rev-parse --absolute-git-dir) & pid=$!; wait $pid; }; f',
       "swarmready-admin",
       octal,
     ]);

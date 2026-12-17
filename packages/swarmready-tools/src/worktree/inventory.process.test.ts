@@ -348,8 +348,12 @@ for (const unreadable of ["pointer", "checkout"] as const) {
 void test("WL-worktree-lock bounds a lookup whose child ignores SIGTERM", (t) => {
   let childPidFile = "";
   t.after(() => {
-    if (existsSync(childPidFile))
+    if (!existsSync(childPidFile)) return;
+    try {
       process.kill(Number(readFileSync(childPidFile, "utf8")), "SIGKILL");
+    } catch {
+      // The lookup already killed the child.
+    }
   });
   const { repo, root, topic, git } = fixture(t);
   git("worktree", "lock", topic);
@@ -433,7 +437,20 @@ syncBuiltinESMExports();\n`,
   assert.equal(data.find((row) => row.path === topic)?.reason, "worktree-lock");
   assert.equal(data.find((row) => row.path === other)?.reason, "unreadable-git-identity");
   assert.ok(data.every((row) => row.verdict === "keep"));
-  assert.doesNotThrow(() => process.kill(Number(readFileSync(childPidFile, "utf8")), 0));
+  // The timed-out lookup kills its child instead of leaving it blocked.
+  const child = Number(readFileSync(childPidFile, "utf8"));
+  const alive = () => {
+    try {
+      process.kill(child, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const deadline = Date.now() + 5000;
+  while (alive() && Date.now() < deadline)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  assert.equal(alive(), false);
 });
 
 void test("WL-unreadable-git-identity detects a shared admin from a non-UTF-8 checkout", (t) => {
