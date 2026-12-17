@@ -1862,6 +1862,31 @@ When `checkout_lexical` and `private_dir_lexical` are present, start with those 
       "group": "coordinator"
     }
   ],
+  "process_fixtures": [
+    {
+      "id": "PI01",
+      "fd": "/proc/123/stat",
+      "target_process": "exited",
+      "magic_link_device": "0:25",
+      "mountinfo": ["52 43 0:25 / /proc rw - proc proc rw"],
+      "expected": "Pass"
+    },
+    {
+      "id": "PI02",
+      "fd": "/mnt/mock/123/stat",
+      "magic_link_device": "0:81",
+      "mountinfo": ["83 43 0:81 / /mnt/mock rw - fuse.proc /srv/mock rw"],
+      "expected": "Keep"
+    },
+    {
+      "id": "PI03",
+      "fd": "/proc/123/stat",
+      "target_process": "exited",
+      "magic_link_device": "0:25",
+      "mountinfo": "unreadable",
+      "expected": "Keep"
+    }
+  ],
   "foreign_fixtures": [
     {
       "id": "Y01",
