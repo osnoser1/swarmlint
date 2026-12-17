@@ -9,7 +9,7 @@ const args = process.argv.slice(2);
 if (args[0] === ioFlag) writeOutside(args.slice(1));
 else if (args[0] === scanFlag) {
   try {
-    writeProcessScan(args.slice(1));
+    await writeProcessScan(args.slice(1));
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     process.stderr.write("USAGE Invalid process scan. Run swarmready worktree inventory.\n");

@@ -20,12 +20,11 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { execFileSync, inspectGit, testGit } from "../test/worktree-process.ts";
-import type { Context } from "./gate.ts";
 import { gates } from "./gates.generated.ts";
-import { gate as nested } from "./gates/nested-mount.ts";
 import { gate as treeWalk } from "./gates/tree-walk.ts";
 import { outside } from "./git.ts";
 import { inventory } from "./inventory.ts";
+import { nestedMount, parseMounts } from "./mounts.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 function fixture(t: TestContext) {
@@ -51,11 +50,21 @@ function fixture(t: TestContext) {
   );
   git("worktree", "add", "-b", "topic", topic);
   const cli = (cwd: string, ...args: string[]) =>
-    execFileSync(process.execPath, [join(import.meta.dirname, "../cli.ts"), "worktree", ...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-    });
+    execFileSync(
+      process.execPath,
+      [
+        "--import",
+        new URL("../test/idle-process.ts", import.meta.url).href,
+        join(import.meta.dirname, "../cli.ts"),
+        "worktree",
+        ...args,
+      ],
+      {
+        cwd,
+        env,
+        encoding: "utf8",
+      },
+    );
   const list = (cwd = repo, ...args: string[]) => {
     const output = cli(cwd, "inventory", "--repo-dir", repo, "--json", ...args);
     const { data, ok, command } = JSON.parse(output) as {
@@ -206,7 +215,7 @@ void test("WL-unreadable-git-identity", async (t) => {
   for (const fault of ["timeout", "head"]) {
     const results = await Promise.resolve(
       inventory(
-        { repo, cwd: repo, defaultBranch: "main", refs: [], patterns: [] },
+        { repo, cwd: repo, processes: () => [], defaultBranch: "main", refs: [], patterns: [] },
         async (cwd, args) => {
           if (cwd === topic && fault === "timeout") throw new Error("ETIMEDOUT");
           const bytes = await inspectGit(cwd, args);
@@ -623,15 +632,32 @@ void test("WL-stalled-fuse realpath rejects non-UTF8 link targets", async (t) =>
 void test(
   "WL-stalled-fuse nested mount errors keep and sibling prefixes pass",
   { skip: process.platform !== "linux" },
-  async () => {
-    const context = { candidate: { target: "/repo", admin: "/admin" }, retry: "retry" } as Context;
-    const check = (mountPoints: Promise<string[]>) =>
-      nested.check(context, { mountPoints, candidates: [context] });
-    assert.deepEqual(await check(Promise.reject(new Error("mountinfo"))), {
-      reason: "inspection-incomplete",
-      next: "retry",
+  async (t) => {
+    const { repo, topic } = fixture(t);
+    const rows = await inventory({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      processes: () => ({
+        paths: [],
+        complete: false,
+        match() {
+          throw new Error("mountinfo");
+        },
+      }),
     });
-    assert.equal(await check(Promise.resolve(["/repo2", "/admin-copy"])), undefined);
-    assert.equal((await check(Promise.resolve(["/repo/sub"])))?.reason, "nested-mount");
+    assert.equal(rows.find((row) => row.path === topic)?.reason, "unknown-checkout-process");
+    const check = (point: string) =>
+      nestedMount(
+        parseMounts("1 0 8:1 / " + point + " rw - ext4 /dev/sda rw\n"),
+        "/repo",
+        "/admin",
+      );
+    assert.equal(check("/repo2"), undefined);
+    assert.equal(check("/admin-copy"), undefined);
+    assert.equal(check("/repo/sub"), "/repo/sub");
+    assert.equal(check("/admin"), "/admin");
   },
 );

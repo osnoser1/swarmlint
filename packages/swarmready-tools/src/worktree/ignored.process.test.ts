@@ -28,6 +28,7 @@ import { run } from "../tools/worktree.ts";
 import { exported, missingStore } from "./export-proof.ts";
 import type { EvidenceAdapter } from "./export-proof.ts";
 import type { Options } from "./gate.ts";
+import { gate as processGate } from "./gates/checkout-process.ts";
 import { inspectIgnored } from "./gates/ignored.ts";
 import { inventory } from "./inventory.ts";
 
@@ -58,6 +59,7 @@ function fixture(t: TestContext) {
   writeFileSync(join(repo, ".git/info/exclude"), "cache/\n.env\nlink\n");
   mkdirSync(join(topic, "cache"));
   const options: Options = {
+    processes: () => [],
     repo,
     cwd: repo,
     minIdleHours: 0,
@@ -97,6 +99,7 @@ void test("WL-disposable-ignored", async (t) => {
   options.ignored.copiedConfig = ["cache/artifact"];
   assert.equal((await inspect()).reason, "ambiguous-ignored");
   assert.deepEqual(snapshot(), before);
+  t.mock.method(processGate, "check", () => undefined);
   const rows = await run([
     "inventory",
     "--repo-dir",

@@ -40,6 +40,8 @@ mount -t overlay detached -o "lowerdir=$K/detached,upperdir=$K/upper,workdir=$K/
 mount --bind original/wt bound
 umount original
 park "$K/bound/sub"
+mkdir -p ad/wt ad_admin ad_backed && ln -s "$K/ad_admin" ad_link
+mount --bind ad_backed ad_link
 sleep 0.3
 "$NODE" "$HERE/view.mts" "$SRC" "$K"
 `;
@@ -49,6 +51,8 @@ const view = linuxPaths();
 const out = { complete: view.complete, verdicts: {} };
 for (const name of ["idle", "ck", "chain", "detached", "mv", "st", "bn", "ck3", "ow", "ck5", "h/b"])
   out.verdicts[name] = view.match(base + "/" + name + "/wt");
+out.verdicts.adDirect = view.match(base + "/ad/wt", undefined, base + "/ad_admin");
+out.verdicts.adSymlink = view.match(base + "/ad/wt", undefined, base + "/ad_link");
 console.log(JSON.stringify(out));
 `;
 const beneath = String.raw`import ctypes, os, sys
@@ -100,7 +104,7 @@ void test(
     assert.equal(run.status, 0, run.stderr);
     const { complete, verdicts } = JSON.parse(run.stdout) as {
       complete: boolean;
-      verdicts: Partial<Record<string, { active: boolean; uncertain?: string }>>;
+      verdicts: Partial<Record<string, { active: boolean; nested?: string; uncertain?: string }>>;
     };
     const names = [
       "ck",
@@ -115,6 +119,10 @@ void test(
     ];
     for (const name of names) assert.equal(verdicts[name]?.active, true, name);
     assert.equal(verdicts.ck5?.uncertain, base + "/ck5/wt/cache");
+    assert.equal(verdicts.adDirect?.nested, base + "/ad_admin");
+    assert.equal(verdicts.adDirect.uncertain, base + "/ad_admin");
+    assert.equal(verdicts.adSymlink?.nested, base + "/ad_admin");
+    assert.equal(verdicts.adSymlink.uncertain, base + "/ad_admin");
     const idle = verdicts.idle;
     assert.ok(idle);
     assert.equal(idle.active, false);

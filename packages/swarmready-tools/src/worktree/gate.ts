@@ -54,7 +54,6 @@ export interface Gate {
 export interface Pass {
   storage?: Map<string, Promise<string>>;
   verified?: Promise<Map<Context, string>>;
-  mountPoints?: Promise<string[]>;
   candidates: Context[];
   remoteResults?: Promise<Map<Context, Failure>>;
 }

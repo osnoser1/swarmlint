@@ -164,6 +164,7 @@ for (const [name, source, file = probe] of [
   ["require computed", 'require("child_process")[k]("git")'],
   ["builtin", '(process as any)["getBuiltin"+"Module"]("node:child_process")[k]()'],
   ["observe", 'import {observe as run} from "./git.ts"'],
+  ["container scanner outside worker", 'import {scanRealpath} from "./git.ts"'],
   ["exists", 'import {existsSync} from "fs"'],
   ["promises", 'import {realpath} from "node:fs/promises"'],
   ["tool entry", 'import {accessSync} from "node:fs"', "tools/worktree.ts"],

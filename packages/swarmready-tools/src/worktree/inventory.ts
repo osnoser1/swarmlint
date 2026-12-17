@@ -47,10 +47,14 @@ export function checkIndex(): void {
     );
 }
 
+type GateVerdict = { verdict: "pass" } | ({ verdict: "keep" } & Failure);
+
+// Inventory and retirement use the same decision. Only an explicit pass can
+// advance to retirement. Inventory still reports incomplete for a clean pass.
 // Only verified candidates reach the next gate. Share a pass across bounded
 // groups so every remote sees all required patterns in a single lookup.
-async function inspect(contexts: Context[]) {
-  const failures = new Map<Context, Failure>();
+export async function gateVerdicts(contexts: Context[]): Promise<Map<Context, GateVerdict>> {
+  const decisions = new Map<Context, GateVerdict>();
   let remaining = contexts;
   for (const gate of gates) {
     const pass: Pass = { candidates: remaining };
@@ -58,14 +62,28 @@ async function inspect(contexts: Context[]) {
       const group = remaining.slice(i, i + 5);
       await Promise.all(
         group.map(async (context) => {
-          const failure = await gate.check(context, pass);
-          if (failure) failures.set(context, failure);
+          try {
+            const failure = await gate.check(context, pass);
+            if (failure !== undefined)
+              decisions.set(context, {
+                verdict: "keep",
+                reason: failure.reason,
+                next: hasUserinfo(failure.next) ? "swarmready help worktree" : failure.next,
+              });
+          } catch {
+            decisions.set(context, {
+              verdict: "keep",
+              reason: "inspection-incomplete",
+              next: hasUserinfo(context.retry) ? "swarmready help worktree" : context.retry,
+            });
+          }
         }),
       );
     }
-    remaining = remaining.filter((c) => !failures.has(c));
+    remaining = remaining.filter((c) => !decisions.has(c));
   }
-  return failures;
+  for (const context of remaining) decisions.set(context, { verdict: "pass" });
+  return decisions;
 }
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -149,10 +167,11 @@ async function inspectInventory(options: Options, runner?: GitInspection): Promi
     gitRepo,
     retry,
   }));
-  const failures = await inspect(contexts);
+  const decisions = await gateVerdicts(contexts);
   return contexts.map((context) => {
     const { id, path, head, branch } = context.entry;
-    const failure = failures.get(context);
+    const decision = decisions.get(context);
+    const failure = decision?.verdict === "keep" ? decision : undefined;
     const next = failure?.next ?? "swarmready worktree contract --json";
     return {
       id,

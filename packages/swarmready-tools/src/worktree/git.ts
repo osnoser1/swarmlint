@@ -516,6 +516,12 @@ export async function inspectGithub(
   ).toString();
 }
 
+// Only the supervised process scanner resolves container paths here. Keep
+// the original filesystem error code for the socket diagnostic.
+export function scanRealpath(path: string): string {
+  return realpathSync.native(path);
+}
+
 // Only the supervised process scanner uses synchronous system tools.
 export function scanTool(
   name: Parameters<typeof scannerProgram>[0],

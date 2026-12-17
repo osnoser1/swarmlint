@@ -137,6 +137,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
             file !== launcher &&
             (importName.name === null ||
               importName.name === "observe" ||
+              (importName.name === "scanRealpath" && file !== "worktree/containers.ts") ||
               (importName.name === "scanTool" && !scanner))
           )
             offsets.add(moduleRequest.start);
