@@ -114,8 +114,7 @@ export async function maintainAll(
 
 export interface Eviction {
   reason: "repo_high" | "host_high" | "disk_headroom";
-  priority: number;
-  done: () => boolean;
+  buckets: Map<number, string[]>;
 }
 
 export async function maintain(
@@ -173,7 +172,11 @@ export async function maintain(
         );
   if (reservation?.replay === true) return reservation.data as typeof r;
   const active = reservation;
-  const resolver = resolverSettings(config.changeRequestResolver, options.resolver);
+  const resolver = resolverSettings(
+    config.changeRequestResolver,
+    options.resolver,
+    config.repos?.[repo]?.changeRequestResolver,
+  );
   let resolution: import("./retention.ts").Resolution = { updates: new Map(), deferred: new Set() };
   const states = new Map<string, Cache>();
   const gc = collector(base, r, hooks.checkpoint);
@@ -181,6 +184,18 @@ export async function maintain(
     r.issues.push(issueFor(path, error));
   }
   async function work() {
+    const cursor = join(base, "prune-cursor.json");
+    const progress = record(cursor) ?? { version: 1 };
+    const initial = JSON.stringify(progress);
+    if (
+      eviction &&
+      eviction.reason !== "disk_headroom" &&
+      typeof progress.noCandidatesAt === "number" &&
+      now >= progress.noCandidatesAt &&
+      now - progress.noCandidatesAt < 300000 &&
+      !present(join(base, "gc.pending.json"))
+    )
+      return;
     for (const name of [
       "incoming",
       "runs",
@@ -221,9 +236,6 @@ export async function maintain(
         );
       states.set(id, value);
     }
-    const cursor = join(base, "prune-cursor.json");
-    const progress = record(cursor) ?? { version: 1 };
-    const initial = JSON.stringify(progress);
     if (prune && !eviction && resolver.enabled) progress.resolver = resolution.last;
     function exhausted() {
       if (Date.now() < end) return false;
@@ -444,6 +456,7 @@ export async function maintain(
       return Number(info.size);
     }
     for (const id of runs) {
+      if (eviction && exhausted()) return;
       const path = join(base, "runs", id);
       try {
         checkDir(path);
@@ -515,17 +528,26 @@ export async function maintain(
     if (rebuilt.invalid !== 0) candidates.length = 0;
     for (const m of candidates) {
       if (!eviction && typeof progress.last === "string" && m.runId <= progress.last) continue;
-      if (Date.now() >= end || eviction?.done() === true) {
+      if (Date.now() >= end) {
         r.hasMore = true;
         break;
       }
       const id = m.runId;
       try {
+        if (eviction) {
+          const { priority } = retention(base, m, config, now, states, applied);
+          if (priority <= (eviction.reason === "disk_headroom" ? 3 : 2)) {
+            const ids = eviction.buckets.get(priority) ?? [];
+            ids.push(id);
+            eviction.buckets.set(priority, ids);
+          }
+          continue;
+        }
         const observed = protections(base, id);
         const activePins = pins(base)
           .filter(({ pin }) => pin.runIds.includes(id))
           .map(({ pin: { pinId, expiresAt } }) => ({ pinId, expiresAt }));
-        const { expiry, priority } = retention(
+        const { expiry } = retention(
           base,
           m,
           config,
@@ -535,9 +557,9 @@ export async function maintain(
           resolution.deferred,
           activePins,
         );
-        if (eviction ? priority === eviction.priority : expiry <= now) {
+        if (expiry <= now) {
           active?.plan({ ...r, hasMore: true });
-          await gc.remove(m, observed, eviction?.reason ?? "ttl");
+          await gc.remove(m, observed, "ttl");
         }
       } catch (error) {
         issue(id, error);
@@ -548,18 +570,37 @@ export async function maintain(
       }
       progress.last = id;
     }
-    if (applied && prune) {
-      const requests = join(base, "prune-requests");
-      const names = list(requests).filter((name) => /^\d{12}\.json$/u.test(name));
-      for (const name of names.slice(0, -1)) {
-        const path = join(requests, name);
-        try {
-          if (isTimestamp(record(path)?.createdAt)) rmSync(path, { force: true });
-        } catch (error) {
-          issue(path, error);
+    const requests = join(base, "prune-requests");
+    const names = entries(requests, /^\d{12}\.json$/u, r.issues);
+    let retained = false;
+    for (const name of names.reverse()) {
+      const path = join(requests, name);
+      try {
+        const marker = record(path);
+        if (!marker) continue;
+        if (!isTimestamp(marker.createdAt) || marker.sequence !== Number(name.slice(0, 12)))
+          invalidRecord(path);
+        if (applied && retained) rmSync(path, { force: true });
+        retained = true;
+      } catch (error) {
+        issue(path, error);
+        if (applied && present(path)) {
+          let backup = path + ".invalid";
+          for (let n = 1; present(backup); n++) backup = path + "." + n + ".invalid";
+          renameSync(path, backup);
+          flush(requests);
         }
       }
     }
+    if (
+      eviction &&
+      eviction.reason !== "disk_headroom" &&
+      !eviction.buckets.size &&
+      !r.hasMore &&
+      !unsafe &&
+      rebuilt.invalid === 0
+    )
+      writeRecord(cursor, JSON.stringify({ ...progress, noCandidatesAt: now }));
     if (!eviction && !r.hasMore) {
       delete progress.last;
       if (
@@ -605,7 +646,7 @@ export async function maintain(
         end - Math.ceil((budget * 2) / 3),
         r.issues,
       );
-    if (applied) await locked(base, work, Math.max(0, end - Date.now()));
+    if (applied) await locked(base, work, eviction ? 0 : Math.max(0, end - Date.now()));
     else await work();
     if (active !== undefined) active.complete(r);
     return r;
@@ -613,4 +654,35 @@ export async function maintain(
     if (active !== undefined) active.abandon();
     throw error;
   }
+}
+
+// The host visits one priority across all repos before advancing. Keep only
+// IDs across lock boundaries and repeat the deletion decision under the lock.
+export async function evictBatch(
+  base: string,
+  repo: string,
+  config: StoreConfig,
+  hooks: Hooks,
+  ids: string[],
+  priority: number,
+  reason: Eviction["reason"],
+  done: () => boolean,
+): Promise<void> {
+  await locked(
+    base,
+    async () => {
+      const gc = collector(base, emptyReport(repo, true), hooks.checkpoint);
+      gc.recover();
+      for (const id of ids) {
+        if (done()) return;
+        const m = manifestFor(base, id);
+        if (!m || m.repo !== repo) continue;
+        const observed = protections(base, id);
+        if (pins(base).some(({ pin }) => pin.runIds.includes(id))) continue;
+        if (retention(base, m, config, Date.now(), new Map(), false).priority === priority)
+          await gc.remove(m, observed, reason);
+      }
+    },
+    0,
+  );
 }

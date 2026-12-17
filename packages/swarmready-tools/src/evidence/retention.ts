@@ -235,6 +235,7 @@ function normalized(answer: ChangeRequestState | undefined, now: number): Cache 
 export function resolverSettings(
   defaults: PruneOptions["resolver"],
   override: PruneOptions["resolver"],
+  repo?: Partial<import("./types.ts").ResolverConfig>,
 ): {
   enabled: boolean;
   callback: ChangeRequestResolver | undefined;
@@ -242,21 +243,21 @@ export function resolverSettings(
   batchSize: number;
   timeoutMs: number;
 } {
-  const config = typeof defaults === "function" ? undefined : defaults;
+  const config = { ...(typeof defaults === "function" ? {} : defaults), ...repo };
   const options = typeof override === "function" ? undefined : override;
   const callback =
     typeof override === "function"
       ? override
-      : typeof defaults === "function" && options?.mode === undefined
+      : typeof defaults === "function" && (options?.mode ?? config.mode) === undefined
         ? defaults
         : undefined;
-  const commandMode = (options?.mode ?? config?.mode) === "command";
+  const commandMode = (options?.mode ?? config.mode) === "command";
   return {
     enabled: callback !== undefined || commandMode,
     callback,
-    command: options?.command === undefined ? config?.command : options.command,
-    batchSize: options?.batchSize ?? config?.batchSize ?? 50,
-    timeoutMs: options?.timeoutMs ?? config?.timeoutMs ?? 5000,
+    command: options?.command === undefined ? config.command : options.command,
+    batchSize: options?.batchSize ?? config.batchSize ?? 50,
+    timeoutMs: options?.timeoutMs ?? config.timeoutMs ?? 5000,
   };
 }
 

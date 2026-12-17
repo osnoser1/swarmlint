@@ -380,7 +380,10 @@ export function requestPrune(base: string, now = Date.now(), repo?: string): boo
   const request =
     latest === undefined
       ? undefined
-      : read<{ createdAt: string }>(join(dir, latest), (r) => isTimestamp(r.createdAt));
+      : read<{ createdAt: string }>(
+          join(dir, latest),
+          (r) => r.sequence === sequence && isTimestamp(r.createdAt),
+        );
   if (request !== undefined && now - Date.parse(request.createdAt) < PRUNE_INTERVAL_MS)
     return false;
   const name = String(sequence + 1).padStart(12, "0") + ".json";
@@ -395,9 +398,20 @@ export function requestPrune(base: string, now = Date.now(), repo?: string): boo
     process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE !== "1" &&
     !readdirSync(dir).some((n) => /^\d{12}\.json$/u.test(n) && n > name)
   )
-    detached(["swarmready", "evidence", "prune", "--repo", repo, "--apply"], {
-      AGENT_EVIDENCE_ROOT: resolve(base, ...repo.split("/").map(() => ".."), ".."),
-    });
+    detached(
+      [
+        process.execPath,
+        resolve(import.meta.dirname, "..", "cli.js"),
+        "evidence",
+        "prune",
+        "--repo",
+        repo,
+        "--apply",
+      ],
+      {
+        AGENT_EVIDENCE_ROOT: resolve(base, ...repo.split("/").map(() => ".."), ".."),
+      },
+    );
   return won;
 }
 

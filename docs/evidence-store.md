@@ -267,8 +267,8 @@ Use logical bytes for repo and host watermarks, pin warnings, and Layer 3 target
 ### Five limit layers
 
 1. **Capacity and caching.** Deduplicate by content and use caller-scheduled `swarmready evidence prune --all --apply`. The caller installs any schedule.
-2. **Soft watermark.** Admit the write and ask for detached `swarmready evidence prune --repo <key> --apply` unless `AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1`. Rate-limit per repo via versioned marker files without taking a lock. Read the latest retained request marker and atomically claim the next sequence with no-clobber creation only if at least five minutes elapsed. Only the winner whose marker is still the latest sequence may spawn. Use the same request mechanism for an over-threshold accounting backlog. Maintenance may remove older markers, preserving the newest one. The write does not wait for this pass.
-3. **High watermark.** Attempt synchronous eviction to the applicable logical low watermark with at most 10 seconds of lock wait. Reclaim stale stages and expired quarantine, then eligible unpinned expired runs. For early eviction, reclaim the oldest unpinned merged or closed runs, then unlinked runs older than 48 hours. Protect active pins and all runs linked to an open change request in this layer, including those eligible by inactivity. Scheduled TTL pruning still applies. Protect unresolved links from early eviction. Collect eligible blobs after run eviction.
+2. **Soft watermark.** Admit the write and ask for detached `swarmready evidence prune --repo <key> --apply` unless `AGENT_EVIDENCE_NO_BACKGROUND_PRUNE=1`. Rate-limit per repo via versioned marker files without taking a lock. Read the latest retained request marker and atomically claim the next sequence with no-clobber creation only if at least five minutes elapsed. Only the winner whose marker is still the latest sequence may spawn. Use the same request mechanism for an over-threshold accounting backlog. Maintenance may remove older valid markers, preserving the newest valid request. Report malformed markers and move them aside with an `.invalid` suffix on apply. The write does not wait for this pass.
+3. **High watermark.** Attempt synchronous eviction to the applicable logical low watermark with zero lock wait and a 10-second work budget. Scan each repo at most once per admission. After a scan with no eligible runs, skip logical eviction there for five minutes. Emergency eviction bypasses this delay. Reclaim stale stages and expired quarantine, then eligible unpinned expired runs. For early eviction, reclaim the oldest unpinned merged or closed runs, then unlinked runs older than 48 hours. Protect active pins and all runs linked to an open change request in this layer, including those eligible by inactivity. Scheduled TTL pruning still applies. Protect unresolved links from early eviction. Collect eligible blobs after run eviction.
 4. **Elastic burst.** Admit writes above the high watermark while physical headroom is sufficient. Report `overCap: true` and emit a warning and metric based on logical usage.
 5. **Physical headroom.** Require `freeBytes >= writeBytes * 1.5 + diskHeadroomBytes`, using the estimated write size at preflight. Allow at most 30 seconds for the emergency pass and recheck available bytes. After ordinary candidates, emergency eviction may include unpinned open-change-request runs idle for more than seven days. Measure idleness from the later of creation and change-request `updatedAt`, with creation as the fallback. Reclaim known orphan bytes in the same pass. If the recheck still fails the physical admission test, report `EVIDENCE_DISK_HEADROOM` with free and required GB and a runnable `swarmready evidence prune --all --apply` recovery action.
 
@@ -379,6 +379,8 @@ export type PutOptions = DurableRunOptions & {
 };
 
 export interface CommittedRun {
+  overCap?: boolean;
+  warnings: Array<{ code: string; message: string; nextAction?: string }>;
   runId: string;
   directory: string;
   manifest: EvidenceManifestV2;
@@ -827,7 +829,7 @@ export interface StoreConfig extends Partial<
 }
 ```
 
-The following JSON shows the generic defaults. An explicit in-process resolver configures a callback. For `prune`, an explicit resolver callback replaces the selected repo's resolver. A resolver settings object overrides the provided fields. `--offline` passes `{ mode: "offline" }` to disable resolution for that invocation.
+The following JSON shows the generic defaults. An explicit in-process resolver configures a callback. For `prune`, an explicit resolver callback replaces the selected repo's resolver. A resolver settings object overrides the provided fields. Repo or invocation overrides of only timeout or batch size keep a shared callback. An explicit mode selects offline or command resolution. `--offline` passes `{ mode: "offline" }` to disable resolution for that invocation.
 
 ```json
 {

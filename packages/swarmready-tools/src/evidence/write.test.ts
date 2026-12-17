@@ -36,6 +36,7 @@ import { explicitKey, remoteKey } from "./layout.ts";
 import { makeStore } from "./store.ts";
 
 delete process.env.AGENT_EVIDENCE_ROOT;
+process.env.AGENT_EVIDENCE_NO_BACKGROUND_PRUNE = "1";
 const KEY = "example/project";
 const options = { producer: "test-run", actor: { agentRunId: "worker" } };
 const policy: SensitivityPolicy = {

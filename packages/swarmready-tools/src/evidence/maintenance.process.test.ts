@@ -960,3 +960,174 @@ void test("host size and prune honor the same repo overrides as metrics and veri
     assert.equal(report.repos[0]?.removedRuns, offset === 0 ? 1 : 0);
   }
 });
+
+async function closedRun(t: TestContext) {
+  const fixture = setup(t);
+  const run = await fixture.put({ pr: 1 });
+  await fixture.store.prune({
+    apply: true,
+    resolver: async (refs) =>
+      new Map(refs.map(({ repo, id }) => [JSON.stringify([repo, id]), { state: "closed" }])),
+  });
+  return { ...fixture, run };
+}
+
+for (const fault of ["snapshot", "backlog", "quota"] as const)
+  void test("emergency eviction skips a repo with a bad " + fault, async (t) => {
+    const { config, repo, run } = await closedRun(t);
+    const other = "github.com/test/other";
+    const sibling = makeStore(config).openRepo(other);
+    for (let i = 0; i < (fault === "backlog" ? 5 : 1); i++)
+      await sibling.withDurableRun({ producer: "test" }, async () => i);
+    if (fault === "snapshot") writeFileSync(join(config.root, "v2", other, "status.json"), "{");
+    const host = makeStore(
+      {
+        ...config,
+        pendingMarkerThreshold: 1,
+        repos: fault === "quota" ? { [other]: { quotas: { repoHighBytes: -1 } } } : {},
+      },
+      {
+        statfs: () => ({
+          type: 0,
+          bsize: 1,
+          blocks: 1e12,
+          bavail: existsSync(run.directory) ? 0 : 1e12,
+        }),
+      },
+    );
+    const result = await host.openRepo(repo).withDurableRun({ producer: "test" }, async () => 0);
+    assert.equal(existsSync(run.directory), false);
+    if (fault === "quota") {
+      assert.ok(
+        result.warnings.some((w) => w.code === "EVIDENCE_CONFIG" && w.message.includes(other)),
+      );
+      await assert.rejects(
+        host.openRepo(other).withDurableRun({ producer: "test" }, async () => assert.fail()),
+        {
+          code: "EVIDENCE_CONFIG",
+          message: "Invalid evidence quotas for " + other + ".",
+        },
+      );
+    } else {
+      assert.ok(
+        result.warnings.some(
+          (w) => w.nextAction === "swarmready evidence reconcile --repo " + other + " --apply",
+        ),
+      );
+    }
+  });
+
+void test("a corrupt prune request is preserved and reported without blocking logical eviction", async (t) => {
+  const { base, config, repo, run, store } = await closedRun(t);
+  const dir = join(base, "prune-requests");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const marker = join(dir, "000000000001.json");
+  writeFileSync(marker, "{}");
+  const host = makeStore({
+    ...config,
+    quotas: { diskHeadroomBytes: 0, repoHighBytes: 1, repoLowBytes: 0 },
+  });
+  const result = await host.openRepo(repo).withDurableRun({ producer: "test" }, async () => 0);
+  assert.equal(existsSync(run.directory), false);
+  assert.ok(result.warnings.some((w) => w.code === "EVIDENCE_IO"));
+  assert.equal(readFileSync(marker + ".invalid", "utf8"), "{}");
+  assert.ok(
+    (await store.reconcile({ apply: true })).issues.some((i) => i.path === marker + ".invalid"),
+  );
+});
+
+void test("repo timeout overrides preserve a shared callback for an old open request", async (t) => {
+  const { config, repo, put } = setup(t);
+  const run = await put({ pr: 1 });
+  const now = Date.now() + 25 * DAY;
+  let calls = 0;
+  const host = makeStore({
+    ...config,
+    changeRequestResolver: async (refs) => {
+      calls++;
+      return new Map(
+        refs.map(({ repo: key, id }) => [
+          JSON.stringify([key, id]),
+          { state: "open", updatedAt: new Date(now - DAY).toISOString() },
+        ]),
+      );
+    },
+    repos: { [repo]: { changeRequestResolver: { timeoutMs: 2000 } } },
+  });
+  const report = await host.openRepo(repo).prune({ apply: true, now: new Date(now) });
+  assert.equal(calls, 1);
+  assert.equal(report.removedRuns, 0);
+  assert.ok(existsSync(run.directory));
+});
+
+void test("inline pressure skips busy locks and cools down after one empty scan", async (t) => {
+  const { base, config, repo, put } = setup(t);
+  await put();
+  let scans = 0;
+  const store = makeStore(
+    { ...config, quotas: { diskHeadroomBytes: 0, repoHighBytes: 1, hostHighBytes: 1 } },
+    {
+      checkpoint(step) {
+        if (step === "stages-listed") scans++;
+      },
+    },
+  ).openRepo(repo);
+  const write = () => store.withDurableRun({ producer: "test" }, async () => 0);
+  await locked(base, async () => {
+    assert.equal((await write()).overCap, true);
+    assert.equal(scans, 0);
+    assert.equal(readdirSync(join(base, "prune-requests")).length, 1);
+  });
+  await write();
+  await write();
+  assert.equal(scans, 1);
+});
+
+void test("host eviction ranks closed requests ahead of older unlinked runs in a larger repo", async (t) => {
+  const { config, repo, run } = await closedRun(t);
+  const other = "github.com/test/larger";
+  const sibling = makeStore(config).openRepo(other);
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() - 3 * DAY);
+  const unlinked = await sibling.withDurableRun({ producer: "test" }, async ({ dir }) => {
+    writeFileSync(join(dir, "a"), "12345678");
+  });
+  t.mock.restoreAll();
+  const host = makeStore({
+    ...config,
+    quotas: { diskHeadroomBytes: 0, hostHighBytes: 11, hostLowBytes: 8, repoHighBytes: 100 },
+  });
+  await host.openRepo(repo).withDurableRun({ producer: "test" }, async () => 0);
+  assert.equal(existsSync(run.directory), false);
+  assert.ok(existsSync(unlinked.directory));
+});
+
+void test("an unreadable sibling snapshot does not block eviction to the repo low watermark", async (t) => {
+  const { config, repo, run } = await closedRun(t);
+  const other = "github.com/test/other";
+  await makeStore(config)
+    .openRepo(other)
+    .withDurableRun({ producer: "test" }, async () => 0);
+  writeFileSync(join(config.root, "v2", other, "status.json"), "{");
+  const host = makeStore({
+    ...config,
+    repos: {
+      [repo]: { quotas: { repoHighBytes: 1, repoLowBytes: 0 } },
+      [other]: { quotas: { repoHighBytes: -1 } },
+    },
+  });
+  const result = await host.openRepo(repo).withDurableRun({ producer: "test" }, async () => 0);
+  assert.equal(existsSync(run.directory), false);
+  assert.ok(
+    result.warnings.some(
+      (w) => w.nextAction === "swarmready evidence reconcile --repo " + other + " --apply",
+    ),
+  );
+  await assert.rejects(
+    host.openRepo(other).withDurableRun({ producer: "test" }, async () => assert.fail()),
+    {
+      code: "EVIDENCE_CONFIG",
+      message: "Invalid evidence quotas for " + other + ".",
+    },
+  );
+});

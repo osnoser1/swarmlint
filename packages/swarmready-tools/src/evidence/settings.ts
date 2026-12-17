@@ -7,15 +7,6 @@ export function settings(config: StoreConfig, key: string): StoreConfig {
     ...config,
     quotas: Object.assign({}, config.quotas, local.quotas),
     retention: Object.assign({}, config.retention, local.retention),
-    ...(local.changeRequestResolver
-      ? {
-          changeRequestResolver: Object.assign(
-            {},
-            typeof config.changeRequestResolver === "object" ? config.changeRequestResolver : {},
-            local.changeRequestResolver,
-          ),
-        }
-      : {}),
   };
 }
 

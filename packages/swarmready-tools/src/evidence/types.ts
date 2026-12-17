@@ -93,6 +93,7 @@ export interface PinRecord {
 }
 
 export interface EvidenceWarning {
+  nextAction?: string;
   code: string;
   message: string;
 }
