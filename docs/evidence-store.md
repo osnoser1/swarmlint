@@ -314,7 +314,7 @@ Use fixed state and reason values and a bounded producer breakdown. Keep agent r
 
 ## TypeScript API
 
-Import these types and functions from `@swarm-ax/swarmready-tools/evidence`. `createEvidenceStore(config)` opens a host-scoped store. Use `store.openRepo(key)` to bind an explicit repo key, or `store.openRepo({ worktree })` to derive the key and capture worktree provenance. Use a bound handle for repo operations. Until configuration loading ships, pass a required `policy: SensitivityPolicy` in the store config. Host operations with `all: true` work outside a checkout.
+Import these types and functions from `@swarm-ax/swarmready-tools/evidence`. `createEvidenceStore(config)` opens a host-scoped store. Use `store.openRepo(key)` to bind an explicit repo key, or `store.openRepo({ worktree })` to derive the key and capture worktree provenance. Use a bound handle for repo operations. Call `createEvidenceStore()` to load the configuration below. Pass `sensitivityPolicy` (or its alias `policy`) to add checks to the core guard. Host operations with `all: true` work outside a checkout.
 
 ```ts
 export type JsonValue =
@@ -739,6 +739,8 @@ Set `command` to the canonical invocation name, such as `swarmready evidence put
 | 1    | `EVIDENCE_IO`                     | Other filesystem or storage failure.                                                    |
 
 ## Configuration
+
+The base file and each fragment must declare `schemaVersion: 1`. Use regular files owned by the current user with group and other write bits clear. The loader refuses symlinks. A missing base file or fragment directory is allowed. Empty config path variables select the default paths. Programmatic settings override file settings at the same scope. Use `loadEvidenceConfig(options)` to inspect the merged settings without opening a store.
 
 Read `AGENT_EVIDENCE_CONFIG` if set, otherwise `${XDG_CONFIG_HOME:-$HOME/.config}/agent-evidence/config.json`. Merge `config.d/*.json` from the same directory in lexical filename order after reading the base file. Fragments may contain any subset of settings and must declare `schemaVersion: 1`. Merge objects by key. Union and deduplicate all arrays under `sensitivity` across the base file, fragments, and programmatic options, including arrays under `repos.<key>.sensitivity`. Apply the same union when combining the shared and repo sensitivity settings. Replace other arrays and scalars by precedence. Validate the merged config. `AGENT_EVIDENCE_ROOT` takes precedence for the root.
 
