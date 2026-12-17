@@ -49,7 +49,10 @@
         "packages/swarmready/src/hotspots/cli.ts",
         "packages/swarmready/src/config-ratchet/git.ts",
         "tools/**/*.process.test.ts",
-        "packages/swarmready/src/test/rule-harness.ts"
+        "packages/swarmready/src/test/rule-harness.ts",
+        "packages/swarmready-tools/src/shared/git.ts",
+        "packages/swarmready-tools/src/shared/process.ts",
+        "packages/swarmready-tools/src/**/*.process.test.ts"
       ],
       "rules": {
         "eslint/no-restricted-imports": "off"

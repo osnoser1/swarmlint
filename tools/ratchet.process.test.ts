@@ -323,6 +323,12 @@ await test("bounds a stalled Oxlint process group and cleans up on SIGTERM", asy
   });
   const [stubPid, pid] = await ready;
   assert.ok(stubPid !== undefined && pid !== undefined);
+  for (const processId of [stubPid, pid]) {
+    assert.ok(
+      Number.isInteger(processId) && processId >= 1 && processId <= 2147483647,
+      `Invalid PID in child.pid: ${processId}`,
+    );
+  }
   const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
     (resolve) => {
       const timeout = AbortSignal.timeout(15_000);

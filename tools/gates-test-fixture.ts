@@ -71,7 +71,10 @@ export async function warmPnpm(cwd: string): Promise<void> {
 export async function fixturePid(cwd: string, name: string): Promise<number | undefined> {
   try {
     const pid = Number(await readFile(path.join(cwd, `${name}.pid`), "utf8"));
-    assert.ok(Number.isSafeInteger(pid) && pid > 0, `Invalid PID in ${name}.pid: ${pid}`);
+    assert.ok(
+      Number.isInteger(pid) && pid >= 1 && pid <= 2147483647,
+      `Invalid PID in ${name}.pid: ${pid}`,
+    );
     return pid;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
