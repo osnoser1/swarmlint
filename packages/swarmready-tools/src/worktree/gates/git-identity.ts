@@ -11,7 +11,7 @@ export const gate: Gate = {
       reason: "unreadable-git-identity",
       next: "git -C " + shellQuote(entry.path) + " rev-parse --absolute-git-dir",
     };
-    if (sharedTarget || target === undefined) return failure;
+    if (sharedTarget || entry.sharedAdmin || target === undefined) return failure;
     try {
       const admin = verified(entry, target, common, git);
       if (admin === false) return failure;

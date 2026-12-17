@@ -1,12 +1,151 @@
-import { lstatSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { readOptional } from "../shared/files.ts";
-import type { inspectGit } from "./git.ts";
+import { inspectGit } from "./git.ts";
 import type { Registration } from "./registrations.ts";
 
 export function canonicalCheckout(path: string): string {
   return realpathSync(path);
+}
+
+function checkoutAdmin(target: string): string | undefined {
+  const pointer = join(target, ".git");
+  const stat = lstatSync(pointer);
+  if (!stat.isFile() || !(stat.mode & 0o444)) return undefined;
+  const link = readOptional(pointer);
+  if (link === undefined || !link.startsWith("gitdir: ")) return undefined;
+  return realpathSync(resolve(target, link.slice(8).replace(/\n$/u, "")));
+}
+
+// Follow Git's pointer syntax for collision detection. Verification still
+// requires the checkout's own regular gitfile and a matching back-pointer.
+function reachedAdmin(raw: string): string | undefined {
+  const checkout = Buffer.from(raw, "latin1");
+  const path = utf8Path(checkout);
+  if (path === undefined) return rawCheckoutAdmin(checkout).admin;
+  const canonical = realpathSync.native(path, "buffer");
+  const target = utf8Path(canonical);
+  if (target === undefined) return rawCheckoutAdmin(checkout).admin;
+  const pointer = join(target, ".git");
+  const stat = statSync(pointer);
+  if (stat.isDirectory()) return realpathSync.native(pointer, "latin1");
+  if (!stat.isFile()) return undefined;
+
+  const fd = openSync(pointer, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const file = fstatSync(fd);
+    if (!file.isFile() || file.size > 1 << 20) return undefined;
+    const bytes = Buffer.alloc(file.size);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    while (length > 0 && (bytes[length - 1] === 13 || bytes[length - 1] === 10)) length--;
+    // Git reads the path as a C string.
+    const nul = bytes.indexOf(0);
+    if (nul !== -1 && nul < length) length = nul;
+    const text = bytes.toString("latin1", 0, length);
+    if (!text.startsWith("gitdir: ")) return undefined;
+    const link = text.slice(8);
+    if (link === "") return undefined;
+    const admin = utf8Path(Buffer.from(link, "latin1"));
+    if (admin === undefined) return rawCheckoutAdmin(checkout).admin;
+    return realpathSync.native(isAbsolute(admin) ? admin : target + "/" + admin, "latin1");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function utf8Path(bytes: Buffer): string | undefined {
+  const path = bytes.toString("utf8");
+  return Buffer.from(path).equals(bytes) ? path : undefined;
+}
+
+// The native filesystem runtime requires UTF-8 paths. Git's absolute admin
+// path is canonical and can contain raw bytes.
+function rawCheckoutAdmin(path: Buffer): { target?: string; admin?: string } {
+  // Resolve the checkout and its pointer inside Git's deadline. Pass the path
+  // as octal data and preserve any final newlines when the shell decodes it.
+  let octal = "";
+  for (const byte of path) octal += "\\0" + byte.toString(8).padStart(3, "0");
+  let output: Buffer;
+  try {
+    output = inspectGit("/", [
+      "-c",
+      // The waiting shell can exit on timeout even if its child is stuck in filesystem I/O.
+      // The inner rev-parse only discovers an admin path, including on mounts with foreign UIDs.
+      'alias.swarmready-admin=!f() { path=$(printf "%b." "$1"); (cd -P "${path%.}" && printf "%s\\000" "$PWD" && exec git -c "safe.directory=*" rev-parse --absolute-git-dir) & wait $!; }; f',
+      "swarmready-admin",
+      octal,
+    ]);
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & {
+      status?: number;
+      signal?: string | null;
+      stdout?: Buffer;
+    };
+    if (
+      typeof failure.status !== "number" ||
+      (failure.signal !== null && failure.signal !== undefined) ||
+      failure.code === "ETIMEDOUT"
+    )
+      throw error;
+    // A normal Git failure can still provide the physical checkout path.
+    output = failure.stdout ?? Buffer.alloc(0);
+  }
+  const separator = output.indexOf(0);
+  if (separator === -1) return {};
+  const target = utf8Path(output.subarray(0, separator));
+  const admin = output.toString("latin1", separator + 1).replace(/\n$/u, "");
+  return { ...(target === undefined ? {} : { target }), ...(admin === "" ? {} : { admin }) };
+}
+
+const absent = new Set(["ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG"]);
+
+export function sharedAdmins(entries: readonly { raw: string; locked: boolean }[]): {
+  shared: Set<number>;
+  lockedTargets: Map<number, string>;
+} {
+  const firstByAdmin = new Map<string, number>();
+  const shared = new Set<number>();
+  const lockedTargets = new Map<number, string>();
+  let uncertain = false;
+  for (const [index, entry] of entries.entries()) {
+    try {
+      let admin: string | undefined;
+      if (entry.locked) {
+        const lookup = rawCheckoutAdmin(Buffer.from(entry.raw, "latin1"));
+        if (lookup.target !== undefined) lockedTargets.set(index, lookup.target);
+        admin = lookup.admin;
+      } else admin = reachedAdmin(entry.raw);
+      if (admin === undefined) continue;
+      const first = firstByAdmin.get(admin);
+      if (first === undefined) firstByAdmin.set(admin, index);
+      else {
+        shared.add(first);
+        shared.add(index);
+      }
+    } catch (error) {
+      // A timed-out or unreadable pointer may reach any administration directory.
+      if (!absent.has((error as NodeJS.ErrnoException).code ?? "")) {
+        uncertain = true;
+        break;
+      }
+    }
+  }
+  return { shared: uncertain ? new Set(entries.keys()) : shared, lockedTargets };
 }
 
 export function verified(
@@ -16,12 +155,8 @@ export function verified(
   git: typeof inspectGit,
 ): string | false {
   const pointer = join(target, ".git");
-  const stat = lstatSync(pointer);
-  if (!stat.isFile() || !(stat.mode & 0o444)) return false;
-  const link = readOptional(pointer);
-  if (link === undefined || !link.startsWith("gitdir: ")) return false;
-  const admin = realpathSync(resolve(target, link.slice(8).replace(/\n$/u, "")));
-  if (dirname(admin) !== join(common, "worktrees")) return false;
+  const admin = checkoutAdmin(target);
+  if (admin === undefined || dirname(admin) !== join(common, "worktrees")) return false;
   const back = readOptional(join(admin, "gitdir"))?.replace(/\n$/u, "");
   if (back === undefined || back === "") return false;
   // Absolute admin records retain the registered spelling, even for a valid alias.

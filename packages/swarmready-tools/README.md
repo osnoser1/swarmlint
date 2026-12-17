@@ -81,14 +81,25 @@ A star matches across slashes. The default branch must exist locally.
 Without a verified policy the tool keeps the checkout. Both modes are
 report-only. Inspection runs Git with global and system config disabled,
 so repositories that rely on a global `safe.directory` exception can fail
-discovery. Run as the repository owner. Each Git invocation has a two-second
-timeout. Filesystem calls and the full inventory have no overall deadline.
+discovery. Run as the repository owner. Git subprocesses are signaled after
+two seconds. A direct Git call stuck in uninterruptible I/O can wait beyond
+that deadline. The full inventory has no overall deadline.
+Inventory checks for shared admin directories. Each locked checkout uses a
+two-second Git deadline to resolve its path and admin directory. The lookup
+adds about 2 ms per healthy locked checkout in a 20-checkout inventory. If it
+times out, inventory keeps every registration and stops starting more
+lookups. A blocked child can remain until the mount responds. An unreadable
+pointer can also keep every registration. Listing or reading unlocked
+checkouts can block if a mount stalls before or during inspection.
 
 Use `swarmready worktree contract --json` to read the version, capabilities,
 reason codes and invalid UTF-8 encoding. Inventory returns one row per Git
 registration in `data`. Each row has `id`, `path`, `branch` (null when detached),
 `head`, `verdict`, `reason` and an inspection or retry command in `next`.
 Invalid path or branch bytes appear as `bytes:<hex>` for display only.
+`id` is a display label unique within one listing and can change between runs.
+A future retirement command must use the canonical checkout path and Git admin
+directory identity, with HEAD revalidated against a fresh inspection.
 Every verdict is `keep`, including `inspection-incomplete`.
 
 ## Development
