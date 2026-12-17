@@ -16,10 +16,9 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 
-import { toolError } from "../main.ts";
 import { codes } from "../tools/evidence.ts";
 import { withMaintenanceLock } from "./lock.ts";
-import { ToolError } from "./output.ts";
+import { ToolError, toolError } from "./output.ts";
 import { currentOwner } from "./process.ts";
 import { fingerprint, reserveReceipt, sweepReceipts } from "./receipts.ts";
 

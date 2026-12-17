@@ -1,5 +1,13 @@
 import { registry } from "./registry.generated.ts";
-import { emit, envelope, requirePlatform, ToolError, ToolResult } from "./shared/output.ts";
+import {
+  emit,
+  envelope,
+  requirePlatform,
+  resultEnvelope,
+  ToolError,
+  toolError,
+  ToolResult,
+} from "./shared/output.ts";
 
 interface Tool {
   schema: {
@@ -14,20 +22,6 @@ interface Tool {
 }
 
 const prefix = "swarmready-";
-
-// Report any failure as an actionable error in the tool's own code set.
-export function toolError(error: unknown, codes: ReadonlyMap<string, string>): ToolError {
-  const failure =
-    error instanceof ToolError
-      ? error
-      : new ToolError(
-          "COMMAND_FAILED",
-          error instanceof Error ? error.message : String(error),
-          "Report this message at https://github.com/swarm-ax/swarmready/issues/new",
-        );
-  const code = codes.get(failure.code);
-  return code === undefined ? failure : new ToolError(code, failure.message, failure.nextAction);
-}
 
 // The command field names the canonical invocation, never an alias.
 function canonical(name: string, rest: string[], listing: boolean, tool?: Tool): string[] {
@@ -75,10 +69,10 @@ export async function main(argv: string[], invokedAs = ""): Promise<void> {
         if (Array.isArray(output) && !json) {
           for (const [i, line] of output.entries())
             emit(envelope(command, line, null, i === 0 ? data.warnings : []), false);
-        } else emit(envelope(command, output, data.error, data.warnings), json);
+        } else emit(resultEnvelope(command, data), json);
       } else if (!json && Array.isArray(data)) {
         for (const line of data as unknown[]) emit(envelope(command, line), false);
-      } else emit(envelope(command, data), json);
+      } else emit(resultEnvelope(command, data), json);
     }
   } catch (error) {
     emit(envelope(command, null, toolError(error, tool?.codes ?? new Map())), json);

@@ -44,6 +44,19 @@ void test(
         const alias = bin + "-evidence";
         for (const flags of [["--help"], ["--help", "--json"]])
           assert.equal(run(alias, flags, project), run(bin, ["evidence", ...flags], project));
+        const embedded = run(
+          process.execPath,
+          [
+            "--input-type=module",
+            "--eval",
+            'import { runEvidenceCli } from "@swarm-ax/swarmready-tools/evidence"; ' +
+              'console.log(JSON.stringify(await runEvidenceCli(["schema"], { commandName: "sample evidence" })));',
+          ],
+          project,
+        );
+        const result = JSON.parse(embedded) as { envelope: { command: string }; exitCode: number };
+        assert.equal(result.exitCode, 0);
+        assert.equal(result.envelope.command, "sample evidence schema");
         const skill = join(
           project,
           "node_modules",

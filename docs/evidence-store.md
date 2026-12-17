@@ -650,11 +650,33 @@ init --print-agents-md
 schema
 ```
 
-Until configuration loading ships, the CLI supplies the core sensitivity policy and uses the store defaults with `AGENT_EVIDENCE_ROOT`. `swarmready evidence schema` returns the evidence tool schema. Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. `prune --print-schedule` prints a schedule without installing it. For example, `--resolver-cmd '["resolve-change-requests","--batch"]'` passes an argv array without shell interpretation. Run `prune` and `reconcile` in report-only mode unless `--apply` is present.
+The CLI uses the same configuration loader and core sensitivity policy as `createEvidenceStore`. `swarmready evidence schema` returns the evidence tool schema. Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. `prune --print-schedule` prints a schedule without installing it. For example, `--resolver-cmd '["resolve-change-requests","--batch"]'` passes an argv array without shell interpretation. Run `prune` and `reconcile` in report-only mode unless `--apply` is present.
 
 When `put` runs from a checkout with neither `--base` nor `--worktree`, it resolves relative inputs from the current directory and records their paths relative to the checkout root. With `--worktree`, relative inputs resolve from that checkout's root by default. Use `--base <path>` to set both the input base and the root for recorded paths.
 
 List results by descending run ID. Default to 50 results, with integer limits from 1 to 500. The cursor is the last run ID returned if another page exists, or `null` at the end. Resume strictly below the cursor. Accept an ISO 8601 UTC timestamp or a positive integer with suffix `m`, `h`, or `d` for `--since`. Include runs at or after that instant.
+
+### Embed the evidence CLI
+
+Import `runEvidenceCli` from `@swarm-ax/swarmready-tools/evidence` to expose the evidence commands from a consumer CLI.
+
+```ts
+import { runEvidenceCli } from "@swarm-ax/swarmready-tools/evidence";
+
+const { envelope, exitCode } = await runEvidenceCli(process.argv.slice(2), {
+  config: { policy: consumerPolicy },
+  commandName: "example evidence",
+});
+
+console.log(JSON.stringify(envelope));
+process.exitCode = exitCode;
+```
+
+Pass the arguments after the command prefix, such as `["put", "report.txt", "--producer", "test"]`. The runner returns the JSON envelope and exit code regardless of `--json`. The caller prints the result and sets its own exit status. Without options, the runner uses the built-in store configuration and command names.
+
+Pass either `{ config: StoreConfig }` or `{ store: EvidenceStore }`. The config option goes through `createEvidenceStore`, so programmatic sensitivity rules compose with the core and file-configured rules. An existing store is used as supplied, with policy owned by its caller. Build it with `createEvidenceStore` to retain the core policy.
+
+Set `commandName` to the invocation the wrapper exposes, including any prefix words. It replaces the schema name, the envelope's command prefix, and references to the built-in invocation in the init snippet and the envelope's error recovery action. Support `--help` on that invocation to serve the same discovery schema as `schema`. The schedule templates still target the built-in executable and default store root.
 
 ### Results and errors
 

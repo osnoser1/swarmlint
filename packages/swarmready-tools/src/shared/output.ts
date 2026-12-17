@@ -73,6 +73,26 @@ export function envelope(
   };
 }
 
+export function resultEnvelope(command: string, data: unknown): Envelope {
+  return data instanceof ToolResult
+    ? envelope(command, data.data, data.error, data.warnings)
+    : envelope(command, data);
+}
+
+// Report any failure as an actionable error in the tool's own code set.
+export function toolError(error: unknown, codes: ReadonlyMap<string, string>): ToolError {
+  const failure =
+    error instanceof ToolError
+      ? error
+      : new ToolError(
+          "COMMAND_FAILED",
+          error instanceof Error ? error.message : String(error),
+          "Report this message at https://github.com/swarm-ax/swarmready/issues/new",
+        );
+  const code = codes.get(failure.code);
+  return code === undefined ? failure : new ToolError(code, failure.message, failure.nextAction);
+}
+
 // Usage and configuration errors exit 2, so a caller can tell a wrong
 // invocation from a failed operation. Every other failure exits 1.
 export function exitStatus(code: string): 1 | 2 {

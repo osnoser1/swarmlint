@@ -6,8 +6,8 @@ import { test } from "node:test";
 
 import { runCommand } from "../../../tools/git.ts";
 import { pruneEntry } from "./evidence/prune-entry.ts";
-import { toolError } from "./main.ts";
 import { gitContext, ToolError } from "./shared/index.ts";
+import { toolError } from "./shared/output.ts";
 import { codes } from "./tools/evidence.ts";
 
 function cli(...args: string[]) {
