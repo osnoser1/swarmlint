@@ -1868,6 +1868,7 @@ When `checkout_lexical` and `private_dir_lexical` are present, start with those 
       "fd": "/proc/123/stat",
       "target_process": "exited",
       "magic_link_device": "0:25",
+      "magic_link_mount_id": 52,
       "mountinfo": ["52 43 0:25 / /proc rw - proc proc rw"],
       "expected": "Pass"
     },
@@ -1875,6 +1876,7 @@ When `checkout_lexical` and `private_dir_lexical` are present, start with those 
       "id": "PI02",
       "fd": "/mnt/mock/123/stat",
       "magic_link_device": "0:81",
+      "magic_link_mount_id": 83,
       "mountinfo": ["83 43 0:81 / /mnt/mock rw - fuse.proc /srv/mock rw"],
       "expected": "Keep"
     },
@@ -1883,8 +1885,20 @@ When `checkout_lexical` and `private_dir_lexical` are present, start with those 
       "fd": "/proc/123/stat",
       "target_process": "exited",
       "magic_link_device": "0:25",
+      "magic_link_mount_id": 52,
       "mountinfo": "unreadable",
       "expected": "Keep"
+    },
+    {
+      "id": "PI04",
+      "fd": "/fs",
+      "kind": "directory",
+      "target_process": "exited",
+      "magic_link_device": "0:25",
+      "magic_link_mount_id": 71,
+      "mountinfo": ["52 43 0:25 / /proc rw - proc proc rw"],
+      "expected": "Keep",
+      "note": "The directory is on a detached proc mount whose subtree still holds a bind of the checkout."
     }
   ],
   "foreign_fixtures": [
