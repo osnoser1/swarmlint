@@ -4,19 +4,25 @@ import { basename, isAbsolute } from "node:path";
 import { ToolError } from "../shared/output.ts";
 
 const resolved = Symbol("resolved");
+const selected = Symbol("git");
 export type ResolvedProgram = { readonly [resolved]: true };
+// Only a Git selection issues this type. The WeakMap kind is the runtime check.
+export type GitProgram = ResolvedProgram & { readonly [selected]: true };
 // A Git handle belongs to the pass that selected it. Other programs carry no pass.
 type Issued =
   | { readonly kind: "program"; readonly path: string }
   | { readonly kind: "git"; readonly path: string; readonly pass: Selection };
 const programs = new WeakMap<ResolvedProgram, Issued>();
 
-function issue(path: string, pass?: Selection): ResolvedProgram {
+function issue(path: string): ResolvedProgram {
   const handle = Object.freeze({ [resolved]: true } as const);
-  programs.set(
-    handle,
-    pass === undefined ? { kind: "program", path } : { kind: "git", path, pass },
-  );
+  programs.set(handle, { kind: "program", path });
+  return handle;
+}
+
+function issueGit(path: string, pass: Selection): GitProgram {
+  const handle = Object.freeze({ [resolved]: true, [selected]: true } as const);
+  programs.set(handle, { kind: "git", path, pass });
   return handle;
 }
 
@@ -29,6 +35,15 @@ export function programPath(program: ResolvedProgram): string {
   if (issued.kind === "git" && (selection.getStore() !== issued.pass || !open.has(issued.pass)))
     throw new Error("Use the Git selection of the current inventory pass.");
   return issued.path;
+}
+
+// Git launchers accept only the running pass's Git selection, never another
+// resolved program that happens to run Git.
+export function gitProgramPath(program: GitProgram): string {
+  const path = programPath(program);
+  if (programs.get(program)?.kind !== "git")
+    throw new Error("Use the Git selection of the current inventory pass.");
+  return path;
 }
 
 async function findProgram(name: string, path = process.env.PATH ?? "") {
@@ -47,7 +62,7 @@ export function resolveProgram(name: string, path?: string): Promise<ResolvedPro
 
 // Share the pass across module copies, but keep each issuer's WeakMap private.
 // A missing selection is a result too. Never retry it after PATH changes.
-type Selection = { readonly program: ResolvedProgram | undefined };
+type Selection = { readonly program: GitProgram | undefined };
 const key = Symbol.for("@swarm-ax/swarmready-tools/worktree/git-selection");
 const registry = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<Selection> };
 const selection = (registry[key] ??= new AsyncLocalStorage<Selection>());
@@ -73,8 +88,9 @@ export async function withGitSelection<T>(run: () => T | Promise<T>): Promise<T>
       "Run command -v git and check each directory on PATH.",
     );
   }
-  const pass: { program: ResolvedProgram | undefined } = { program: undefined };
-  if (found) pass.program = issue(found, pass);
+  const pass: { program: GitProgram | undefined } = { program: undefined };
+  if (found) pass.program = issueGit(found, pass);
+  Object.freeze(pass);
   open.add(pass);
   try {
     return await selection.run(pass, run);
@@ -83,8 +99,13 @@ export async function withGitSelection<T>(run: () => T | Promise<T>): Promise<T>
   }
 }
 
-export function gitProgram(): ResolvedProgram | undefined {
+export function gitProgram(): GitProgram | undefined {
   return selection.getStore()?.program;
+}
+
+// True inside a pass, including one whose Git could not be confirmed.
+export function gitSelectionActive(): boolean {
+  return selection.getStore() !== undefined;
 }
 
 export const inspectionPath = "/usr/bin:/bin";
@@ -105,7 +126,7 @@ export function shellProgram(): ResolvedProgram {
   return issue("/bin/sh");
 }
 
-export function requireProgram(program: ResolvedProgram | undefined): ResolvedProgram {
+export function requireProgram<P extends ResolvedProgram>(program: P | undefined): P {
   if (program === undefined) throw new Error("Use an executable in an absolute PATH prefix.");
   return program;
 }

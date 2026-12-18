@@ -1,25 +1,33 @@
 import assert from "node:assert/strict";
 import type { AsyncLocalStorage } from "node:async_hooks";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { execFileSync } from "../test/worktree-process.ts";
+import { execFileSync, testGitPath } from "../test/worktree-process.ts";
 import type { Context, Gate, Pass } from "./gate.ts";
 import { gates } from "./gates.generated.ts";
 import { gate as edits } from "./gates/edits.ts";
 import { gate as identity } from "./gates/git-identity.ts";
 import {
   gitProgram,
+  nodeProgram,
   programPath,
   requireProgram,
   resolveProgram,
   shellProgram,
   withGitSelection,
-  type ResolvedProgram,
+  type GitProgram,
 } from "./git-program.ts";
-import { inspectGit } from "./git.ts";
+import {
+  discoverGit,
+  inspectGit,
+  inspectGitInput,
+  inspectRemote,
+  superviseIdentity,
+  transportConfig,
+} from "./git.ts";
 import { gateVerdicts, inventory } from "./inventory.ts";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -37,7 +45,7 @@ function fixture(t: TestContext) {
   git("init", "-q", "-b", "main", repo);
   git("-C", repo, "commit", "-q", "--allow-empty", "-m", "base");
   git("-C", repo, "worktree", "add", "-q", "-b", "topic", topic);
-  return { repo, topic, options: { repo, cwd: repo, refs: [], patterns: [] } };
+  return { root, repo, topic, options: { repo, cwd: repo, refs: [], patterns: [] } };
 }
 
 // Only the identity and edit gates run. Both pass on a clean checkout, so a
@@ -49,6 +57,8 @@ function isolate(t: TestContext) {
 }
 
 // The callback runs once, inside the inventory pass, before the edit gate.
+// gateVerdicts keeps a checkout when a gate throws, so a failed assertion in
+// the callback is stored and rethrown after the pass.
 async function capture(
   t: TestContext,
   f: ReturnType<typeof fixture>,
@@ -58,18 +68,28 @@ async function capture(
   const check = original.get(edits);
   assert.ok(check);
   let captured: Context | undefined;
+  let failure: { error: unknown } | undefined;
   const spy = t.mock.method(edits, "check", async (context: Context, pass: Pass) => {
     if (context.target === f.topic && captured === undefined) {
       captured = context;
-      await during(context);
+      try {
+        await during(context);
+      } catch (error) {
+        failure = { error };
+      }
     }
     return check(context, pass);
   });
   const rows = await inventory(f.options);
   spy.mock.restore();
+  if (failure !== undefined) throw failure.error;
   assert.ok(captured);
   return { context: captured, rows };
 }
+
+const shared = (globalThis as Record<symbol, AsyncLocalStorage<object> | undefined>)[
+  Symbol.for("@swarm-ax/swarmready-tools/worktree/git-selection")
+];
 
 function rebind(context: Context): Context {
   const fresh: Context = { ...context, program: gitProgram() };
@@ -90,7 +110,7 @@ const stale = (context: Context) => ({
   next: context.identityNext,
 });
 
-let stashed: ResolvedProgram | undefined;
+let stashed: GitProgram | undefined;
 
 void test("a Git handle stashed past its pass is rejected and the checkout is kept", async (t) => {
   const f = fixture(t);
@@ -103,9 +123,6 @@ void test("a Git handle stashed past its pass is rejected and the checkout is ke
   await assert.rejects(inspectGit(handle, f.repo, ["--version"]), /current inventory pass/u);
   assert.throws(() => programPath(requireProgram(context.program)), /current inventory pass/u);
   // A store built around the stale handle is not its pass.
-  const shared = (globalThis as Record<symbol, AsyncLocalStorage<object> | undefined>)[
-    Symbol.for("@swarm-ax/swarmready-tools/worktree/git-selection")
-  ];
   assert.ok(shared);
   assert.throws(
     () => shared.run({ program: handle }, () => programPath(handle)),
@@ -126,7 +143,7 @@ void test("a Git handle from a concurrent pass is rejected and the checkout is k
   const started = new Promise<void>((resolve) => (ready = resolve));
   let give = (_job: () => Promise<unknown>) => {};
   const job = new Promise<() => Promise<unknown>>((resolve) => (give = resolve));
-  let foreign: ResolvedProgram | undefined;
+  let foreign: GitProgram | undefined;
   const other = withGitSelection(async () => {
     foreign = gitProgram();
     ready();
@@ -146,9 +163,84 @@ void test("a Git handle from a concurrent pass is rejected and the checkout is k
       return (await gateVerdicts([context])).get(context);
     });
     decision = await other;
-    assert.equal(programPath(own), programPath(handle));
+    // The other pass has returned. This pass's handle still works; the other's does not.
+    assert.match(programPath(own), /\/git$/u);
+    assert.throws(() => programPath(handle), /current inventory pass/u);
   });
   assert.deepEqual(decision, stale(context));
+});
+
+void test("a store copied around an open pass's handle is not that pass", async () => {
+  assert.ok(shared);
+  await withGitSelection(() => {
+    const handle = requireProgram(gitProgram());
+    assert.match(programPath(handle), /\/git$/u);
+    assert.throws(
+      () => shared.run({ program: handle }, () => programPath(handle)),
+      /current inventory pass/u,
+    );
+    // The pass object itself is frozen.
+    const store = shared.getStore();
+    assert.ok(store !== undefined && Object.isFrozen(store));
+    assert.throws(() => Object.assign(store, { program: shellProgram() }), TypeError);
+    assert.equal(gitProgram(), handle);
+  });
+});
+
+void test("a continuation of a pass that threw cannot launch Git", async () => {
+  let late: Promise<Buffer> | undefined;
+  let fire = () => {};
+  const timer = new Promise<void>((resolve) => (fire = resolve));
+  await assert.rejects(
+    withGitSelection(() => {
+      const program = requireProgram(gitProgram());
+      late = timer.then(() => inspectGit(program, "/", ["--version"]));
+      throw new Error("pass failed");
+    }),
+    /pass failed/u,
+  );
+  fire();
+  assert.ok(late);
+  await assert.rejects(late, /current inventory pass/u);
+});
+
+// A resolved program that runs Git, and a shell, are not the pass's Git selection.
+void test("Git launchers reject programs that are not the Git selection", async (t) => {
+  const f = fixture(t);
+  const git = (await testGitPath()) ?? assert.fail("Git is required");
+  const bin = join(f.root, "bin");
+  mkdirSync(bin);
+  symlinkSync(git, join(bin, "notgit"));
+  const { context } = await capture(t, f);
+  const aliased = requireProgram(await resolveProgram("notgit", bin));
+  assert.equal(programPath(aliased), join(bin, "notgit"));
+  const node = requireProgram(nodeProgram());
+  for (const other of [aliased, shellProgram()]) {
+    const program = other as unknown as GitProgram;
+    const launches = {
+      inspectGit: () => inspectGit(program, f.repo, ["--version"]),
+      inspectGitInput: () => inspectGitInput(program, f.repo, ["--version"], "x"),
+      discoverGit: () => discoverGit(program, f.repo, f.repo, "registrations"),
+      transportConfig: () => transportConfig(program, f.repo, ["--version"]),
+      inspectRemote: () => inspectRemote(program, f.repo, ["--version"], 2000),
+      superviseIdentity: () => superviseIdentity(node, program, "", []),
+    };
+    for (const [name, launch] of Object.entries(launches)) {
+      await assert.rejects(async () => launch(), /current inventory pass/u, name + " outside");
+      await withGitSelection(() =>
+        assert.rejects(async () => launch(), /current inventory pass/u, name + " inside"),
+      );
+    }
+    // A context built on that program keeps the checkout, inside or outside a pass.
+    const forged: Context = {
+      ...context,
+      program,
+      git: (cwd, args, ceiling) => inspectGit(program, cwd, args, ceiling),
+    };
+    assert.deepEqual((await gateVerdicts([forged])).get(forged), stale(context));
+    const inside = await withGitSelection(async () => (await gateVerdicts([forged])).get(forged));
+    assert.deepEqual(inside, stale(context));
+  }
 });
 
 void test("a detached continuation of a finished pass cannot launch Git", async () => {
@@ -176,6 +268,20 @@ void test("nested Git selection is rejected", async () => {
   // A rejected nesting leaves no selection behind.
   assert.equal(gitProgram(), undefined);
   assert.equal(await withGitSelection(() => "next"), "next");
+});
+
+// A pass that found no Git is still the running pass: test helpers join it.
+void test("test helpers join a running pass that found no Git", async (t) => {
+  const empty = realpathSync(mkdtempSync(join(tmpdir(), "git-selection-empty-")));
+  t.after(() => rmSync(empty, { recursive: true, force: true }));
+  const path = process.env.PATH;
+  t.after(() => {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+  });
+  process.env.PATH = empty;
+  const seen = await withGitSelection(() => testGitPath());
+  assert.equal(seen, undefined);
 });
 
 void test("a nested selection inside a gate is kept", async (t) => {

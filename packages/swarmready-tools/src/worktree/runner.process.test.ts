@@ -20,19 +20,21 @@ import {
   gitProgram,
   requireProgram,
   withGitSelection,
+  type GitProgram,
 } from "./git-program.ts";
 import * as runner from "./git.ts";
 
 const program = shellProgram();
-for (const [site, run] of Object.entries({
-  discovery: () => runner.discoverGit(program, "/", "/", "registrations"),
-  commonDirectory: () => runner.discoverGit(program, "/", "/", "common-dir"),
+// Git sites run with the pass's own Git handle. Other sites take any program.
+for (const [site, run] of Object.entries<(git: GitProgram) => unknown>({
+  discovery: (git) => runner.discoverGit(git, "/", "/", "registrations"),
+  commonDirectory: (git) => runner.discoverGit(git, "/", "/", "common-dir"),
   unconfirmed: () => runner.discoverGit(undefined, "/", "/", "registrations"),
-  inspection: () => runner.inspectGit(program, "/", []),
-  sparse: () => runner.inspectGitInput(program, "/", [], "a\0"),
-  ignored: () => runner.inspectGit(program, "/", ["--ignored"]),
-  transportConfig: () => runner.transportConfig(program, "/", []),
-  remote: () => runner.inspectRemote(program, "/", [], 2000),
+  inspection: (git) => runner.inspectGit(git, "/", []),
+  sparse: (git) => runner.inspectGitInput(git, "/", [], "a\0"),
+  ignored: (git) => runner.inspectGit(git, "/", ["--ignored"]),
+  transportConfig: (git) => runner.transportConfig(git, "/", []),
+  remote: (git) => runner.inspectRemote(git, "/", [], 2000),
   forge: () => runner.inspectGithub(program, ["-c", "true"], 2000),
   ownership: () => runner.adapter(program, ["-c", "echo '{}'"], 2000),
   mounts: () => runner.outside("mounts", "/proc/self/mountinfo"),
@@ -47,18 +49,22 @@ for (const [site, run] of Object.entries({
 }))
   for (const elapsed of [2000, 2001])
     void test("WL-stalled-fuse " + site + " rejects at " + elapsed + " ms", async (t) => {
-      const start = t.mock.method(childProcess, "spawn");
-      syncBuiltinESMExports();
-      t.after(() => {
-        start.mock.restore();
+      // Select Git before the clock and spawn are stubbed.
+      await withGitSelection(async () => {
+        const git = requireProgram(gitProgram());
+        const start = t.mock.method(childProcess, "spawn");
         syncBuiltinESMExports();
+        t.after(() => {
+          start.mock.restore();
+          syncBuiltinESMExports();
+        });
+        let calls = 0;
+        t.mock.method(performance, "now", () => (calls++ === 0 ? 0 : elapsed));
+        await assert.rejects(async () => {
+          await run(git);
+        }, /deadline/u);
+        assert.equal(start.mock.callCount(), 0);
       });
-      let calls = 0;
-      t.mock.method(performance, "now", () => (calls++ === 0 ? 0 : elapsed));
-      await assert.rejects(async () => {
-        await run();
-      }, /deadline/u);
-      assert.equal(start.mock.callCount(), 0);
     });
 
 for (const native of [true, false]) {

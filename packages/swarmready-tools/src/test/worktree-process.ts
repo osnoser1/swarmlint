@@ -1,10 +1,11 @@
 import {
   gitProgram,
+  gitSelectionActive,
   programPath,
   requireProgram,
   resolveProgram,
   withGitSelection,
-  type ResolvedProgram,
+  type GitProgram,
 } from "../worktree/git-program.ts";
 import {
   inspectGit as readGit,
@@ -30,12 +31,11 @@ export async function inspectGithub(args: string[], timeout: number): Promise<st
 export { gitProgram as pickGit, resolveProgram as pickProgram } from "../worktree/git-program.ts";
 
 // A Git handle is valid only inside its pass. Launch inside the callback: it
-// joins the running pass, or starts one when none is running.
+// joins the running pass, confirmed or not, or starts one when none is running.
 export async function withTestGit<T>(
-  run: (git: ResolvedProgram | undefined) => T | Promise<T>,
+  run: (git: GitProgram | undefined) => T | Promise<T>,
 ): Promise<T> {
-  const current = gitProgram();
-  if (current !== undefined) return run(current);
+  if (gitSelectionActive()) return run(gitProgram());
   return withGitSelection(() => run(gitProgram()));
 }
 

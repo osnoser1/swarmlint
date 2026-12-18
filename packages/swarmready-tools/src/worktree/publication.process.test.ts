@@ -36,7 +36,7 @@ import {
   requireProgram,
   resolveProgram,
   withGitSelection,
-  type ResolvedProgram,
+  type GitProgram,
 } from "./git-program.ts";
 import { inspectGit as readWithProgram, remoteCommand } from "./git.ts";
 import { inventory } from "./inventory.ts";
@@ -1503,7 +1503,7 @@ void test("WL-untracked-files inventory ignores a second Git on PATH after selec
 
 void test("a cast cannot issue a Git program", async () => {
   await assert.rejects(
-    () => readWithProgram("git" as unknown as ResolvedProgram, "/", ["--version"]),
+    () => readWithProgram("git" as unknown as GitProgram, "/", ["--version"]),
     /resolver-issued/u,
   );
 });
