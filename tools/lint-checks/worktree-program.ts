@@ -1,5 +1,5 @@
 import { globSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseSync, Visitor, type Node } from "oxc-parser";
@@ -104,9 +104,15 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     function dependency(name: string, start: number, exported: boolean) {
       const root = "/" + src + "/";
       let path: string | undefined;
+      // Absolute and file: specifiers fail closed in reachable files.
+      if (name.startsWith("/") || /^file:/iu.test(name)) {
+        offsets.add(start);
+        return false;
+      }
       try {
+        // Node loads .//git.ts as git.ts, so collapse repeated slashes.
         path = name.startsWith(".")
-          ? fileURLToPath(new URL(name, "file://" + root + file))
+          ? posix.normalize(fileURLToPath(new URL(name, "file://" + root + file)))
           : undefined;
       } catch {
         // A specifier Node cannot map to a file path fails closed.
@@ -201,6 +207,48 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       if (typeof name === "string" && loaders.has(name)) offsets.add(key.start);
     }
     const readerImports = new Set<number>();
+    // process and the global object expose getBuiltinModule under any computed
+    // key, so only literal keys and Symbol constants may index them.
+    const ambient = new Set(["process", "globalThis", "global"]);
+    const symbols = new Set<string>();
+    const bare = (node: Node): Node =>
+      node.type === "ParenthesizedExpression" ||
+      node.type === "TSAsExpression" ||
+      node.type === "TSSatisfiesExpression" ||
+      node.type === "TSNonNullExpression"
+        ? bare(node.expression)
+        : node;
+    const ambientObject = (node: Node): boolean => {
+      const value = bare(node);
+      if (value.type === "Identifier") return ambient.has(value.name);
+      if (value.type !== "MemberExpression") return false;
+      const key = value.computed
+        ? value.property.type === "Literal"
+          ? value.property.value
+          : undefined
+        : value.property.type === "Identifier"
+          ? value.property.name
+          : undefined;
+      return typeof key === "string" && ambient.has(key);
+    };
+    new Visitor({
+      VariableDeclarator({ id, init }) {
+        if (id.type !== "Identifier" || !init) return;
+        if (ambientObject(init)) ambient.add(id.name);
+        const value = bare(init);
+        const callee = value.type === "CallExpression" ? value.callee : undefined;
+        if (
+          (callee?.type === "Identifier" && callee.name === "Symbol") ||
+          (callee?.type === "MemberExpression" &&
+            !callee.computed &&
+            callee.object.type === "Identifier" &&
+            callee.object.name === "Symbol" &&
+            callee.property.type === "Identifier" &&
+            callee.property.name === "for")
+        )
+          symbols.add(id.name);
+      },
+    }).visit(parsed.program);
     new Visitor({
       VariableDeclarator({ id, init }) {
         if (
@@ -253,13 +301,21 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
         }
         checkKey(imported);
       },
-      MemberExpression({ property }) {
+      MemberExpression({ object, property, computed }) {
         checkKey(property);
+        if (
+          computed &&
+          ambientObject(object) &&
+          !(property.type === "Literal" && typeof property.value === "string") &&
+          !(property.type === "Identifier" && symbols.has(property.name))
+        )
+          offsets.add(property.start);
       },
       Property({ key }) {
         checkKey(key);
       },
       CallExpression({ callee, arguments: args }) {
+        for (const arg of args) if (ambientObject(arg as Node)) offsets.add(arg.start);
         const first = args[0];
         if (
           (callee.type === "Identifier" && callee.name === "require") ||
@@ -314,7 +370,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       [...selectionEntries].join(", ") +
       ". Read the running pass's Git with gitProgram().";
     const forwarded =
-      "Call withGitSelection here only with an inline callback that calls a function declared in this file. Never export, alias or pass it on.";
+      "Call withGitSelection here only with an inline callback that passes plain names to a function declared at the top of this file. Never export, alias or pass it on.";
     // undefined: not a file specifier. Malformed specifiers fail closed.
     const target = (name: string): string | undefined => {
       const root = "/" + src + "/";
@@ -324,7 +380,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
         else if (name.startsWith("/")) url = new URL(name, "file:///");
         else if (/^file:/iu.test(name)) url = new URL(name);
         else return undefined;
-        const path = fileURLToPath(url);
+        const path = posix.normalize(fileURLToPath(url));
         return path.endsWith(root + selector) ? selector : path;
       } catch {
         return "invalid";
@@ -366,15 +422,33 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       return undefined;
     };
     // Top-level function declarations an entry point's callback may call.
-    const declared = new Set<string>();
+    // A name that appears anywhere else, except as a callee, may be shadowed.
+    const declared = new Map<string, number>();
     for (const statement of parsed.program.body) {
       const decl = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-      if (decl?.type === "FunctionDeclaration" && decl.id) declared.add(decl.id.name);
+      if (decl?.type === "FunctionDeclaration" && decl.id)
+        declared.set(decl.id.name, decl.id.start);
+    }
+    const callees = new Set<number>();
+    const shadowed = new Set<string>();
+    if (entry) {
+      new Visitor({
+        CallExpression({ callee }) {
+          callees.add(callee.start);
+        },
+      }).visit(parsed.program);
+      new Visitor({
+        Identifier({ name, start }) {
+          if (declared.has(name) && declared.get(name) !== start && !callees.has(start))
+            shadowed.add(name);
+        },
+      }).visit(parsed.program);
     }
     const inline = (node: Node | undefined) => {
       if (
         (node?.type !== "ArrowFunctionExpression" && node?.type !== "FunctionExpression") ||
-        node.body === null
+        node.body === null ||
+        node.params.length > 0
       )
         return false;
       const body =
@@ -384,10 +458,13 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
             : null
           : node.body;
       const call = body && unwrap(body.type === "AwaitExpression" ? body.argument : body);
+      // Arguments are bare names, so the callback runs no other code in the pass.
       return (
         call?.type === "CallExpression" &&
         call.callee.type === "Identifier" &&
-        declared.has(call.callee.name)
+        declared.has(call.callee.name) &&
+        !shadowed.has(call.callee.name) &&
+        call.arguments.every((arg) => arg.type === "Identifier")
       );
     };
     const calls = new Set<number>();
