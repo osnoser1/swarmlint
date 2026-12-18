@@ -6,8 +6,11 @@ import {
   type EligibilityOptions,
   type EligibilityResult,
 } from "./eligibility.ts";
+import { inspectionTimeout, outsideLstatBatch } from "./git.ts";
 import { utf8PathBytes, type CheckoutPins } from "./journal.ts";
 import { captureCheckoutPins, pinsEqual, type LstatBatchFn } from "./recovery.ts";
+import { hasUserinfo } from "./remote-url.ts";
+import { createLinuxStallWitness } from "./stall-witness.ts";
 
 // Default monotonic budgets for Step 5 (D_final), Step 6 (D_seal), Step 7 (D_commit).
 export const defaultFinalBudgetMs = defaultPassBudgetMs;
@@ -16,7 +19,7 @@ export const defaultCommitBudgetMs = 300_000;
 
 export interface RevalidationOptions extends Omit<
   EligibilityOptions,
-  "releasedAt" | "capturePeerGitBaseline"
+  "releasedAt" | "capturePeerGitBaseline" | "mountTable"
 > {
   readonly releasedAt: number;
   readonly expectedPinsByTarget: ReadonlyMap<string, CheckoutPins>;
@@ -32,9 +35,13 @@ export async function revalidateCandidates(
   options: RevalidationOptions,
 ): Promise<EligibilityResult> {
   const now = options.now ?? Date.now;
+  const monotonic = options.monotonic ?? (() => performance.now());
+  const passBudgetMs = options.passBudgetMs ?? defaultFinalBudgetMs;
+  const deadlineMs = options.deadlineMs ?? monotonic() + passBudgetMs;
   const sealBudgetMs = options.sealBudgetMs ?? defaultSealBudgetMs;
   const commitBudgetMs = options.commitBudgetMs ?? defaultCommitBudgetMs;
   const neededUntil = now() + sealBudgetMs + commitBudgetMs;
+  const witness = options.stallWitness ?? createLinuxStallWitness();
 
   const proof =
     options.proof === undefined
@@ -44,15 +51,25 @@ export async function revalidateCandidates(
           neededUntil: Math.max(options.proof.neededUntil, neededUntil),
         };
 
-  const eligibility = await evaluateEligibility({
+  const evalOptions: EligibilityOptions = {
     ...options,
-    passBudgetMs: options.passBudgetMs ?? defaultFinalBudgetMs,
+    stallWitness: witness,
+    monotonic,
+    passBudgetMs,
+    deadlineMs,
     releasedAt: options.releasedAt,
     ...(proof === undefined ? {} : { proof }),
     capturePeerGitBaseline: true,
-  });
+  };
+  delete evalOptions.mountTable;
+  const eligibility = await evaluateEligibility(evalOptions);
 
-  const listNext = "git -C " + shellQuote(options.repo) + " worktree list --porcelain";
+  const rawListNext = "git -C " + shellQuote(options.repo) + " worktree list --porcelain";
+  const listNext = hasUserinfo(rawListNext) ? "swarmready help worktree" : rawListNext;
+  const safeRetryFor = (item: CandidateEligibility): string => {
+    const retryNext = options.singlePathRetry?.(item.context) ?? item.context.retry;
+    return hasUserinfo(retryNext) ? "swarmready help worktree" : retryNext;
+  };
   const commonBytes = utf8PathBytes(eligibility.common);
   const updated: CandidateEligibility[] = [];
 
@@ -78,10 +95,22 @@ export async function revalidateCandidates(
       });
       continue;
     }
+    const remaining = Math.min(inspectionTimeout, Math.floor(deadlineMs - monotonic()));
+    if (remaining <= 0) {
+      updated.push({
+        ...item,
+        decision: {
+          verdict: "keep",
+          reason: "inspection-timeout",
+          next: safeRetryFor(item),
+        },
+      });
+      continue;
+    }
     const livePins = await captureCheckoutPins(utf8PathBytes(target), utf8PathBytes(admin), {
       commonBytes,
-      ...(options.stallWitness === undefined ? {} : { witness: options.stallWitness }),
-      ...(options.lstatBatch === undefined ? {} : { lstatBatch: options.lstatBatch }),
+      witness,
+      lstatBatch: options.lstatBatch ?? ((paths) => outsideLstatBatch(paths, remaining)),
     });
     if (!livePins.ok) {
       const timedOut = livePins.reason === "inspection-timeout";
@@ -90,9 +119,7 @@ export async function revalidateCandidates(
         decision: {
           verdict: "keep",
           reason: timedOut ? "inspection-timeout" : "checkout-changed",
-          next: timedOut
-            ? (options.singlePathRetry?.(item.context) ?? item.context.retry)
-            : listNext,
+          next: timedOut ? safeRetryFor(item) : listNext,
         },
       });
       continue;

@@ -17,7 +17,6 @@ import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
 import { checkIndex, gateVerdicts } from "./inventory.ts";
 import { latin1PathBytes } from "./journal.ts";
 import type { Table } from "./mounts.ts";
-import { processObservation } from "./observation.ts";
 import { ownershipPass, type Ownership } from "./ownership.ts";
 import type { StallWitnessProvider } from "./platform.ts";
 import {
@@ -27,8 +26,8 @@ import {
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
 import {
+  createLinuxStallWitness,
   discoverWitnessScope,
-  inventoryStallWitness,
   repoWitnessScope,
   StalledWitnessError,
 } from "./stall-witness.ts";
@@ -153,7 +152,7 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       if (cap <= 0) return Promise.reject(new Error("Eligibility pass exceeded deadline"));
       return inspectGit(requireProgram(program), cwd, args, ceiling, cap);
     });
-  const witness: StallWitnessProvider = options.stallWitness ?? inventoryStallWitness();
+  const witness: StallWitnessProvider = options.stallWitness ?? createLinuxStallWitness();
   const processMount =
     options.processMount ??
     createLinuxProcessMountProvider({
@@ -176,7 +175,9 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       const cap = remainingTimeout();
       if (cap <= 0) throw new Error("Discovery exceeded monotonic deadline");
       const discoveredCommon = await outside("real", utf8.decode(output.subarray(0, -1)), "", cap);
-      const discoveredCwd = await outside("real", options.cwd, "", Math.max(1, remainingTimeout()));
+      const cwdCap = remainingTimeout();
+      if (cwdCap <= 0) throw new Error("Discovery exceeded monotonic deadline");
+      const discoveredCwd = await outside("real", options.cwd, "", cwdCap);
       return { entries: discoveredEntries, common: discoveredCommon, cwd: discoveredCwd };
     },
   );
@@ -190,19 +191,30 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
   );
 
   let mountTable: Table | undefined = options.mountTable;
-  if (mountTable === undefined && process.platform === "linux") {
-    try {
-      mountTable = processMount.readMountSnapshot();
-    } catch {
-      mountTable = undefined;
-    }
-  }
   let processScanObservedAt = monotonic();
-  const baseProcesses = processObservation(options.processes, witness);
+  let scanPromise: ReturnType<LinuxProcessMountProvider["scanBatchWithSnapshot"]> | undefined;
+  let activeContexts: Context[] = [];
+  let effectiveOptions: Options | undefined;
   const processes: Context["processes"] = async (candidates, allow) => {
-    const view = await baseProcesses(candidates, allow);
-    processScanObservedAt = monotonic();
-    return view;
+    scanPromise ??= processMount.scanBatchWithSnapshot(candidates, allow);
+    const scanned = await scanPromise;
+    processScanObservedAt = scanned.observedAt;
+    if (options.mountTable === undefined) {
+      mountTable = scanned.mountTable;
+      if (mountTable !== undefined) {
+        if (effectiveOptions !== undefined) effectiveOptions.mountTable = mountTable;
+        for (const ctx of activeContexts) ctx.mountTable = mountTable;
+      }
+    }
+    if (process.platform === "linux" && mountTable === undefined) {
+      return {
+        paths: [],
+        complete: false,
+        partial: true,
+        failure: "Unreadable or invalid /proc/self/mountinfo",
+      };
+    }
+    return scanned.view;
   };
 
   return witness.wrapHelper(repoScope, async () => {
@@ -212,6 +224,7 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       deadlineMs,
       ...(mountTable === undefined ? {} : { mountTable }),
     };
+    effectiveOptions = effective;
     if (program === undefined || !(await validPolicy(effective, git)))
       delete effective.defaultBranch;
     const effectiveRetry = policyRetry(effective);
@@ -260,6 +273,7 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       };
       return ctx;
     });
+    activeContexts = contexts;
 
     let decisions: Map<Context, EligibilityDecision>;
     if (monotonic() >= deadlineMs) {
@@ -292,6 +306,20 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       }
     }
 
+    // On Linux, if no mountinfo snapshot could be captured, fail closed on any passing candidate.
+    if (process.platform === "linux" && mountTable === undefined) {
+      for (const context of contexts) {
+        if (decisions.get(context)?.verdict === "pass") {
+          const retryNext = options.singlePathRetry?.(context) ?? context.retry;
+          decisions.set(context, {
+            verdict: "keep",
+            reason: "unknown-checkout-process",
+            next: hasUserinfo(retryNext) ? "swarmready help worktree" : retryNext,
+          });
+        }
+      }
+    }
+
     // If local monotonic deadline expired during gate evaluation, downgrade any
     // pass to inspection-timeout -> R.
     if (monotonic() >= deadlineMs) {
@@ -308,11 +336,27 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
     }
 
     let peerGitBaseline: PeerGitBaseline | undefined;
-    if (options.capturePeerGitBaseline === true) {
-      const rawPaths = entries.map((entry) => latin1PathBytes(entry.raw));
-      const cap = Math.max(1, remainingTimeout());
-      const peerEntries = await peerGitSnapshot(rawPaths, cap);
-      peerGitBaseline = { rawPaths, entries: peerEntries };
+    if (
+      options.capturePeerGitBaseline === true &&
+      contexts.some((context) => decisions.get(context)?.verdict === "pass")
+    ) {
+      const cap = remainingTimeout();
+      if (cap <= 0) {
+        for (const context of contexts) {
+          if (decisions.get(context)?.verdict === "pass") {
+            const retryNext = options.singlePathRetry?.(context) ?? context.retry;
+            decisions.set(context, {
+              verdict: "keep",
+              reason: "inspection-timeout",
+              next: hasUserinfo(retryNext) ? "swarmready help worktree" : retryNext,
+            });
+          }
+        }
+      } else {
+        const rawPaths = entries.map((entry) => latin1PathBytes(entry.raw));
+        const peerEntries = await peerGitSnapshot(rawPaths, cap);
+        peerGitBaseline = { rawPaths, entries: peerEntries };
+      }
     }
 
     const candidates: CandidateEligibility[] = contexts.map((context) => {

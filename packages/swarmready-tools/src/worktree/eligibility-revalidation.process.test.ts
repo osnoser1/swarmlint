@@ -101,9 +101,12 @@ function makeFixture(t: TestContext, prefix = "elig-reval-") {
   const head = git(repo, "rev-parse", "HEAD");
   const common = realpathSync(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  const witnessDir = join(root, "witness");
+  mkdirSync(witnessDir, { mode: 0o700 });
+  const witness = createLinuxStallWitness({ witnessDir });
   agedTree(wt);
   agedTree(admin);
-  return { root, repo, wt, common, admin, head, git };
+  return { root, repo, wt, common, admin, head, git, witness };
 }
 
 function mergedForge(head: string, nowMs: number): Forge {
@@ -174,7 +177,7 @@ function runInventoryCli(
 }
 
 void test("Step 3: #584 incomplete process scan keeps candidate in eligibility (zero retirements)", async (t) => {
-  const { repo, wt, head } = makeFixture(t);
+  const { repo, wt, head, witness } = makeFixture(t);
   const nowMs = Date.now();
   await withTestGit(async () => {
     const res = await evaluateEligibility({
@@ -186,6 +189,7 @@ void test("Step 3: #584 incomplete process scan keeps candidate in eligibility (
       ownership: "none",
       minIdleHours: 24,
       forge: mergedForge(head, nowMs),
+      stallWitness: witness,
       processes: () => ({
         paths: [],
         complete: false,
@@ -203,7 +207,7 @@ void test("Step 3: #584 incomplete process scan keeps candidate in eligibility (
 const cleanProc = () => ({ paths: [], complete: true, partial: false });
 
 void test("Step 5 (r1 BLOCKING): revalidateCandidates fails closed with checkout-changed when expectedPinsByTarget has no entry", async (t) => {
-  const { repo, wt, head } = makeFixture(t);
+  const { repo, wt, head, witness } = makeFixture(t);
   const nowMs = Date.now();
   await withTestGit(async () => {
     const res = await revalidateCandidates({
@@ -217,6 +221,7 @@ void test("Step 5 (r1 BLOCKING): revalidateCandidates fails closed with checkout
       forge: mergedForge(head, nowMs),
       releasedAt: nowMs - 1000,
       expectedPinsByTarget: new Map(),
+      stallWitness: witness,
       processes: cleanProc,
     });
     const cand = res.candidates.find((c) => c.target === wt);
@@ -227,7 +232,7 @@ void test("Step 5 (r1 BLOCKING): revalidateCandidates fails closed with checkout
 });
 
 void test("Step 5: revalidation captures O9 peer .git baseline and catches target-only (hard-linked .git, M4a), .git, and admin swap as checkout-changed", async (t) => {
-  const { root, repo, wt, common, admin, head } = makeFixture(t);
+  const { root, repo, wt, common, admin, head, witness } = makeFixture(t);
   const nowMs = Date.now();
   const basePins = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin), {
     commonBytes: utf8PathBytes(common),
@@ -247,6 +252,7 @@ void test("Step 5: revalidation captures O9 peer .git baseline and catches targe
       forge: mergedForge(head, nowMs),
       releasedAt: nowMs - 1000,
       expectedPinsByTarget: new Map([[wt, basePins.pins]]),
+      stallWitness: witness,
       processes: cleanProc,
     });
     const passCand = passRes.candidates.find((c) => c.target === wt);
@@ -282,6 +288,7 @@ void test("Step 5: revalidation captures O9 peer .git baseline and catches targe
       forge: mergedForge(head, nowMs),
       releasedAt: nowMs - 1000,
       expectedPinsByTarget: new Map([[wt, basePins.pins]]),
+      stallWitness: witness,
       processes: cleanProc,
     });
     const targetSwapCand = targetSwap.candidates.find((c) => c.target === wt);
@@ -304,6 +311,7 @@ void test("Step 5: revalidation captures O9 peer .git baseline and catches targe
       forge: mergedForge(head, nowMs),
       releasedAt: nowMs - 1000,
       expectedPinsByTarget: new Map([[wt, m4aPins.pins]]),
+      stallWitness: witness,
       processes: cleanProc,
     });
     const gitSwapCand = gitSwap.candidates.find((c) => c.target === wt);
@@ -334,6 +342,7 @@ void test("Step 5: revalidation captures O9 peer .git baseline and catches targe
       forge: mergedForge(head, nowMs),
       releasedAt: nowMs - 1000,
       expectedPinsByTarget: new Map([[wt, beforeAdminSwap.pins]]),
+      stallWitness: witness,
       processes: cleanProc,
     });
     const adminSwapCand = adminSwap.candidates.find((c) => c.target === wt);
@@ -456,7 +465,7 @@ void test("Matrix (Steps 3/5): flock missing degrades inventory safely (exit 0) 
 });
 
 void test("Matrix (Steps 3/5): mountinfo unreadable/truncated, non-UTF-8/newline/space mountpoints, and incomplete/timed-out process scans fail closed to Keep", async (t) => {
-  const { repo, wt, admin, head } = makeFixture(t, "s4-mat-mount-");
+  const { repo, wt, admin, head, witness } = makeFixture(t, "s4-mat-mount-");
   const nowMs = Date.now();
 
   const unreadableProvider = createLinuxProcessMountProvider({
@@ -496,12 +505,9 @@ void test("Matrix (Steps 3/5): mountinfo unreadable/truncated, non-UTF-8/newline
       ownership: "none",
       minIdleHours: 24,
       forge: mergedForge(head, nowMs),
+      stallWitness: witness,
       processMount: unreadableProvider,
-      processes: () => ({
-        paths: [],
-        complete: false,
-        failure: "mountinfo unreadable",
-      }),
+      processes: cleanProc,
     });
     assert.equal(mountFailElig.mountTable, undefined);
     assert.equal(mountFailElig.candidates.find((c) => c.target === wt)?.decision.verdict, "keep");
@@ -515,6 +521,7 @@ void test("Matrix (Steps 3/5): mountinfo unreadable/truncated, non-UTF-8/newline
       ownership: "none",
       minIdleHours: 24,
       forge: mergedForge(head, nowMs),
+      stallWitness: witness,
       processes: () => ({
         paths: [],
         complete: false,
@@ -536,6 +543,7 @@ void test("Matrix (Steps 3/5): mountinfo unreadable/truncated, non-UTF-8/newline
       minIdleHours: 24,
       passBudgetMs: 5000,
       forge: mergedForge(head, nowMs),
+      stallWitness: witness,
       processes: () => ({
         paths: [],
         complete: false,
@@ -580,7 +588,7 @@ void test("Matrix (Steps 3/5): non-UTF-8 peer worktree keeps all candidates safe
 });
 
 void test("O18 + WL-live-retirement: Steps 3 and 5 never read or create advisory cache files", async (t) => {
-  const { root, repo, wt, common, admin, head } = makeFixture(t, "s4-o18-");
+  const { root, repo, wt, common, admin, head, witness } = makeFixture(t, "s4-o18-");
   const cacheDir = join(root, "advisory-cache");
   const cacheFile = join(cacheDir, "advisory.json");
   const nowMs = Date.now();
@@ -599,6 +607,7 @@ void test("O18 + WL-live-retirement: Steps 3 and 5 never read or create advisory
       ownership: "none",
       minIdleHours: 24,
       forge: mergedForge(head, nowMs),
+      stallWitness: witness,
       processes: cleanProc,
     });
     assert.equal(elig.candidates.find((c) => c.target === wt)?.decision.verdict, "pass");
@@ -615,9 +624,293 @@ void test("O18 + WL-live-retirement: Steps 3 and 5 never read or create advisory
       forge: mergedForge(head, nowMs),
       releasedAt: nowMs - 1000,
       expectedPinsByTarget: new Map([[wt, pins.pins]]),
+      stallWitness: witness,
       processes: cleanProc,
     });
     assert.equal(reval.candidates.find((c) => c.target === wt)?.decision.verdict, "pass");
     assert.equal(existsSync(cacheFile), false);
+  });
+});
+
+void test("r1 #640 item 1 (BLOCKING): unreadable or truncated mountinfo with clean processes fails every candidate closed with unknown-checkout-process", async (t) => {
+  const { repo, wt, common, admin, head, witness } = makeFixture(t, "s4-r1-item1-");
+  const nowMs = Date.now();
+  const pins = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin), {
+    commonBytes: utf8PathBytes(common),
+  });
+  assert.equal(pins.ok, true);
+
+  for (const [label, provider] of [
+    [
+      "unreadable mountinfo",
+      createLinuxProcessMountProvider({
+        readMountinfo: () => {
+          throw new Error("EACCES: permission denied, open '/proc/self/mountinfo'");
+        },
+        processSource: cleanProc,
+      }),
+    ],
+    [
+      "truncated mountinfo",
+      createLinuxProcessMountProvider({
+        readMountinfo: () => "10 1 8:1 / / rw\n",
+        processSource: cleanProc,
+      }),
+    ],
+  ] as const) {
+    await withTestGit(async () => {
+      const elig = await evaluateEligibility({
+        repo,
+        cwd: repo,
+        defaultBranch: "main",
+        refs: [],
+        patterns: [],
+        ownership: "none",
+        minIdleHours: 24,
+        forge: mergedForge(head, nowMs),
+        stallWitness: witness,
+        processMount: provider,
+        // Even if caller also supplies clean options.processes, processMount is the single source.
+        processes: cleanProc,
+      });
+      const cand = elig.candidates.find((c) => c.target === wt);
+      assert.ok(cand !== undefined, label);
+      assert.equal(cand.decision.verdict, "keep", label + " must not pass in Step 3");
+      assert.equal(cand.decision.reason, "unknown-checkout-process", label);
+
+      const reval = await revalidateCandidates({
+        repo,
+        cwd: repo,
+        defaultBranch: "main",
+        refs: [],
+        patterns: [],
+        ownership: "none",
+        minIdleHours: 24,
+        forge: mergedForge(head, nowMs),
+        releasedAt: nowMs - 1000,
+        expectedPinsByTarget: new Map([[wt, pins.pins]]),
+        stallWitness: witness,
+        processMount: provider,
+        processes: cleanProc,
+      });
+      const rCand = reval.candidates.find((c) => c.target === wt);
+      assert.ok(rCand !== undefined, label);
+      assert.equal(rCand.decision.verdict, "keep", label + " must not pass in Step 5");
+      assert.equal(rCand.decision.reason, "unknown-checkout-process", label);
+    });
+  }
+});
+
+void test("r1 #640 item 2 (BLOCKING): Step 5 revalidateCandidates rejects pre-release forge observation even within maxAge (F4)", async (t) => {
+  const { repo, wt, common, admin, head, witness } = makeFixture(t, "s4-r1-item2-");
+  const pins = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin), {
+    commonBytes: utf8PathBytes(common),
+  });
+  assert.equal(pins.ok, true);
+
+  const releasedAt = Date.now() - 5000;
+  const nowMs = releasedAt + 1000;
+  // observedAt is 1 ms BEFORE releasedAt, yet well within maxAgeMs (60_000 ms) and expiresAt.
+  const preReleaseForge: Forge = {
+    repository: "owner/repo",
+    maxAgeMs: 60_000,
+    now: () => nowMs,
+    lookup: (branch) => ({
+      complete: true,
+      observedAt: releasedAt - 1,
+      expiresAt: nowMs + 60_000,
+      upstream: "present",
+      pulls: [
+        {
+          number: 1,
+          repository: "owner/repo",
+          branch,
+          state: "merged",
+          head,
+          labels: [],
+          labelsComplete: true,
+        },
+      ],
+    }),
+  };
+
+  await withTestGit(async () => {
+    const res = await revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      now: () => nowMs,
+      releasedAt,
+      forge: preReleaseForge,
+      expectedPinsByTarget: new Map([[wt, pins.pins]]),
+      stallWitness: witness,
+      processes: cleanProc,
+    });
+    const cand = res.candidates.find((c) => c.target === wt);
+    assert.ok(cand !== undefined);
+    assert.equal(cand.decision.verdict, "keep", "pre-release forge observation must not pass");
+    assert.equal(cand.decision.reason, "unknown-pr");
+  });
+});
+
+void test("r1 #640 item 3: omitting stallWitness uses strict Linux witness (no silent degrade) and fails closed when flock or state dir is unavailable", async (t) => {
+  const { root, repo, wt, common, admin, head } = makeFixture(t, "s4-r1-item3-");
+  const badStateFile = join(root, "not-a-dir");
+  writeFileSync(badStateFile, "x\n");
+  const nowMs = Date.now();
+  const pins = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin), {
+    commonBytes: utf8PathBytes(common),
+  });
+  assert.equal(pins.ok, true);
+
+  // 1. Omitting stallWitness uses strict createLinuxStallWitness (not inventoryStallWitness):
+  //    an unusable XDG_STATE_HOME throws StalledWitnessError instead of silently degrading.
+  const prevXdg = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = badStateFile;
+  try {
+    await assert.rejects(
+      () =>
+        withTestGit(() =>
+          evaluateEligibility({
+            repo,
+            cwd: repo,
+            defaultBranch: "main",
+            refs: [],
+            patterns: [],
+            ownership: "none",
+            minIdleHours: 24,
+            forge: mergedForge(head, nowMs),
+            processes: cleanProc,
+          }),
+        ),
+      (err: unknown) => err instanceof StalledWitnessError,
+    );
+
+    await assert.rejects(
+      () =>
+        withTestGit(() =>
+          revalidateCandidates({
+            repo,
+            cwd: repo,
+            defaultBranch: "main",
+            refs: [],
+            patterns: [],
+            ownership: "none",
+            minIdleHours: 24,
+            forge: mergedForge(head, nowMs),
+            releasedAt: nowMs - 1000,
+            expectedPinsByTarget: new Map([[wt, pins.pins]]),
+            processes: cleanProc,
+          }),
+        ),
+      (err: unknown) => err instanceof StalledWitnessError,
+    );
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevXdg;
+  }
+
+  // 2. Missing flock on strict witness fails closed in Step 5 revalidation as well.
+  await assert.rejects(
+    () =>
+      withTestGit(() =>
+        revalidateCandidates({
+          repo,
+          cwd: repo,
+          defaultBranch: "main",
+          refs: [],
+          patterns: [],
+          ownership: "none",
+          minIdleHours: 24,
+          forge: mergedForge(head, nowMs),
+          releasedAt: nowMs - 1000,
+          expectedPinsByTarget: new Map([[wt, pins.pins]]),
+          stallWitness: createLinuxStallWitness({ flock: null }),
+          processes: cleanProc,
+        }),
+      ),
+    (err: unknown) => err instanceof StalledWitnessError,
+  );
+});
+
+void test("r1 #640 item 4: revalidation redacts userinfo in singlePathRetry and skips helpers after deadline", async (t) => {
+  const { repo, wt, common, admin, head, witness } = makeFixture(t, "s4-r1-item4-");
+  const nowMs = Date.now();
+  const pins = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin), {
+    commonBytes: utf8PathBytes(common),
+  });
+  assert.equal(pins.ok, true);
+
+  await withTestGit(async () => {
+    // 1. singlePathRetry containing userinfo is redacted on lstatBatch timeout
+    const redacted = await revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      forge: mergedForge(head, nowMs),
+      releasedAt: nowMs - 1000,
+      expectedPinsByTarget: new Map([[wt, pins.pins]]),
+      stallWitness: witness,
+      processes: cleanProc,
+      singlePathRetry: () => "https://user:pass@localhost/retry",
+      lstatBatch: () =>
+        Promise.reject(new StalledWitnessError("repo-test", undefined, "timed out")),
+    });
+    const rCand = redacted.candidates.find((c) => c.target === wt);
+    assert.ok(rCand !== undefined && rCand.decision.verdict === "keep");
+    assert.equal(rCand.decision.reason, "inspection-timeout");
+    assert.equal(rCand.decision.next, "swarmready help worktree");
+
+    // 2. When monotonic deadline expires after gates finish (right before peerGitSnapshot / captureCheckoutPins),
+    //    no helper starts and candidate downgrades to inspection-timeout.
+    let lstatCalls = 0;
+    let afterForge = false;
+    let postForgeTicks = 0;
+    const baseForge = mergedForge(head, nowMs);
+    const expiringForge: Forge = {
+      ...baseForge,
+      lookup: (branch) => {
+        afterForge = true;
+        return baseForge.lookup(branch);
+      },
+    };
+    const deadlineRes = await revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      forge: expiringForge,
+      releasedAt: nowMs - 1000,
+      expectedPinsByTarget: new Map([[wt, pins.pins]]),
+      stallWitness: witness,
+      passBudgetMs: 5000,
+      monotonic: () => {
+        if (!afterForge) return 1000;
+        postForgeTicks++;
+        // Allow trusted-remote's single git ref check (ticks 1-2) to finish, then expire right
+        // before peerGitSnapshot / captureCheckoutPins.
+        return postForgeTicks >= 3 ? 10_000 : 1000;
+      },
+      processes: cleanProc,
+      lstatBatch: () => {
+        lstatCalls++;
+        return Promise.resolve([]);
+      },
+    });
+    const dCand = deadlineRes.candidates.find((c) => c.target === wt);
+    assert.ok(dCand !== undefined && dCand.decision.verdict === "keep");
+    assert.equal(dCand.decision.reason, "inspection-timeout");
+    assert.equal(lstatCalls, 0, "lstatBatch must never start once deadline has passed");
   });
 });

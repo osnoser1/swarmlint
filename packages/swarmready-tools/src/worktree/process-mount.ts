@@ -26,7 +26,10 @@ export interface LinuxProcessMountProvider extends ProcessMountProvider {
     mode?: MountDiffMode,
   ): DetailedMountDiff;
   scanBatchWithSnapshot(
-    candidates: readonly { readonly target: string; readonly admin?: string }[],
+    candidates: readonly {
+      readonly target: string | undefined;
+      readonly admin?: string | undefined;
+    }[],
     allowlist?: string[],
   ): Promise<{
     readonly view: View;
@@ -74,7 +77,10 @@ export function createLinuxProcessMountProvider(
   }
 
   async function scanBatchWithSnapshot(
-    candidates: readonly { readonly target: string; readonly admin?: string }[],
+    candidates: readonly {
+      readonly target: string | undefined;
+      readonly admin?: string | undefined;
+    }[],
     allowlist?: string[],
   ): Promise<{
     readonly view: View;

@@ -223,3 +223,147 @@ void test("LinuxProcessMountProvider wires into platformSeams('linux') while kee
   assert.equal(provider.checkNestedMounts(snap, target, admin), undefined);
   assert.equal(provider.diffMountSnapshot(snap, snap, [target, admin]), "unchanged");
 });
+
+void test("r1 #640 item 5: kills surviving F30 and F28 diffMounts mutants", () => {
+  const before = parseMounts(base);
+
+  // 1. F30 m.opaque independently (opaque: true with non-empty unrelated layers)
+  const syntheticOpaque = [
+    ...before,
+    {
+      id: "301",
+      parent: "10",
+      device: "0:130",
+      root: "/",
+      point: "/mnt/ov-opaque",
+      type: "overlay",
+      source: "overlay",
+      flags: "rw",
+      sbOptions: "rw",
+      readOnly: false,
+      stacked: true,
+      layers: [{ key: "lowerdir", path: "/var/unrelated" }],
+      opaque: true,
+    },
+  ];
+  assert.equal(
+    diffMounts(before, syntheticOpaque, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // 2. F30 m.layers.length === 0 independently (opaque: false with empty layers)
+  const syntheticEmptyLayers = [
+    ...before,
+    {
+      id: "302",
+      parent: "10",
+      device: "0:131",
+      root: "/",
+      point: "/mnt/ov-empty",
+      type: "overlay",
+      source: "overlay",
+      flags: "rw",
+      sbOptions: "rw",
+      readOnly: false,
+      stacked: true,
+      layers: [],
+      opaque: false,
+    },
+  ];
+  assert.equal(
+    diffMounts(before, syntheticEmptyLayers, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // 3. F30 lexical null (absolute layer path containing `..` or `.`)
+  const dotDotLayer = parseMounts(
+    base +
+      "303 10 0:132 / /mnt/ov-dotdot rw - overlay overlay rw,lowerdir=/var/tmp/../other,upperdir=/var/tmp/u,workdir=/var/tmp/w\n",
+  );
+  assert.equal(
+    diffMounts(before, dotDotLayer, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // 4a. F30 unresolvable layer mount (layerMount === undefined when table has no `/`)
+  const noRootBase = parseMounts("30 1 8:2 / /srv rw,relatime - ext4 /dev/sdb1 rw\n");
+  const outsideTableOverlay = parseMounts(
+    "30 1 8:2 / /srv rw,relatime - ext4 /dev/sdb1 rw\n" +
+      "304 30 0:133 / /mnt/ov-out rw - overlay overlay rw,lowerdir=/var/other\n",
+  );
+  assert.equal(
+    diffMounts(noRootBase, outsideTableOverlay, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // 4b. F30 layerMount with non-absolute root (!layerMount.root.startsWith("/"))
+  const relRootBase = parseMounts(
+    base + "41 10 8:9 relative /var rw,relatime - ext4 /dev/sdc1 rw\n",
+  );
+  const relRootOverlay = parseMounts(
+    base +
+      "41 10 8:9 relative /var rw,relatime - ext4 /dev/sdc1 rw\n" +
+      "305 10 0:134 / /mnt/ov-relroot rw - overlay overlay rw,lowerdir=/var/other\n",
+  );
+  assert.equal(
+    diffMounts(relRootBase, relRootOverlay, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // 5. F30 fsRoot-2: under(layerFsRoot, watched.fsRoot) where bind mount exposes a subtree of target
+  const bindSubBase = parseMounts(
+    base + "42 10 8:2 /work/wt/sub /mnt/bind-sub rw,relatime - ext4 /dev/sdb1 rw\n",
+  );
+  const bindSubOverlay = parseMounts(
+    base +
+      "42 10 8:2 /work/wt/sub /mnt/bind-sub rw,relatime - ext4 /dev/sdb1 rw\n" +
+      "306 10 0:135 / /mnt/ov-sub rw - overlay overlay rw,lowerdir=/mnt/bind-sub,upperdir=/var/tmp/u,workdir=/var/tmp/w\n",
+  );
+  assert.equal(
+    diffMounts(bindSubBase, bindSubOverlay, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // 6. F30 device equality (dev-eq): different-device mount with matching fsRoot `/work` stays unchanged
+  const otherDiskBase = parseMounts(
+    base + "43 10 8:9 /work /mnt/other-disk rw,relatime - ext4 /dev/sdc1 rw\n",
+  );
+  const otherDiskOverlay = parseMounts(
+    base +
+      "43 10 8:9 /work /mnt/other-disk rw,relatime - ext4 /dev/sdc1 rw\n" +
+      "307 10 0:136 / /mnt/ov-other rw - overlay overlay rw,lowerdir=/mnt/other-disk,upperdir=/var/tmp/u,workdir=/var/tmp/w\n",
+  );
+  assert.deepEqual(diffMounts(otherDiskBase, otherDiskOverlay, { target, admin }, "pre-git"), {
+    status: "unchanged",
+  });
+
+  // 7. F28 direct target mount source change (same mountIdentity, different fullMountSignature)
+  const directTargetBefore = parseMounts(
+    base + "97 30 8:2 /other /srv/work/wt rw,relatime - ext4 /dev/sdb1 rw\n",
+  );
+  const directTargetSourceChanged = parseMounts(
+    base + "97 30 8:2 /other /srv/work/wt rw,relatime - ext4 /dev/sdb2 rw\n",
+  );
+  assert.equal(
+    diffMounts(directTargetBefore, directTargetSourceChanged, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // 8. F28 ancestor identity: ancestor `/` above `/srv` (different device 8:1) remounted ro
+  const rootRemounted = parseMounts(
+    [
+      "10 1 8:1 / / ro,relatime - ext4 /dev/sda1 rw,errors=remount-ro",
+      "20 10 0:25 / /proc rw,nosuid,nodev,noexec - proc proc rw",
+      "30 10 8:2 / /srv rw,relatime - ext4 /dev/sdb1 rw",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(
+    diffMounts(before, rootRemounted, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+  assert.equal(
+    diffMounts(before, rootRemounted, { target, admin }, "post-git").status,
+    "mount-changed",
+  );
+});
