@@ -1,0 +1,1259 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readlinkSync,
+  readSync,
+  type BigIntStats,
+} from "node:fs";
+import { isAbsolute, join } from "node:path";
+
+import { shellQuote } from "../shared/output.ts";
+import type { LinuxAdmissionLockProvider } from "./admission.ts";
+import type { CandidateEligibility, PeerGitBaseline } from "./eligibility.ts";
+import { exported } from "./export-proof.ts";
+import { checkRemovabilityRoot, unremovableNext } from "./gates/tree-walk.ts";
+import { gitBlobHash, parseGitIndex } from "./git-index.ts";
+import { gitProgram, requireProgram } from "./git-program.ts";
+import {
+  checkoutCeiling,
+  inspectGit,
+  inspectGitInput,
+  inspectionTimeout,
+  peerGitSnapshot,
+  pinnedGitEnvironment,
+  pinnedGitSettings,
+  type PeerGitEntry,
+} from "./git.ts";
+import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
+import {
+  commitTerminalRecord,
+  defaultJournalDir,
+  displayPathBytes,
+  latin1PathBytes,
+  pathBytesToHex,
+  utf8PathBytes,
+  writeDispatchRecord,
+  type CheckoutPins,
+  type DispatchRecord,
+  type InodePin,
+} from "./journal.ts";
+import { closeOnExec, type DirectoryCheckOptions } from "./lock-dir.ts";
+import { nestedMountNext, type Table } from "./mounts.ts";
+import type { AdmissionHold, StallWitnessProvider } from "./platform.ts";
+import type { LinuxProcessMountProvider } from "./process-mount.ts";
+import { persistRecoveryRecord } from "./recovery-record.ts";
+import { registrations } from "./registrations.ts";
+import { defaultCommitBudgetMs, defaultSealBudgetMs } from "./revalidation.ts";
+import { readUserRetireConfig } from "./user-config.ts";
+
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export interface Step7LaunchPayload {
+  readonly cwd: string;
+  readonly argv: readonly string[];
+  readonly env: NodeJS.ProcessEnv;
+  readonly lockFds: readonly number[];
+  readonly canonicalTarget: string;
+  readonly canonicalAdmin: string;
+  readonly headOid: string;
+  readonly branch: string | null;
+  readonly attemptId: string;
+}
+
+export interface SealCandidateOptions {
+  readonly candidateIndex: number;
+  readonly repo: string;
+  readonly common: string;
+  readonly candidate: CandidateEligibility;
+  readonly pins: CheckoutPins;
+  readonly baselineMountTable: Table;
+  readonly processScanObservedAt: number;
+  readonly peerGitBaseline: PeerGitBaseline;
+  readonly releasedAt: number;
+  readonly generation?: string;
+  readonly attemptId?: string;
+  readonly admission: LinuxAdmissionLockProvider;
+  readonly hold: AdmissionHold;
+  readonly processMount: LinuxProcessMountProvider;
+  readonly processAllowlist?: string[];
+  readonly stallWitness?: StallWitnessProvider;
+  readonly journalDir?: string;
+  readonly journalDirCheck?: DirectoryCheckOptions;
+  readonly userConfigPath?: string;
+  readonly preferenceCommand?: string;
+  readonly automatic?: boolean;
+  readonly sealBudgetMs?: number;
+  readonly commitBudgetMs?: number;
+  readonly monotonic?: () => number;
+  readonly now?: () => number;
+  readonly retryCommand: string;
+  readonly recoveryCommand: string;
+  readonly exportCommand: string;
+  // Optional diagnostic hook recording exact diff/read/helper sequence (F29).
+  readonly onEvent?: (event: string) => void;
+}
+
+export type SealCandidateResult =
+  | {
+      readonly ok: true;
+      readonly payload: Step7LaunchPayload;
+      readonly recoveryRecordPath: string;
+      readonly dispatchPath: string;
+      readonly finalMountTable: Table;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly next: string;
+      readonly detail: string;
+      readonly batchHalted?: boolean;
+    };
+
+function readRegularBounded(
+  filePath: string,
+  maxBytes: number,
+  monotonic: () => number,
+  deadlineMs: number,
+):
+  | { readonly ok: true; readonly data: Buffer; readonly stat: BigIntStats }
+  | { readonly ok: false } {
+  let fd: number;
+  try {
+    fd = openSync(
+      filePath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec,
+    );
+  } catch {
+    return { ok: false };
+  }
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.size > BigInt(maxBytes)) return { ok: false };
+    const expectedSize = Number(stat.size);
+    const buf = Buffer.alloc(expectedSize + 1);
+    let len = 0;
+    for (;;) {
+      if (monotonic() >= deadlineMs) return { ok: false };
+      const n = readSync(fd, buf, len, buf.length - len, null);
+      if (n === 0) break;
+      len += n;
+      if (len > expectedSize) return { ok: false };
+    }
+    if (len !== expectedSize) return { ok: false };
+    return { ok: true, data: buf.subarray(0, len), stat };
+  } catch {
+    return { ok: false };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function peerEntryEquals(a: PeerGitEntry, b: PeerGitEntry): boolean {
+  if (a.status !== b.status) return false;
+  if (a.status === "missing") return true;
+  if (a.status === "error" && b.status === "error") return a.code === b.code;
+  if (a.status === "file" && b.status === "file") {
+    return (
+      a.dev === b.dev &&
+      a.ino === b.ino &&
+      a.size === b.size &&
+      a.mode === b.mode &&
+      a.contentHex === b.contentHex
+    );
+  }
+  if (
+    (a.status === "dir" || a.status === "symlink" || a.status === "other") &&
+    (b.status === "dir" || b.status === "symlink" || b.status === "other")
+  ) {
+    return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode;
+  }
+  return false;
+}
+
+function peerPointsToAdmin(entry: PeerGitEntry, peerRaw: Buffer, candidateAdmin: string): boolean {
+  if (entry.status !== "file") return false;
+  const text = Buffer.from(entry.contentHex, "hex")
+    .toString("utf8")
+    .replace(/\r?\n$/u, "");
+  if (!text.startsWith("gitdir: ")) return false;
+  const rawDest = text.slice(8);
+  const resolved = isAbsolute(rawDest) ? rawDest : join(peerRaw.toString("utf8"), rawDest);
+  return resolved === candidateAdmin || resolved.startsWith(candidateAdmin + "/");
+}
+
+interface RefChainSnapshot {
+  readonly gitFile: string;
+  readonly adminGitdir: string;
+  readonly adminCommondir: string;
+  readonly adminHead: string;
+  readonly resolvedOid: string;
+  readonly targetPin: InodePin;
+  readonly gitFilePin: InodePin;
+  readonly adminPin: InodePin;
+}
+
+function statPin(path: string, expectedKind: "dir" | "file"): InodePin | undefined {
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(path, { bigint: true });
+  } catch {
+    return undefined;
+  }
+  if (expectedKind === "dir" && !st.isDirectory()) return undefined;
+  if (expectedKind === "file" && !st.isFile()) return undefined;
+  return {
+    dev: String(st.dev),
+    ino: String(st.ino),
+    birthtimeNs: String(st.birthtimeNs),
+  };
+}
+
+function pinSame(a: InodePin, b: InodePin): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
+}
+
+function readSmallText(filePath: string, maxBytes = 65536): string | undefined {
+  let fd: number;
+  try {
+    fd = openSync(
+      filePath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec,
+    );
+  } catch {
+    return undefined;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return undefined;
+    const buf = Buffer.alloc(st.size);
+    let len = 0;
+    while (len < st.size) {
+      const n = readSync(fd, buf, len, st.size - len, null);
+      if (n === 0) break;
+      len += n;
+    }
+    return utf8.decode(buf.subarray(0, len));
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Resolve loose + packed-refs chain read-only; fail closed on reftable/unknown layout.
+function resolveRefChain(
+  common: string,
+  admin: string,
+  headText: string,
+): { readonly ok: true; readonly oid: string } | { readonly ok: false; readonly reason: string } {
+  // Fail closed on reftable repository layout.
+  if (lstatSync(join(common, "reftable"), { throwIfNoEntry: false }) !== undefined)
+    return { ok: false, reason: "reftable layout unsupported" };
+  let current = headText.trim();
+  for (let hop = 0; hop < 8; hop++) {
+    if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(current)) return { ok: true, oid: current };
+    if (!current.startsWith("ref: ")) return { ok: false, reason: "unrecognized HEAD ref format" };
+    const refName = current.slice(5).trim();
+    if (
+      !refName ||
+      refName.startsWith("/") ||
+      refName.includes("..") ||
+      refName.includes("\0") ||
+      refName.includes("\\")
+    )
+      return { ok: false, reason: "unsafe ref name" };
+    const looseAdmin = readSmallText(join(admin, refName));
+    if (looseAdmin !== undefined) {
+      current = looseAdmin.trim();
+      continue;
+    }
+    const looseCommon = readSmallText(join(common, refName));
+    if (looseCommon !== undefined) {
+      current = looseCommon.trim();
+      continue;
+    }
+    // Fall back to packed-refs in common.
+    const packed = readSmallText(join(common, "packed-refs"), 16 * 1024 * 1024);
+    if (packed === undefined) return { ok: false, reason: "missing ref " + refName };
+    let matchedOid: string | undefined;
+    for (const line of packed.split("\n")) {
+      if (!line || line.startsWith("#") || line.startsWith("^")) continue;
+      const space = line.indexOf(" ");
+      if (space <= 0) continue;
+      const oid = line.slice(0, space);
+      const name = line.slice(space + 1).trim();
+      if (name === refName) {
+        matchedOid = oid;
+        break;
+      }
+    }
+    if (matchedOid === undefined) return { ok: false, reason: "ref not found in packed-refs" };
+    current = matchedOid;
+  }
+  return { ok: false, reason: "symbolic ref chain exceeded max hops" };
+}
+
+function readCandidateBracketSnapshot(
+  target: string,
+  admin: string,
+  common: string,
+):
+  | { readonly ok: true; readonly snap: RefChainSnapshot }
+  | { readonly ok: false; readonly reason: string } {
+  const targetPin = statPin(target, "dir");
+  const gitFilePin = statPin(join(target, ".git"), "file");
+  const adminPin = statPin(admin, "dir");
+  if (!targetPin || !gitFilePin || !adminPin)
+    return { ok: false, reason: "missing or changed target/.git/admin pin" };
+  const gitFile = readSmallText(join(target, ".git"));
+  const adminGitdir = readSmallText(join(admin, "gitdir"));
+  const adminCommondir = readSmallText(join(admin, "commondir"));
+  const adminHead = readSmallText(join(admin, "HEAD"));
+  if (
+    gitFile === undefined ||
+    adminGitdir === undefined ||
+    adminCommondir === undefined ||
+    adminHead === undefined
+  )
+    return { ok: false, reason: "unreadable git identity metadata files" };
+  const resolved = resolveRefChain(common, admin, adminHead);
+  if (!resolved.ok) return resolved;
+  return {
+    ok: true,
+    snap: {
+      gitFile: gitFile.trim(),
+      adminGitdir: adminGitdir.trim(),
+      adminCommondir: adminCommondir.trim(),
+      adminHead: adminHead.trim(),
+      resolvedOid: resolved.oid,
+      targetPin,
+      gitFilePin,
+      adminPin,
+    },
+  };
+}
+
+function snapshotsMatch(
+  a: RefChainSnapshot,
+  b: RefChainSnapshot,
+  expectedPins: CheckoutPins,
+): boolean {
+  return (
+    a.gitFile === b.gitFile &&
+    a.adminGitdir === b.adminGitdir &&
+    a.adminCommondir === b.adminCommondir &&
+    a.adminHead === b.adminHead &&
+    a.resolvedOid === b.resolvedOid &&
+    pinSame(a.targetPin, b.targetPin) &&
+    pinSame(a.gitFilePin, b.gitFilePin) &&
+    pinSame(a.adminPin, b.adminPin) &&
+    pinSame(a.targetPin, expectedPins.target) &&
+    pinSame(a.gitFilePin, expectedPins.gitFile) &&
+    pinSame(a.adminPin, expectedPins.admin)
+  );
+}
+
+function editsNextCommand(target: string, overrides: readonly string[]): string {
+  const baseCommand = ["git", "-C", shellQuote(target), ...overrides.map(shellQuote)].join(" ");
+  return (
+    "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 " +
+    baseCommand +
+    " -c core.ignoreCase=false -c core.trustctime=true -c core.checkStat=default -c core.excludesFile=/dev/null -c core.attributesFile=/dev/null --no-optional-locks -c status.showUntrackedFiles=normal -c core.fsmonitor=false status --porcelain --untracked-files=all"
+  );
+}
+
+// Step 6: seal the final observation per candidate within D_seal (5,000 ms).
+// Covers 6.0a, 6.0b (F21 + F28), 6.1 (F9), 6.2 (nsec index + O3 hash-object + F15),
+// 6.3 (F5 + O9 + F29 diff-immediately-before-read), 6.4 (F11 + O10 compact record),
+// and 6.5 (F12 verifyHeld -> remove-dispatched -> final diff #5, F16b).
+export async function sealCandidate(options: SealCandidateOptions): Promise<SealCandidateResult> {
+  const monotonic = options.monotonic ?? (() => performance.now());
+  const now = options.now ?? Date.now;
+  const sealBudgetMs = options.sealBudgetMs ?? defaultSealBudgetMs;
+  const commitBudgetMs = options.commitBudgetMs ?? defaultCommitBudgetMs;
+  const deadlineMs = monotonic() + sealBudgetMs;
+  const remainingCap = () =>
+    Math.min(inspectionTimeout, Math.max(0, Math.floor(deadlineMs - monotonic())));
+  const listNext = "git -C " + shellQuote(options.repo) + " worktree list --porcelain";
+
+  const target = options.candidate.target;
+  const admin = options.candidate.admin;
+  const ctx = options.candidate.context;
+  const entry = options.candidate.entry;
+  if (
+    target === undefined ||
+    admin === undefined ||
+    options.candidate.decision.verdict !== "pass"
+  ) {
+    return {
+      ok: false,
+      reason: "checkout-changed",
+      next: listNext,
+      detail: "candidate did not pass Step 5 eligibility",
+    };
+  }
+  const program = gitProgram();
+  if (program === undefined) {
+    return {
+      ok: false,
+      reason: "unreadable-git-identity",
+      next: listNext,
+      detail: "active Git selection missing during Step 6",
+    };
+  }
+  const procNext = "lsof -nP +D " + shellQuote(target);
+  let baseline = options.baselineMountTable;
+
+  const runDiff = (
+    label: string,
+  ):
+    | { readonly ok: true; readonly table: Table }
+    | {
+        readonly ok: false;
+        readonly reason: string;
+        readonly next: string;
+        readonly detail: string;
+      } => {
+    options.onEvent?.("diff:" + label);
+    let current: Table;
+    try {
+      current = options.processMount.readMountSnapshot();
+    } catch {
+      return {
+        ok: false,
+        reason: "unknown-checkout-process",
+        next: procNext + " # Unreadable /proc/self/mountinfo",
+        detail: "unreadable mountinfo at " + label,
+      };
+    }
+    const diff = options.processMount.diffDetailed(baseline, current, { target, admin }, "pre-git");
+    if (diff.status === "nested-mount") {
+      return {
+        ok: false,
+        reason: "nested-mount",
+        next: diff.next,
+        detail: "nested mount detected at " + label,
+      };
+    }
+    if (diff.status === "mount-changed") {
+      return {
+        ok: false,
+        reason: "mount-changed",
+        next: options.retryCommand,
+        detail: diff.detail + " at " + label,
+      };
+    }
+    return { ok: true, table: current };
+  };
+
+  // --- Step 6.0a: Early mountinfo diff #1 ---
+  const diff1 = runDiff("6.0a");
+  if (!diff1.ok) return diff1;
+  if (monotonic() >= deadlineMs) {
+    return {
+      ok: false,
+      reason: "inspection-timeout",
+      next: options.retryCommand,
+      detail: "D_seal expired at 6.0a",
+    };
+  }
+
+  // --- Step 6.0b: Per-candidate process/container/privacy re-scan (F21 + F28) ---
+  if (options.candidateIndex > 0 || monotonic() - options.processScanObservedAt > 1000) {
+    options.onEvent?.("helper:6.0b-scan");
+    const scan = await options.processMount.scanBatchWithSnapshot(
+      [{ target, admin }],
+      options.processAllowlist,
+    );
+    if (scan.mountTable === undefined || scan.view.failure !== undefined) {
+      return {
+        ok: false,
+        reason: "unknown-checkout-process",
+        next: procNext + (scan.view.failure === undefined ? "" : " # " + scan.view.failure),
+        detail: "Step 6.0b process/mount scan failed",
+      };
+    }
+    // F28: diff the freshly scanned mountinfo against baseline BEFORE adopting it!
+    options.onEvent?.("diff:6.0b-adopt");
+    const adoptDiff = options.processMount.diffDetailed(
+      baseline,
+      scan.mountTable,
+      { target, admin },
+      "pre-git",
+    );
+    if (adoptDiff.status === "nested-mount") {
+      return {
+        ok: false,
+        reason: "nested-mount",
+        next: adoptDiff.next,
+        detail: "nested mount detected during Step 6.0b scan",
+      };
+    }
+    if (adoptDiff.status === "mount-changed") {
+      return {
+        ok: false,
+        reason: "mount-changed",
+        next: options.retryCommand,
+        detail: adoptDiff.detail + " (F28 before baseline adoption)",
+      };
+    }
+    if (scan.view.match !== undefined) {
+      const m = scan.view.match(target, options.processAllowlist, admin);
+      if (m.nested !== undefined)
+        return {
+          ok: false,
+          reason: "nested-mount",
+          next: nestedMountNext(m.nested),
+          detail: "6.0b nested mount",
+        };
+      if (m.container === true)
+        return {
+          ok: false,
+          reason: "container-mount",
+          next: "docker ps && podman ps",
+          detail: "6.0b container mount",
+        };
+      if (m.active)
+        return {
+          ok: false,
+          reason: "checkout-process",
+          next: procNext,
+          detail: "6.0b active process",
+        };
+      if (m.uncertain !== undefined || scan.view.partial !== false)
+        return {
+          ok: false,
+          reason: "unknown-checkout-process",
+          next: procNext,
+          detail: "6.0b incomplete scan",
+        };
+    } else if (!scan.view.complete) {
+      return {
+        ok: false,
+        reason: "unknown-checkout-process",
+        next: procNext,
+        detail: "6.0b incomplete scan",
+      };
+    }
+    baseline = scan.mountTable;
+  }
+
+  // --- Step 6.1: Live user preference, global auto switch & in-memory freshness (F9) ---
+  const pref = await readUserRetireConfig({
+    ...(options.userConfigPath === undefined ? {} : { configPath: options.userConfigPath }),
+    ...(options.preferenceCommand === undefined
+      ? {}
+      : { preferenceCommand: options.preferenceCommand }),
+    excludedRoots: [target, admin, options.common],
+  });
+  if (pref.status === "disabled") {
+    return {
+      ok: false,
+      reason: pref.reason,
+      next: pref.next,
+      detail: "user retirement disabled at 6.1",
+    };
+  }
+  if (pref.status === "unknown") {
+    return { ok: false, reason: pref.reason, next: pref.next, detail: pref.detail };
+  }
+  if (options.automatic === true) {
+    if (pref.autoRetireEnabled === false) {
+      return {
+        ok: false,
+        reason: "automatic-retirement-opt-out",
+        next: options.retryCommand,
+        detail: "global automatic switch disabled at 6.1 (F9)",
+      };
+    }
+    if (pref.autoRetireEnabled !== true) {
+      return {
+        ok: false,
+        reason: "unverified-policy",
+        next: "swarmready help worktree",
+        detail: "global automatic switch missing at 6.1",
+      };
+    }
+  }
+  const ownState = ctx.ownership.check({ entry, target, admin });
+  if (ownState !== "clear") {
+    return {
+      ok: false,
+      reason: ownState + "-orchestration-owner",
+      next: ctx.ownership.next,
+      detail: "ownership no longer clear at 6.1",
+    };
+  }
+  const currentNow = now();
+  if (entry.branch !== null && ctx.forgeObservation !== undefined) {
+    const f = ctx.forgeObservation;
+    if (
+      f.observedAt < options.releasedAt ||
+      f.observedAt > currentNow ||
+      currentNow >= f.expiresAt ||
+      currentNow - f.observedAt > f.maxAgeMs
+    ) {
+      return {
+        ok: false,
+        reason: options.automatic === true ? "automatic-retirement-opt-out" : "unknown-pr",
+        next: options.retryCommand,
+        detail: "Step 5 forge observation expired before 6.1",
+      };
+    }
+  }
+  if (ctx.options.proof !== undefined) {
+    if (ctx.options.proof.neededUntil <= currentNow + commitBudgetMs) {
+      return {
+        ok: false,
+        reason: "evidence-export-proof",
+        next: options.exportCommand,
+        detail: "evidence pin horizon does not cover D_commit at 6.1",
+      };
+    }
+  }
+
+  // --- Step 6.2: mountinfo diff #2 -> Nanosecond index verification & F15 recheck ---
+  const diff2 = runDiff("6.2");
+  if (!diff2.ok) return diff2;
+  if (monotonic() >= deadlineMs) {
+    return {
+      ok: false,
+      reason: "inspection-timeout",
+      next: options.retryCommand,
+      detail: "D_seal expired at 6.2",
+    };
+  }
+  const oidByteLength: 20 | 32 = entry.head.length === 64 ? 32 : 20;
+  const indexPath = join(admin, "index");
+  const indexRead = readRegularBounded(indexPath, 64 * 1024 * 1024, monotonic, deadlineMs);
+  if (!indexRead.ok) {
+    return {
+      ok: false,
+      reason: "inspection-incomplete",
+      next: options.retryCommand,
+      detail: "unable to read admin/index at 6.2",
+    };
+  }
+  const parsedIndex = parseGitIndex(indexRead.data, oidByteLength);
+  if (!parsedIndex.ok) {
+    return {
+      ok: false,
+      reason: "inspection-incomplete",
+      next: options.retryCommand,
+      detail: "index parse failed at 6.2: " + parsedIndex.reason,
+    };
+  }
+  const indexMtimeSec = Number(indexRead.stat.mtimeNs / 1_000_000_000n);
+  const overrides = ctx.treeConfig?.overrides ?? [];
+  const editsNext = editsNextCommand(target, overrides);
+
+  for (const idxEntry of parsedIndex.entries) {
+    if (monotonic() >= deadlineMs) {
+      return {
+        ok: false,
+        reason: "inspection-timeout",
+        next: options.retryCommand,
+        detail: "D_seal expired during 6.2 index check",
+      };
+    }
+    if (idxEntry.skipWorktree) continue;
+    if (idxEntry.stage !== 0 || idxEntry.assumeValid || idxEntry.intentToAdd) {
+      return {
+        ok: false,
+        reason: "hidden-index-edits",
+        next: options.retryCommand,
+        detail: "unexpected index flags at 6.2 for " + idxEntry.path,
+      };
+    }
+    if ((idxEntry.mode & 0o170000) === 0o160000) {
+      return {
+        ok: false,
+        reason: "nested-repository",
+        next: options.retryCommand,
+        detail: "gitlink entry at 6.2: " + idxEntry.path,
+      };
+    }
+    const filePath = join(target, idxEntry.path);
+    let stBefore: ReturnType<typeof lstatSync>;
+    try {
+      stBefore = lstatSync(filePath, { bigint: true });
+    } catch {
+      return {
+        ok: false,
+        reason: "tracked-edits",
+        next: editsNext,
+        detail: "missing tracked file at 6.2: " + idxEntry.path,
+      };
+    }
+    const expectSymlink = (idxEntry.mode & 0o170000) === 0o120000;
+    const expectExec = (idxEntry.mode & 0o111) !== 0;
+    if (expectSymlink) {
+      if (!stBefore.isSymbolicLink()) {
+        return {
+          ok: false,
+          reason: "tracked-edits",
+          next: editsNext,
+          detail: "type changed: " + idxEntry.path,
+        };
+      }
+    } else {
+      if (!stBefore.isFile()) {
+        return {
+          ok: false,
+          reason: "tracked-edits",
+          next: editsNext,
+          detail: "type changed: " + idxEntry.path,
+        };
+      }
+      const actualExec = (Number(stBefore.mode) & 0o111) !== 0;
+      if (actualExec !== expectExec) {
+        return {
+          ok: false,
+          reason: "tracked-edits",
+          next: editsNext,
+          detail: "mode changed: " + idxEntry.path,
+        };
+      }
+    }
+
+    const expectedMtimeNs = BigInt(idxEntry.mtimeSec) * 1_000_000_000n + BigInt(idxEntry.mtimeNsec);
+    const expectedCtimeNs = BigInt(idxEntry.ctimeSec) * 1_000_000_000n + BigInt(idxEntry.ctimeNsec);
+    const racyClean = idxEntry.mtimeSec >= indexMtimeSec;
+    const statMatches =
+      !racyClean &&
+      stBefore.size === BigInt(idxEntry.size) &&
+      stBefore.mtimeNs === expectedMtimeNs &&
+      stBefore.ctimeNs === expectedCtimeNs;
+
+    if (!statMatches) {
+      // Hash file contents (or symlink target) and verify before/after lstat stability.
+      let content: Buffer;
+      if (expectSymlink) {
+        try {
+          content = readlinkSync(filePath, { encoding: "buffer" });
+        } catch {
+          return {
+            ok: false,
+            reason: "inspection-incomplete",
+            next: options.retryCommand,
+            detail: "unreadable symlink at 6.2",
+          };
+        }
+      } else {
+        const readRes = readRegularBounded(filePath, 16 * 1024 * 1024, monotonic, deadlineMs);
+        if (!readRes.ok) {
+          return {
+            ok: false,
+            reason: "inspection-incomplete",
+            next: options.retryCommand,
+            detail: "unable to read tracked file for nsec hash at 6.2: " + idxEntry.path,
+          };
+        }
+        content = readRes.data;
+      }
+      let stAfter: ReturnType<typeof lstatSync>;
+      try {
+        stAfter = lstatSync(filePath, { bigint: true });
+      } catch {
+        return {
+          ok: false,
+          reason: "tracked-edits",
+          next: editsNext,
+          detail: "file disappeared during 6.2 hash",
+        };
+      }
+      if (
+        stAfter.dev !== stBefore.dev ||
+        stAfter.ino !== stBefore.ino ||
+        stAfter.size !== stBefore.size ||
+        stAfter.mtimeNs !== stBefore.mtimeNs ||
+        stAfter.ctimeNs !== stBefore.ctimeNs
+      ) {
+        return {
+          ok: false,
+          reason: "tracked-edits",
+          next: editsNext,
+          detail: "file mutated during 6.2 hash",
+        };
+      }
+
+      const rawHash = gitBlobHash(content, parsedIndex.hashAlgorithm);
+      if (rawHash !== idxEntry.oid) {
+        // O3: on ANY raw hash mismatch, run bounded read-only git hash-object --stdin --path
+        // with external filters disabled via treeConfig.overrides.
+        const cap = remainingCap();
+        if (cap <= 0) {
+          return {
+            ok: false,
+            reason: "inspection-timeout",
+            next: options.retryCommand,
+            detail: "D_seal expired before hash-object",
+          };
+        }
+        try {
+          const hashed = await inspectGitInput(
+            requireProgram(program),
+            target,
+            [...overrides, "hash-object", "--stdin", "--path", idxEntry.path],
+            content,
+            checkoutCeiling(target),
+            cap,
+          );
+          const gitOid = utf8.decode(hashed).trim();
+          if (gitOid !== idxEntry.oid) {
+            return {
+              ok: false,
+              reason: "tracked-edits",
+              next: editsNext,
+              detail: "tracked file content mismatch at 6.2: " + idxEntry.path,
+            };
+          }
+        } catch {
+          return {
+            ok: false,
+            reason: "inspection-incomplete",
+            next: options.retryCommand,
+            detail: "hash-object failed or timed out at 6.2 for " + idxEntry.path,
+          };
+        }
+      }
+    }
+  }
+
+  // F15 removability recheck against diff #2 mount table.
+  try {
+    const rem = checkRemovabilityRoot(target, admin, diff2.table);
+    if (!rem.ok) {
+      return {
+        ok: false,
+        reason: "unremovable-entry",
+        next: rem.next,
+        detail: "F15 removability check failed at 6.2",
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      reason: "unremovable-entry",
+      next: unremovableNext(target),
+      detail: "F15 removability stat failed at 6.2",
+    };
+  }
+
+  // --- Step 6.3: Helpers FIRST, then diff #3a -> before-reads -> rev-parse -> diff #3b -> after-reads (F29!) ---
+  if (monotonic() >= deadlineMs) {
+    return {
+      ok: false,
+      reason: "inspection-timeout",
+      next: options.retryCommand,
+      detail: "D_seal expired before 6.3",
+    };
+  }
+  options.onEvent?.("helper:6.3-list");
+  let currentEntries: ReturnType<typeof registrations>;
+  try {
+    const rawList = await inspectGit(
+      requireProgram(program),
+      options.common,
+      ["--git-dir=" + options.common, "worktree", "list", "--porcelain", "-z"],
+      undefined,
+      Math.max(1, remainingCap()),
+    );
+    currentEntries = registrations(rawList);
+  } catch {
+    return {
+      ok: false,
+      reason: "checkout-changed",
+      next: listNext,
+      detail: "worktree list failed at 6.3",
+    };
+  }
+  const currentSelf = currentEntries.find((e) => e.raw === entry.raw);
+  if (
+    currentSelf === undefined ||
+    currentSelf.head !== entry.head ||
+    currentSelf.branch !== entry.branch ||
+    currentSelf.locked ||
+    currentSelf.prunable
+  ) {
+    return {
+      ok: false,
+      reason: "checkout-changed",
+      next: listNext,
+      detail: "candidate registration changed before 6.3",
+    };
+  }
+
+  // O9 + F5: Batched peer .git swap check via one bounded Node helper.
+  options.onEvent?.("helper:6.3-peers");
+  const currentRawPaths = currentEntries.map((e) => latin1PathBytes(e.raw));
+  let currentPeerEntries: PeerGitEntry[];
+  try {
+    currentPeerEntries = await peerGitSnapshot(currentRawPaths, Math.max(1, remainingCap()));
+  } catch {
+    return {
+      ok: false,
+      reason: "unreadable-git-identity",
+      next: listNext,
+      detail: "peer .git snapshot failed at 6.3",
+    };
+  }
+  const baselineByHex = new Map<string, PeerGitEntry>();
+  for (let i = 0; i < options.peerGitBaseline.rawPaths.length; i++) {
+    const rawP = options.peerGitBaseline.rawPaths[i];
+    const ent = options.peerGitBaseline.entries[i];
+    if (rawP !== undefined && ent !== undefined) baselineByHex.set(rawP.toString("hex"), ent);
+  }
+  let peerDrift = false;
+  for (let i = 0; i < currentEntries.length; i++) {
+    const currentItem = currentEntries[i];
+    if (currentItem === undefined || currentItem.raw === entry.raw) continue;
+    const rawP = currentRawPaths[i];
+    const peerStat = currentPeerEntries[i];
+    if (rawP === undefined || peerStat === undefined) {
+      peerDrift = true;
+      break;
+    }
+    const basePeer = baselineByHex.get(rawP.toString("hex"));
+    if (
+      basePeer === undefined ||
+      !peerEntryEquals(basePeer, peerStat) ||
+      peerPointsToAdmin(peerStat, rawP, admin)
+    ) {
+      peerDrift = true;
+      break;
+    }
+  }
+  if (peerDrift) {
+    // Re-run unscoped resolveIdentities across all registrations to fail closed on collision/unreadable.
+    const lookup = (data: string[]) => lookupIdentities(data, program);
+    const resolved = await resolveIdentities(
+      currentEntries,
+      options.common,
+      "git -C " + shellQuote(options.repo),
+      lookup,
+    );
+    const selfIdx = currentEntries.findIndex((e) => e.raw === entry.raw);
+    const selfId = selfIdx >= 0 ? resolved.identities[selfIdx] : undefined;
+    if (
+      selfId?.candidate === undefined ||
+      selfId.candidate.target !== target ||
+      selfId.candidate.admin !== admin
+    ) {
+      return {
+        ok: false,
+        reason: "unreadable-git-identity",
+        next: listNext,
+        detail: "peer .git swap or collision detected at 6.3 (F5)",
+      };
+    }
+  }
+
+  // F29 (6.3): mountinfo diff #3a IMMEDIATELY before in-process before-reads!
+  const diff3a = runDiff("6.3a");
+  if (!diff3a.ok) return diff3a;
+  options.onEvent?.("read:6.3-before");
+  const beforeSnap = readCandidateBracketSnapshot(target, admin, options.common);
+  if (!beforeSnap.ok) {
+    return {
+      ok: false,
+      reason: beforeSnap.reason.includes("reftable")
+        ? "unreadable-git-identity"
+        : "checkout-changed",
+      next: listNext,
+      detail: beforeSnap.reason,
+    };
+  }
+
+  // Scoped rev-parse bracketed by before/after reads.
+  options.onEvent?.("helper:6.3-rev-parse");
+  try {
+    const revOut = await inspectGit(
+      requireProgram(program),
+      target,
+      [
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--absolute-git-dir",
+        "--git-common-dir",
+        "HEAD",
+        "--symbolic-full-name",
+        "HEAD",
+      ],
+      checkoutCeiling(target),
+      Math.max(1, remainingCap()),
+    );
+    const expectedRef = entry.branch === null ? "HEAD" : "refs/heads/" + entry.branch;
+    const expectedRev = Buffer.from(
+      [target, admin, options.common, entry.head, expectedRef, ""].join("\n"),
+    );
+    if (!revOut.equals(expectedRev)) {
+      return {
+        ok: false,
+        reason: "checkout-changed",
+        next: listNext,
+        detail: "scoped rev-parse mismatch at 6.3",
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      reason: "checkout-changed",
+      next: listNext,
+      detail: "scoped rev-parse failed at 6.3",
+    };
+  }
+
+  // F29 (6.3): mountinfo diff #3b IMMEDIATELY before in-process after-reads!
+  const diff3b = runDiff("6.3b");
+  if (!diff3b.ok) return diff3b;
+  options.onEvent?.("read:6.3-after");
+  const afterSnap = readCandidateBracketSnapshot(target, admin, options.common);
+  if (!afterSnap.ok || !snapshotsMatch(beforeSnap.snap, afterSnap.snap, options.pins)) {
+    return {
+      ok: false,
+      reason: "checkout-changed",
+      next: listNext,
+      detail: "bracketed identity or pin changed at 6.3",
+    };
+  }
+  if (afterSnap.snap.resolvedOid !== entry.head) {
+    return {
+      ok: false,
+      reason: "checkout-changed",
+      next: listNext,
+      detail: "resolved ref OID does not match pinned HEAD at 6.3",
+    };
+  }
+
+  // --- Step 6.4: mountinfo diff #4 -> Re-verify evidence proofs & persist compact recovery record ---
+  const diff4 = runDiff("6.4");
+  if (!diff4.ok) return diff4;
+  if (monotonic() >= deadlineMs) {
+    return {
+      ok: false,
+      reason: "inspection-timeout",
+      next: options.retryCommand,
+      detail: "D_seal expired at 6.4",
+    };
+  }
+  for (const ev of ctx.evidenceFiles ?? []) {
+    const evPath = join(target, ev.relPath);
+    const readEv = readRegularBounded(evPath, 256 * 1024 * 1024, monotonic, deadlineMs);
+    if (!readEv.ok || readEv.data.length !== ev.size) {
+      return {
+        ok: false,
+        reason: "tree-changed",
+        next: options.retryCommand,
+        detail: "evidence file changed before 6.4: " + ev.relPath,
+      };
+    }
+    if (ev.sha256 !== undefined) {
+      const actualDigest = createHash("sha256").update(readEv.data).digest("hex");
+      if (actualDigest !== ev.sha256) {
+        return {
+          ok: false,
+          reason: "tree-changed",
+          next: options.retryCommand,
+          detail: "evidence file digest changed before 6.4: " + ev.relPath,
+        };
+      }
+    }
+    const proof = ctx.options.proof;
+    if (proof !== undefined) {
+      const stillValid = await exported(
+        { ...proof, neededUntil: Math.max(proof.neededUntil, now() + commitBudgetMs) },
+        target,
+        ev.relPath,
+        ev.size,
+        admin,
+        () => monotonic() >= deadlineMs,
+      );
+      if (!stillValid) {
+        return {
+          ok: false,
+          reason: "evidence-export-proof",
+          next: options.exportCommand,
+          detail: "evidence export proof no longer valid at 6.4: " + ev.relPath,
+        };
+      }
+    }
+  }
+
+  const attemptId = options.attemptId ?? randomUUID();
+  const commonBytes = utf8PathBytes(options.common);
+  const canonicalTargetBytes = utf8PathBytes(target);
+  const rawTargetBytes = latin1PathBytes(entry.raw);
+  const canonicalAdminBytes = utf8PathBytes(admin);
+
+  const sparsePatternsRaw =
+    ctx.treeConfig?.sparse === true
+      ? readSmallText(join(admin, "info", "sparse-checkout"), 1024 * 1024)
+      : undefined;
+  const sparsePatterns =
+    sparsePatternsRaw === undefined
+      ? undefined
+      : sparsePatternsRaw.split("\n").filter((line) => line.trim() !== "");
+
+  const persisted = persistRecoveryRecord(
+    {
+      ...(options.generation === undefined ? {} : { generation: options.generation }),
+      attemptId,
+      commonBytes,
+      canonicalTargetBytes,
+      rawTargetBytes,
+      canonicalAdminBytes,
+      pins: options.pins,
+      pointers: {
+        gitFile: afterSnap.snap.gitFile,
+        adminGitdir: afterSnap.snap.adminGitdir,
+        adminCommondir: afterSnap.snap.adminCommondir,
+      },
+      branch: entry.branch,
+      headOid: entry.head,
+      sparseConfig: {
+        enabled: ctx.treeConfig?.sparse === true,
+        ...(sparsePatterns === undefined ? {} : { patterns: sparsePatterns }),
+        skipWorktree: ctx.sparseSkipWorktree ?? [],
+      },
+      ignoredEntries: ctx.ignoredEntries ?? [],
+      prunedDisposable: ctx.prunedDisposable ?? [],
+      checkSummaries: {
+        releasedAt: options.releasedAt,
+        sealedAt: now(),
+        ...(ctx.containerInspection === undefined
+          ? {}
+          : { containerInspection: ctx.containerInspection }),
+      },
+    },
+    {
+      target,
+      admin,
+      ...(options.journalDir === undefined ? {} : { journalDir: options.journalDir }),
+      ...(options.journalDirCheck === undefined
+        ? {}
+        : { journalDirCheck: options.journalDirCheck }),
+      retryCommand: options.retryCommand,
+      recoveryCommand: options.recoveryCommand,
+    },
+  );
+  if (!persisted.ok) {
+    return {
+      ok: false,
+      reason: persisted.reason,
+      next: persisted.next,
+      detail: persisted.detail,
+      ...("batchHalted" in persisted ? { batchHalted: true } : {}),
+    };
+  }
+
+  // --- Step 6.5: Pre-build Step 7 payload -> verifyHeld -> write remove-dispatched -> final diff #5 (F12, F16b) ---
+  const payload: Step7LaunchPayload = {
+    cwd: options.common,
+    argv: [
+      ...pinnedGitSettings,
+      ...overrides,
+      "-C",
+      options.common,
+      "--git-dir=" + options.common,
+      "worktree",
+      "remove",
+      "--",
+      target,
+    ],
+    env: pinnedGitEnvironment(),
+    lockFds: options.admission.mutatorFds(options.hold),
+    canonicalTarget: target,
+    canonicalAdmin: admin,
+    headOid: entry.head,
+    branch: entry.branch,
+    attemptId,
+  };
+
+  // F12: verify admission still held on disk before persisting remove-dispatched.
+  if (!(await options.admission.verifyHeld(options.hold))) {
+    return {
+      ok: false,
+      reason: "admission-lost",
+      next: options.retryCommand,
+      detail: "admission lock lost at 6.5 (F12)",
+    };
+  }
+
+  const journalBase = options.journalDir ?? defaultJournalDir();
+  if (journalBase === undefined) {
+    return {
+      ok: false,
+      reason: "record-failed",
+      next: options.recoveryCommand,
+      detail: "journal directory unavailable at 6.5",
+      batchHalted: true,
+    };
+  }
+  const dispatchDirCheck: DirectoryCheckOptions = {
+    ...options.journalDirCheck,
+    excluded: [...(options.journalDirCheck?.excluded ?? []), target, admin],
+  };
+  const dispatchRecord: DispatchRecord = {
+    schema: 1,
+    status: "remove-dispatched",
+    attemptId,
+    ...(options.generation === undefined ? {} : { generation: options.generation }),
+    commonHex: pathBytesToHex(commonBytes),
+    canonicalTargetHex: pathBytesToHex(canonicalTargetBytes),
+    rawTargetHex: pathBytesToHex(rawTargetBytes),
+    canonicalAdminHex: pathBytesToHex(canonicalAdminBytes),
+    targetDisplay: displayPathBytes(canonicalTargetBytes).display,
+    branch: entry.branch,
+    headOid: entry.head,
+    pins: options.pins,
+    lockFiles: [...options.admission.lockPaths(options.hold)],
+    dispatchedAt: new Date(now()).toISOString(),
+  };
+  const writtenDispatch = writeDispatchRecord(journalBase, dispatchRecord, dispatchDirCheck);
+  if (!writtenDispatch.ok) {
+    return {
+      ok: false,
+      reason: "record-failed",
+      next: options.recoveryCommand,
+      detail: writtenDispatch.detail,
+      batchHalted: true,
+    };
+  }
+
+  // F16b: Final mountinfo diff #5 is the TRUE LAST I/O before Step 7 spawn!
+  // On failure or deadline expiry, immediately mark remove-dispatched as aborted.
+  const diff5 = runDiff("6.5");
+  if (!diff5.ok || monotonic() >= deadlineMs) {
+    commitTerminalRecord(
+      journalBase,
+      dispatchRecord,
+      "aborted",
+      diff5.ok ? "D_seal expired at 6.5" : diff5.detail,
+      {
+        resolvedAt: new Date(now()).toISOString(),
+        dirCheck: dispatchDirCheck,
+      },
+    );
+    if (!diff5.ok) return diff5;
+    return {
+      ok: false,
+      reason: "inspection-timeout",
+      next: options.retryCommand,
+      detail: "D_seal expired at 6.5 after remove-dispatched",
+    };
+  }
+
+  return {
+    ok: true,
+    payload,
+    recoveryRecordPath: persisted.path,
+    dispatchPath: writtenDispatch.path,
+    finalMountTable: diff5.table,
+  };
+}
