@@ -9,10 +9,10 @@ prefix=$(mktemp -d)
 trap 'rm -rf "$prefix"' EXIT
 # Run a worktree command in ./repo through the installed launcher, without the
 # build checkout. It must exit 0 with an ok envelope, and stderr may hold only
-# the fallback notice.
+# the fallback notice. On macOS in native mode only these commands see Node.
 check_worktree() {
   status=0
-  (cd repo && PATH=$path ../node_modules/.bin/swarmready worktree "$@" --json) \
+  (cd repo && PATH=$worktree_node$path ../node_modules/.bin/swarmready worktree "$@" --json) \
     >result.json 2>messages || status=$?
   got=$(CMD=$1 node -e 'let r; try { r = require("./result.json") } catch {}
 if (r?.ok === true) {
@@ -83,11 +83,19 @@ for mode in native fallback; do
       pnpm add --offline --ignore-scripts --no-optional "$@"
     fi
   fi
-  # In fallback mode expose only the selected runtime to the launcher. In
-  # native mode expose none, except Node on macOS, where it runs worktree (#614).
+  # In fallback mode expose only the selected runtime to the launcher. Native
+  # mode exposes none, so evidence and retire run the native build. On macOS
+  # check_worktree alone also gets Node, which runs worktree there (#614).
   mkdir runtime
+  worktree_node=
   if [ "$mode" = native ]; then
-    case $target in darwin-*) ln -s "$(command -v node)" runtime/node ;; esac
+    case $target in
+      darwin-*)
+        mkdir worktree-node
+        ln -s "$(command -v node)" worktree-node/node
+        worktree_node=$PWD/worktree-node:
+        ;;
+    esac
   else
     ln -s "$(command -v "$runtime")" "runtime/$runtime"
     "$runtime" -e 'import("@swarm-ax/swarmready-tools/evidence").then(m => {

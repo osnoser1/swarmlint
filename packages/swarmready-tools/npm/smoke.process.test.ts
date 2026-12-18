@@ -68,8 +68,8 @@ function nativeShim(answers: Answers, simulated: string) {
     `printf '%s\\n' '${stdout}'; if [ -n '${stderr}' ]; then echo '${stderr}' >&2; fi; exit ${status}`;
   return [
     "#!/bin/sh",
-    // Only Linux runs worktree natively, and its native mode exposes no
-    // runtime: fail if the smoke put anything in runtime/ (#614).
+    // Native mode exposes no runtime to the native binary: fail if the smoke
+    // put anything in runtime/ (#614).
     'if [ "$1" = worktree ]; then',
     '  for f in "${PATH%%:*}"/*; do',
     '    if [ -e "$f" ] || [ -L "$f" ]; then',
@@ -310,17 +310,13 @@ void test("the release smoke fails every wrong worktree answer", async (t) => {
       answers: { fallbackRetire: retireKeep("runtime-unsupported") },
       fails: ["fallback", "retire"],
     },
-    // #614: in native mode on macOS, Node answers worktree without a notice,
-    // and retire takes its own route to Node. The native binary answers only
-    // the other commands.
+    // #614: in native mode on macOS, Node answers worktree contract and
+    // inventory without a notice. Retire and the other commands run the
+    // native binary with no runtime on PATH.
     { name: "darwin good", answers: {}, target: darwin },
     {
       name: "darwin worktree without the native binary",
-      answers: {
-        contract: error("COMMAND_FAILED"),
-        inventory: discovery,
-        retire: error("COMMAND_FAILED"),
-      },
+      answers: { contract: error("COMMAND_FAILED"), inventory: discovery },
       target: darwin,
     },
     ...(
@@ -346,16 +342,22 @@ void test("the release smoke fails every wrong worktree answer", async (t) => {
       fails: ["native", "contract"],
     },
     {
-      name: "darwin Node retire COMMAND_FAILED with exit 1",
-      answers: { fallbackRetire: error("COMMAND_FAILED") },
+      name: "darwin native retire COMMAND_FAILED with exit 1",
+      answers: { retire: error("COMMAND_FAILED") },
       target: darwin,
       fails: ["native", "retire"],
     },
     {
-      name: "darwin Node retire wrong reason",
-      answers: { fallbackRetire: retireKeep("retire-unavailable") },
+      name: "darwin native retire wrong reason",
+      answers: { retire: retireKeep("runtime-unsupported", retireScript) },
       target: darwin,
       fails: ["native", "retire"],
+    },
+    {
+      name: "darwin fallback retire wrong reason",
+      answers: { fallbackRetire: retireKeep("retire-unavailable") },
+      target: darwin,
+      fails: ["fallback", "retire"],
     },
   ];
   const results = await Promise.all(
