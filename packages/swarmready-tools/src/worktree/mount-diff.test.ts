@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { diffMounts, mountReadOnly, parseMounts, resolveMountForPath } from "./mounts.ts";
+import { missingSeam, platformSeams } from "./platform.ts";
+import { createLinuxProcessMountProvider } from "./process-mount.ts";
+
+const base = [
+  "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw,errors=remount-ro",
+  "20 10 0:25 / /proc rw,nosuid,nodev,noexec - proc proc rw",
+  "30 10 8:2 / /srv rw,relatime - ext4 /dev/sdb1 rw",
+  "",
+].join("\n");
+
+const target = "/srv/work/wt";
+const admin = "/srv/work/repo/.git/worktrees/wt";
+
+void test("shared pre-git diff: unchanged baseline and unrelated non-stacking mount pass", () => {
+  const before = parseMounts(base);
+  const withNsfs = parseMounts(base + "91 10 0:4 / /run/docker/netns/abc rw - nsfs nsfs rw\n");
+  const withTmpfs = parseMounts(base + "92 10 0:90 / /run/other-tmpfs rw - tmpfs tmpfs rw\n");
+  assert.deepEqual(diffMounts(before, before, { target, admin }, "pre-git"), {
+    status: "unchanged",
+  });
+  assert.deepEqual(diffMounts(before, withNsfs, { target, admin }, "pre-git"), {
+    status: "unchanged",
+  });
+  assert.deepEqual(diffMounts(before, withTmpfs, { target, admin }, "pre-git"), {
+    status: "unchanged",
+  });
+});
+
+void test("shared pre-git diff: nested mount under target or admin returns nested-mount with escaped next (#581)", () => {
+  const before = parseMounts(base);
+  const nestedTarget = parseMounts(
+    base + "95 30 0:99 / /srv/work/wt/sub\\012bad\\377 rw - tmpfs tmpfs rw\n",
+  );
+  const res1 = diffMounts(before, nestedTarget, { target, admin }, "pre-git");
+  assert.equal(res1.status, "nested-mount");
+  assert.ok(!res1.next.includes("\n"));
+  assert.ok(!res1.next.includes("\uFFFD"));
+  assert.ok(res1.next.includes("\\n") && res1.next.includes("\\377"));
+
+  const nestedAdmin = parseMounts(
+    base + "96 30 0:99 / /srv/work/repo/.git/worktrees/wt/sub rw - tmpfs tmpfs rw\n",
+  );
+  const res2 = diffMounts(before, nestedAdmin, { target, admin }, "pre-git");
+  assert.equal(res2.status, "nested-mount");
+  assert.ok(res2.next.includes(admin + "/sub"));
+});
+
+void test("F28: pre-git diff catches a bind mount placed directly onto target itself", () => {
+  const before = parseMounts(base);
+  const boundOnTarget = parseMounts(
+    base + "97 30 8:2 /other /srv/work/wt rw,relatime - ext4 /dev/sdb1 rw\n",
+  );
+  const res = diffMounts(before, boundOnTarget, { target, admin }, "pre-git");
+  assert.equal(res.status, "mount-changed");
+});
+
+void test("F30: pre-git diff ignores unrelated container overlay with disjoint layers, flags overlapping or opaque overlay and FUSE/NFS", () => {
+  const before = parseMounts(base);
+  // Unrelated container overlay on /var/lib/docker (device 8:1, disjoint from /srv on 8:2)
+  const unrelatedOverlay = parseMounts(
+    base +
+      "100 10 0:110 / /var/lib/docker/overlay2/abc/merged rw - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A:/var/lib/docker/overlay2/l/B,upperdir=/var/lib/docker/overlay2/abc/diff,workdir=/var/lib/docker/overlay2/abc/work\n",
+  );
+  assert.deepEqual(diffMounts(before, unrelatedOverlay, { target, admin }, "pre-git"), {
+    status: "unchanged",
+  });
+
+  // Overlay whose lowerdir overlaps target's ancestor (/srv/work)
+  const overlappingOverlay = parseMounts(
+    base +
+      "101 10 0:111 / /mnt/ov rw - overlay overlay rw,lowerdir=/srv/work,upperdir=/var/tmp/u,workdir=/var/tmp/w\n",
+  );
+  assert.equal(
+    diffMounts(before, overlappingOverlay, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // Opaque overlay with unresolvable/missing layer options fails closed
+  const opaqueOverlay = parseMounts(
+    base + "102 10 0:112 / /mnt/ov2 rw - overlay overlay rw,index=off\n",
+  );
+  assert.equal(
+    diffMounts(before, opaqueOverlay, { target, admin }, "pre-git").status,
+    "mount-changed",
+  );
+
+  // Non-overlay stacking/network/FUSE mounts still flag mount-changed
+  for (const line of [
+    "103 10 0:113 / /mnt/f rw - fuse.sshfs host:/ rw\n",
+    "104 10 0:114 / /mnt/n rw - nfs4 server:/share rw\n",
+    "105 10 0:115 / /mnt/c rw - cifs //srv/share rw\n",
+    "106 10 0:116 / /mnt/e rw - ecryptfs /src rw\n",
+  ]) {
+    assert.equal(
+      diffMounts(before, parseMounts(base + line), { target, admin }, "pre-git").status,
+      "mount-changed",
+      line,
+    );
+  }
+});
+
+void test("B14 post-git diff: drops global stacking/network/FUSE clause while catching target/admin, parent, and same-device overlap", () => {
+  const before = parseMounts(base);
+  // Foreign overlay, nsfs, or FUSE elsewhere during Step 7 -> unchanged (B14)
+  const withForeign = parseMounts(
+    base +
+      "200 10 0:120 / /var/lib/docker/overlay2/x/merged rw - overlay overlay rw,index=off\n" +
+      "201 10 0:4 / /run/docker/netns/x rw - nsfs nsfs rw\n" +
+      "202 10 0:121 / /mnt/other-fuse rw - fuse.sshfs host:/ rw\n",
+  );
+  assert.deepEqual(diffMounts(before, withForeign, { target, admin }, "post-git"), {
+    status: "unchanged",
+  });
+
+  // New mount AT target or UNDER target or UNDER admin -> flagged
+  const atTarget = parseMounts(base + "203 30 0:99 / /srv/work/wt rw - tmpfs tmpfs rw\n");
+  assert.equal(diffMounts(before, atTarget, { target, admin }, "post-git").status, "mount-changed");
+
+  const underTarget = parseMounts(base + "204 30 0:99 / /srv/work/wt/sub rw - tmpfs tmpfs rw\n");
+  assert.equal(
+    diffMounts(before, underTarget, { target, admin }, "post-git").status,
+    "nested-mount",
+  );
+
+  // Parent directory mount changed (e.g. /srv remounted ro or new mount id)
+  const parentChanged = parseMounts(
+    [
+      "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw,errors=remount-ro",
+      "20 10 0:25 / /proc rw,nosuid,nodev,noexec - proc proc rw",
+      "30 10 8:2 / /srv ro,relatime - ext4 /dev/sdb1 rw",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(
+    diffMounts(before, parentChanged, { target, admin }, "post-git").status,
+    "mount-changed",
+  );
+
+  // Same-device overlapping mount
+  const sameDevOverlap = parseMounts(
+    base + "205 10 8:2 /work/wt /mnt/alias rw - ext4 /dev/sdb1 rw\n",
+  );
+  assert.equal(
+    diffMounts(before, sameDevOverlap, { target, admin }, "post-git").status,
+    "mount-changed",
+  );
+});
+
+void test("F15: mountReadOnly detects ro in either per-mount flags or superblock options", () => {
+  const rwTable = parseMounts(base);
+  assert.equal(mountReadOnly(rwTable, target), false);
+  assert.equal(resolveMountForPath(rwTable, target)?.point, "/srv");
+
+  const roPerMount = parseMounts(
+    [
+      "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw",
+      "30 10 8:2 / /srv ro,relatime - ext4 /dev/sdb1 rw",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(mountReadOnly(roPerMount, target), true);
+
+  const roSuperblock = parseMounts(
+    [
+      "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw",
+      "30 10 8:2 / /srv rw,relatime - ext4 /dev/sdb1 ro,errors=remount-ro",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(mountReadOnly(roSuperblock, target), true);
+});
+
+void test("LinuxProcessMountProvider wires into platformSeams('linux') while keeping deletion unreachable", () => {
+  const seams = platformSeams("linux");
+  assert.equal(seams.processMount.supported, true);
+  assert.equal(missingSeam(seams), undefined);
+
+  const provider = createLinuxProcessMountProvider({
+    readMountinfo: () => base,
+  });
+  const snap = provider.readMountSnapshot();
+  assert.equal(snap.length, 3);
+  assert.equal(provider.checkNestedMounts(snap, target, admin), undefined);
+  assert.equal(provider.diffMountSnapshot(snap, snap, [target, admin]), "unchanged");
+});

@@ -38,7 +38,7 @@ void test("macOS keeps with platform-unsupported before any runtime check", () =
   }
   const seams = platformSeams("darwin");
   assert.equal(missingSeam(seams), "platform-unsupported");
-  assert.equal(missingSeam(platformSeams("linux")), "retire-unavailable");
+  assert.equal(missingSeam(platformSeams("linux")), undefined);
 });
 
 void test("inventory's no-op stall witness never blocks", async () => {

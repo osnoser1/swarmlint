@@ -687,12 +687,12 @@ void test(
   },
 );
 
-void test("platformSeams wires S2 Linux admission and stallWitness while keeping deletion unreachable", () => {
+void test("platformSeams wires Linux admission, processMount and stallWitness while keeping deletion unreachable", () => {
   const linux = platformSeams("linux");
   assert.equal(linux.admission.supported, true);
   assert.equal(linux.stallWitness.supported, true);
-  assert.equal(linux.processMount.supported, false);
-  assert.equal(missingSeam(linux), "retire-unavailable");
+  assert.equal(linux.processMount.supported, true);
+  assert.equal(missingSeam(linux), undefined);
 
   const darwin = platformSeams("darwin");
   assert.equal(darwin.admission.supported, false);

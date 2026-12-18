@@ -37,8 +37,15 @@ export const gate: Gate = {
     "evidence-export-proof",
     "ignored-inspection-failed",
   ],
-  check({ target, git, options, entry, admin }) {
-    return inspectIgnored(target, git, options, entry.path, admin);
+  check(context) {
+    return inspectIgnored(
+      context.target,
+      context.git,
+      context.options,
+      context.entry.path,
+      context.admin,
+      context,
+    );
   },
 };
 
@@ -48,16 +55,20 @@ export async function inspectIgnored(
   options: Context["options"],
   registeredPath: string,
   admin: Context["admin"],
+  recordTo?: Context,
 ): Promise<Failure | undefined> {
   const policy = options.ignored ?? {};
   const command =
     "git -C " + shellQuote(registeredPath) + " -c core.excludesFile=/dev/null " + list.join(" ");
   const failure = { reason: "ignored-inspection-failed", next: command };
   if (target === undefined) return failure;
+  const excluded = options.excludedSubtrees?.get(target) ?? [];
+  const isExcluded = (fullPath: string) =>
+    excluded.some((prefix) => fullPath === prefix || fullPath.startsWith(prefix + "/"));
   for (const pattern of policy.disposable ?? []) {
     if (!validDisposable(pattern)) {
       const error = disposableError(pattern);
-      return { ...failure, next: error.message + " " + error.nextAction };
+      return { reason: "ignored-inspection-failed", next: error.message + " " + error.nextAction };
     }
   }
   const root = target;
@@ -65,17 +76,30 @@ export async function inspectIgnored(
   let unknown = 0n;
   const limit = policy.unknownBytes;
   const clock = options.monotonic ?? (() => performance.now());
-  const deadline = clock() + inspectionTimeout;
+  const localDeadline = clock() + inspectionTimeout;
+  const deadline =
+    options.deadlineMs === undefined ? localDeadline : Math.min(localDeadline, options.deadlineMs);
   const expired = () => clock() >= deadline;
+  const evidenceFiles: NonNullable<Context["evidenceFiles"]> = [];
+  const ignoredEntries: NonNullable<Context["ignoredEntries"]> = [];
+  const prunedDisposable: NonNullable<Context["prunedDisposable"]> = [];
 
   async function visit(path: string, directory: boolean): Promise<Failure | undefined> {
     if (expired()) return failure;
     const full = join(root, path);
+    if (isExcluded(full)) return undefined;
     const stat = lstatSync(full);
     if (directory) {
       if (!stat.isDirectory()) return failure;
       const prefix = path + "/";
-      if (disposableTree(prefix, policy)) return undefined;
+      if (disposableTree(prefix, policy)) {
+        const rule =
+          policy.disposable?.find(
+            (pattern) => pattern.endsWith("*") && prefix.startsWith(pattern.slice(0, -1)),
+          ) ?? "";
+        prunedDisposable.push({ prefix, rule, dev: String(stat.dev), ino: String(stat.ino) });
+        return undefined;
+      }
       const handle = opendirSync(full);
       try {
         for (let child = handle.readSync(); child; child = handle.readSync()) {
@@ -83,9 +107,11 @@ export async function inspectIgnored(
           const name = child.name;
           // UTF-8 replacement can alias another entry. Never look it up.
           if (name.includes("\uFFFD")) return failure;
+          const childFull = join(full, name);
+          if (isExcluded(childFull)) continue;
           if (name === ".git")
             return {
-              ...failure,
+              reason: "ignored-inspection-failed",
               next: "git -C " + shellQuote(full) + " rev-parse --absolute-git-dir",
             };
           const block = await visit(prefix + name, child.isDirectory());
@@ -98,6 +124,7 @@ export async function inspectIgnored(
     }
     if ((!stat.isFile() && !stat.isSymbolicLink()) || !Number.isSafeInteger(stat.size))
       return failure;
+    const kind = stat.isSymbolicLink() ? "symlink" : "file";
     const match = (pattern: string) => matches(pattern, path);
     if (policy.evidence?.some(match) === true) {
       const verified =
@@ -108,15 +135,26 @@ export async function inspectIgnored(
           reason: "evidence-export-proof",
           next: policy.exportCommand ?? "swarmready help worktree",
         };
+      evidenceFiles.push({ relPath: path, size: stat.size });
+      ignoredEntries.push({ path, kind, size: stat.size, classification: "evidence" });
       return undefined;
     }
     const disposable = policy.disposable?.some(match) === true;
     const copied = policy.copiedConfig?.some(match) === true;
     if (disposable && copied) return { reason: "ambiguous-ignored", next };
-    if (disposable || copied) return undefined;
+    if (disposable) {
+      ignoredEntries.push({ path, kind, size: stat.size, classification: "disposable" });
+      return undefined;
+    }
+    if (copied) {
+      // Never read or record copiedConfig file contents (WL-copied-ignored-config).
+      ignoredEntries.push({ path, kind, size: stat.size, classification: "copied-config" });
+      return undefined;
+    }
     unknown += BigInt(stat.size);
     if (limit === undefined || !Number.isSafeInteger(limit) || unknown > BigInt(limit))
       return { reason: "unknown-ignored-limit", next };
+    ignoredEntries.push({ path, kind, size: stat.size, classification: "unknown" });
     return undefined;
   }
 
@@ -145,6 +183,11 @@ export async function inspectIgnored(
     if (names.length && expired()) return failure;
   } catch {
     return failure;
+  }
+  if (recordTo !== undefined) {
+    recordTo.evidenceFiles = evidenceFiles;
+    recordTo.ignoredEntries = ignoredEntries;
+    recordTo.prunedDisposable = prunedDisposable;
   }
   return undefined;
 }

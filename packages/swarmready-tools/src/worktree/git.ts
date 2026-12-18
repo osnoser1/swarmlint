@@ -97,23 +97,31 @@ export type GitInspection = (
 export type RemoteLookup = (cwd: string, args: string[], timeout: number) => Promise<Buffer>;
 export type DiscoveryQuery = "registrations" | "common-dir";
 
+export const pinnedGitSettings: readonly string[] = [...settings, ...checkoutSettings];
+
+export function pinnedGitEnvironment(ceiling?: string): NodeJS.ProcessEnv {
+  return environment(false, ceiling);
+}
+
 // ceiling: Git does not look in or above this directory for a repository.
 export function inspectGit(
   program: GitProgram,
   cwd: string,
   args: string[],
   ceiling?: string,
+  timeoutMs = inspectionTimeout,
 ): Promise<Buffer> {
-  return inspectGitInput(program, cwd, args, "", ceiling);
+  return inspectGitInput(program, cwd, args, "", ceiling, timeoutMs);
 }
 export function inspectGitInput(
   program: GitProgram,
   cwd: string,
   args: string[],
-  input: string,
+  input: string | Buffer,
   ceiling?: string,
+  timeoutMs = inspectionTimeout,
 ): Promise<Buffer> {
-  return readGit(program, cwd, args, input, false, ceiling);
+  return readGit(program, cwd, args, input, false, ceiling, timeoutMs);
 }
 
 export async function discoverGit(
@@ -203,19 +211,28 @@ async function readGit(
   program: GitProgram,
   cwd: string,
   args: string[],
-  input: string,
+  input: string | Buffer,
   transport: boolean,
   ceiling?: string,
+  timeoutMs = inspectionTimeout,
 ) {
   gitProgramPath(program);
+  const inputBuffer =
+    typeof input === "string"
+      ? input.length > 0
+        ? Buffer.from(input)
+        : undefined
+      : input.length > 0
+        ? input
+        : undefined;
   return run(
     program,
     [...settings, ...checkoutSettings, ...args],
-    inspectionTimeout,
+    timeoutMs,
     environment(transport, ceiling),
     cwd,
     {
-      ...(input ? { input: Buffer.from(input) } : {}),
+      ...(inputBuffer === undefined ? {} : { input: inputBuffer }),
       rejectStderr: args.includes("--ignored"),
     },
   );
@@ -1175,4 +1192,321 @@ export function launchObserver(
   const pid = child.pid;
   if (pid !== undefined && pid > 1) groups.add(pid);
   return { child, stop: () => pid !== undefined && killGroup(pid, output !== "pipe") };
+}
+
+export type PeerGitEntry =
+  | {
+      readonly status: "file";
+      readonly dev: string;
+      readonly ino: string;
+      readonly size: number;
+      readonly mode: number;
+      readonly contentHex: string;
+    }
+  | {
+      readonly status: "dir" | "symlink" | "other";
+      readonly dev: string;
+      readonly ino: string;
+      readonly mode: number;
+    }
+  | { readonly status: "missing" }
+  | { readonly status: "error"; readonly code: string };
+
+const peerGitSnapshotWorker = String.raw`"use strict";
+const { closeSync, constants, fstatSync, lstatSync, openSync, readSync } = require("node:fs");
+const results = process.argv.slice(1).map((hex) => {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(hex))
+    throw new Error("Invalid hex path");
+  const raw = Buffer.from(hex, "hex");
+  const gitEntry =
+    raw.length === 1 && raw[0] === 0x2f
+      ? Buffer.from("/.git")
+      : Buffer.concat([raw, Buffer.from("/.git")]);
+  let st;
+  try {
+    st = lstatSync(gitEntry, { bigint: true });
+  } catch (error) {
+    const code = (error && error.code) || "UNKNOWN";
+    if (code === "ENOENT") return { status: "missing" };
+    return { status: "error", code: String(code) };
+  }
+  if (!st.isFile()) {
+    const status = st.isDirectory() ? "dir" : st.isSymbolicLink() ? "symlink" : "other";
+    return { status, dev: String(st.dev), ino: String(st.ino), mode: Number(st.mode) };
+  }
+  if (st.size > 1048576n) return { status: "error", code: "EFBIG" };
+  let fd;
+  try {
+    fd = openSync(gitEntry, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== st.dev || opened.ino !== st.ino || opened.size > 1048576n)
+      return { status: "error", code: "EAGAIN" };
+    const size = Number(opened.size);
+    const buf = Buffer.alloc(size + 1);
+    let len = 0;
+    for (;;) {
+      const n = readSync(fd, buf, len, buf.length - len, null);
+      if (n === 0) break;
+      len += n;
+      if (len > size) return { status: "error", code: "EAGAIN" };
+    }
+    return {
+      status: "file",
+      dev: String(opened.dev),
+      ino: String(opened.ino),
+      size: len,
+      mode: Number(opened.mode),
+      contentHex: buf.subarray(0, len).toString("hex"),
+    };
+  } catch (error) {
+    return { status: "error", code: String((error && error.code) || "UNKNOWN") };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+});
+process.stdout.write(JSON.stringify(results));
+`;
+
+function isPeerGitEntry(value: unknown): value is PeerGitEntry {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  if (item.status === "missing") return true;
+  if (item.status === "error") return typeof item.code === "string";
+  if (item.status === "dir" || item.status === "symlink" || item.status === "other")
+    return (
+      typeof item.dev === "string" && typeof item.ino === "string" && typeof item.mode === "number"
+    );
+  return (
+    item.status === "file" &&
+    typeof item.dev === "string" &&
+    typeof item.ino === "string" &&
+    typeof item.size === "number" &&
+    typeof item.mode === "number" &&
+    typeof item.contentHex === "string" &&
+    item.contentHex.length % 2 === 0 &&
+    /^[0-9a-f]*$/u.test(item.contentHex)
+  );
+}
+
+// O9 + F5: capture lstat + raw .git bytes of every peer registration in one
+// bounded, witnessed Node helper for Step 5 baseline and Step 6.3 swap check.
+export async function peerGitSnapshot(
+  rawPaths: readonly Buffer[],
+  timeoutMs = inspectionTimeout,
+): Promise<PeerGitEntry[]> {
+  if (rawPaths.length === 0) return [];
+  const node = nodeProgram();
+  if (node === undefined) throw new Error("Peer .git snapshot requires Node.js");
+  const hexPaths = rawPaths.map((p) => p.toString("hex"));
+  const raw = new TextDecoder("utf8", { fatal: true }).decode(
+    await superviseNode(node, peerGitSnapshotWorker, hexPaths, timeoutMs),
+  );
+  const parsed: unknown = JSON.parse(raw);
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length !== rawPaths.length ||
+    !parsed.every((item) => isPeerGitEntry(item))
+  )
+    throw new Error("Incomplete peer .git snapshot");
+  return parsed;
+}
+
+export interface MutatorOptions {
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly lockFds?: readonly number[];
+  readonly timeoutMs: number;
+}
+
+export interface MutatorResult {
+  readonly ok: boolean;
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly timedOut: boolean;
+  readonly groupSurvived: boolean;
+  readonly stderrTail: string;
+}
+
+function groupHasLiveMembers(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+  return true;
+}
+
+// Node-only mutator supervisor (Step 4 release hooks & Step 7 removal).
+// Lint-restricted to release.ts and retire.ts (#586). Inherits only the
+// candidate's admission lock FDs on stdio[3], stdio[4] and kills -pgid on
+// timeout or parent termination without waiting for a D-state child (F19).
+export async function superviseMutator(
+  executable: ResolvedProgram,
+  args: string[],
+  options: MutatorOptions,
+): Promise<MutatorResult> {
+  const path = programPath(executable);
+  const fail = (stderrTail: string, groupSurvived = false): MutatorResult => ({
+    ok: false,
+    exitCode: null,
+    signal: null,
+    timedOut: false,
+    groupSurvived,
+    stderrTail,
+  });
+  if (
+    process.argv[0] === "scriptc" ||
+    process.versions.bun !== undefined ||
+    !(options.timeoutMs > 0) ||
+    options.timeoutMs > 2147483647
+  )
+    return fail("Mutator supervisor requires Node.js and a valid timeout.");
+
+  const fds = options.lockFds ?? [];
+  for (const fd of fds) if (!Number.isInteger(fd) || fd < 0) return fail("Invalid lock fd.");
+
+  // Keep scriptc static analysis clean by using a 3-slot literal tuple when no
+  // extra FDs are passed, and passing lock FDs via stdio array on Node.js.
+  const spawnOptions = {
+    cwd: options.cwd,
+    env: options.env,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"] as ("ignore" | "pipe" | number)[],
+  };
+  for (const fd of fds) spawnOptions.stdio.push(fd);
+
+  const cleanup = protectTransports();
+  return new Promise<MutatorResult>((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(path, args, spawnOptions);
+    } catch (error) {
+      cleanup();
+      resolve(fail(error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    const pid = child.pid;
+    if (pid !== undefined && pid > 1) groups.add(pid);
+
+    let settled = false;
+    let exited = false;
+    let timedOut = false;
+    let stderrTail = "";
+    const stderrLimit = 65536;
+
+    child.stdout?.on("error", () => undefined);
+    child.stdout?.resume();
+    child.stderr?.on("error", () => undefined);
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-stderrLimit);
+    });
+
+    const finalize = (
+      ok: boolean,
+      exitCode: number | null,
+      signal: NodeJS.Signals | null,
+      groupSurvived: boolean,
+    ) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdin?.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      if (!exited) child.unref();
+      cleanup();
+      resolve({ ok, exitCode, signal, timedOut, groupSurvived, stderrTail });
+    };
+
+    const killAndVerify = (
+      wasTimeout: boolean,
+      exitCode: number | null,
+      signal: NodeJS.Signals | null,
+    ) => {
+      let killError = false;
+      if (pid !== undefined && pid > 1) {
+        try {
+          killGroup(pid, true);
+        } catch {
+          killError = true;
+        }
+      }
+      if (killError) {
+        finalize(false, exitCode, signal, true);
+        return;
+      }
+      if (pid === undefined || pid <= 1) {
+        finalize(!wasTimeout && exitCode === 0 && signal === null, exitCode, signal, false);
+        return;
+      }
+      // Bounded grace to let the kernel reap killed group members before reporting survival.
+      const waitStart = performance.now();
+      const poll = () => {
+        if (!groupHasLiveMembers(pid)) {
+          finalize(!wasTimeout && exitCode === 0 && signal === null, exitCode, signal, false);
+          return;
+        }
+        if (performance.now() - waitStart >= 150) {
+          finalize(false, exitCode, signal, true);
+          return;
+        }
+        setTimeout(poll, 15).unref();
+      };
+      poll();
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      killAndVerify(true, null, "SIGKILL");
+    }, options.timeoutMs);
+
+    child.once("error", (error) => {
+      stderrTail = (stderrTail + (stderrTail ? "\n" : "") + error.message).slice(-stderrLimit);
+      killAndVerify(timedOut, null, null);
+    });
+
+    child.once("exit", (code, signal) => {
+      exited = true;
+      if (settled) return;
+      let leftover = false;
+      let killError = false;
+      if (pid !== undefined && pid > 1) {
+        try {
+          leftover = killGroup(pid, true);
+        } catch {
+          killError = true;
+        }
+      }
+      if (killError) {
+        finalize(false, code, signal, true);
+        return;
+      }
+      const ok = !timedOut && !leftover && code === 0 && signal === null;
+      if (!leftover) {
+        finalize(ok, code, signal, false);
+        return;
+      }
+      const waitStart = performance.now();
+      const poll = () => {
+        if (!groupHasLiveMembers(pid ?? 0)) {
+          finalize(false, code, signal, false);
+          return;
+        }
+        if (performance.now() - waitStart >= 150) {
+          finalize(false, code, signal, true);
+          return;
+        }
+        setTimeout(poll, 15).unref();
+      };
+      poll();
+    });
+  });
 }

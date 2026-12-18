@@ -38,6 +38,34 @@ export interface Options {
   journalLstat?: (
     paths: readonly Buffer[],
   ) => Promise<readonly import("./git.ts").PathStatResult[]>;
+  // Step 3 / 5 retire eligibility options (B4, F3, F4, F15).
+  automatic?: boolean;
+  autoRetireEnabled?: boolean;
+  optOutLabels?: readonly string[];
+  singlePathRetry?: (context: Context) => string;
+  mountTable?: import("./mounts.ts").Table;
+  excludedSubtrees?: ReadonlyMap<string, readonly string[]>;
+  deadlineMs?: number;
+  containersConfig?: "default" | "none";
+}
+export interface EvidenceFileSummary {
+  readonly relPath: string;
+  readonly size: number;
+  readonly sha256?: string;
+  readonly proofRef?: string;
+}
+export interface IgnoredEntrySummary {
+  readonly path: string;
+  readonly kind: string;
+  readonly size: number;
+  readonly classification: string;
+  readonly proofRef?: string;
+}
+export interface PrunedDisposableSummary {
+  readonly prefix: string;
+  readonly rule: string;
+  readonly dev: string;
+  readonly ino: string;
 }
 export interface Context {
   admin?: string;
@@ -56,6 +84,19 @@ export interface Context {
   registeredPaths: string[];
   gitRepo: string;
   retry: string;
+  processScanAllowsSecondary?: boolean;
+  forgeObservation?: {
+    readonly observedAt: number;
+    readonly expiresAt: number;
+    readonly maxAgeMs: number;
+  };
+  processScanObservedAt?: number;
+  mountTable?: import("./mounts.ts").Table;
+  containerInspection?: "skipped-by-config";
+  evidenceFiles?: EvidenceFileSummary[];
+  ignoredEntries?: IgnoredEntrySummary[];
+  prunedDisposable?: PrunedDisposableSummary[];
+  sparseSkipWorktree?: string[];
 }
 export interface Gate {
   order: number;
