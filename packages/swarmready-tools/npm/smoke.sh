@@ -7,22 +7,19 @@ runtime=$3
 assets=$PWD/assets
 prefix=$(mktemp -d)
 trap 'rm -rf "$prefix"' EXIT
-# Run a worktree command in ./repo. Installed binaries have no build checkout,
-# so the command must answer with its own result, never COMMAND_FAILED.
+# Run a worktree command in ./repo through the installed launcher, without the
+# build checkout. It must exit 0 with an ok envelope, and stderr may hold only
+# the fallback notice.
 check_worktree() {
-  want=$1
-  shift
   status=0
-  path=$PWD/runtime:/usr/bin:/bin
   (cd repo && PATH=$path ../node_modules/.bin/swarmready worktree "$@" --json) \
     >result.json 2>messages || status=$?
-  got=$(node -e 'try { const r = require("./result.json"); console.log(r.ok ? "ok" : r.error.code) } catch { console.log("no JSON envelope") }')
-  case $want:$got in
-    ok:ok) return ;;
-    "a worktree result":COMMAND_FAILED | "a worktree result":"no JSON envelope") ;;
-    "a worktree result":*) return ;;
-  esac
-  echo "$mode worktree $*: expected $want without COMMAND_FAILED, got $got (exit $status)" >&2
+  got=$(node -e 'let r; try { r = require("./result.json") } catch {}
+console.log(r?.ok === true ? "ok" : typeof r?.error?.code === "string" ? r.error.code : "no JSON envelope")')
+  notice=
+  if [ "$mode" = fallback ]; then notice="swarmready: native package unavailable, using $runtime dist/cli.js"; fi
+  if [ "$got" = ok ] && [ "$status" = 0 ] && [ "$(cat messages)" = "$notice" ]; then return; fi
+  echo "$mode worktree $1: expected ok, exit 0 and stderr \"$notice\"; got $got, exit $status. Output:" >&2
   cat result.json messages >&2
   exit 1
 }
@@ -50,12 +47,12 @@ for mode in native fallback; do
     ln -s "$(command -v "$runtime")" "runtime/$runtime"
     "$runtime" -e 'import("@swarm-ax/swarmready-tools/evidence").then(m => { if (!m.createEvidenceStore) process.exit(1) })'
   fi
+  path=$PWD/runtime
+  # pnpm generates shell shims that call dirname and sed.
+  if [ "$manager" = pnpm ]; then path=$path:/usr/bin:/bin; fi
   for bin in swarmready swarmready-evidence; do
     set -- schema
     if [ "$bin" = swarmready ]; then set -- evidence schema; fi
-    path=$PWD/runtime
-    # pnpm generates shell shims that call dirname and sed.
-    if [ "$manager" = pnpm ]; then path=$path:/usr/bin:/bin; fi
     PATH=$path "node_modules/.bin/$bin" "$@" >schema.json 2>messages || { cat messages >&2; exit 1; }
     node -e 'if (require("./schema.json").name !== "evidence") process.exit(1)'
     if [ "$mode" = fallback ]; then
@@ -64,10 +61,13 @@ for mode in native fallback; do
       test ! -s messages
     fi
   done
+  git init -q -b main repo
+  check_worktree contract
   if [ "$mode" = native ]; then
-    git init -q -b main repo
-    git -C repo -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty
-    check_worktree ok contract
-    check_worktree "a worktree result" inventory --default-branch main --ownership none
+    # The native binary finds Git on PATH. Warm that Git first: a cold macOS
+    # /usr/bin/git shim can exceed the inspection timeout.
+    path=$PWD/runtime:/usr/bin:/bin
+    PATH=$path git -C repo -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty
+    check_worktree inventory --default-branch main --ownership none
   fi
 done

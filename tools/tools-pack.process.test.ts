@@ -41,6 +41,9 @@ void test(
         const schema = JSON.parse(run(bin, ["schema"], project)) as { tools: { name: string }[] };
         assert.ok(schema.tools.some((tool) => tool.name === "evidence"));
         for (const tool of schema.tools) assert.ok(Buffer.byteLength(JSON.stringify(tool)) < 1024);
+        // The built entry has no gate sources to index. It must not look for them.
+        const contract = run(bin, ["worktree", "contract", "--json"], project);
+        assert.equal((JSON.parse(contract) as { ok: boolean }).ok, true, contract);
         const alias = bin + "-evidence";
         for (const flags of [["--help"], ["--help", "--json"]])
           assert.equal(run(alias, flags, project), run(bin, ["evidence", ...flags], project));
