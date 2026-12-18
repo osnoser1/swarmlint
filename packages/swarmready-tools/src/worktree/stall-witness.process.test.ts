@@ -900,3 +900,189 @@ void test("closeInherited preserves the witness lock descriptor while closing ot
   );
   assert.deepEqual(closed, [3]);
 });
+
+void test(
+  "#623: witness directory case table (resolveInventoryStallWitness, inventory, CLI worktree inventory --json)",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const { repo } = makeGitRepo(t);
+    const root = mkdtempSync(join(nonTmpRoot(), "sr-623-witness-"));
+    const restoreModes: string[] = [];
+    t.after(() => {
+      for (const dir of restoreModes) {
+        try {
+          chmodSync(dir, 0o700);
+        } catch {
+          // Ignore already removed directories.
+        }
+      }
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    const isRoot = (process.geteuid?.() ?? process.getuid?.()) === 0;
+    const cliPath = join(import.meta.dirname, "../cli.ts");
+
+    await t.test(
+      "row 1: ancestor is a regular file (XDG_STATE_HOME is a file) degrades to no-op and CLI worktree inventory --json returns ok",
+      async (st) => {
+        const stateFile = join(root, "state-file");
+        writeFileSync(stateFile, "", { mode: 0o600 });
+
+        await st.test("resolveInventoryStallWitness degrades to noopStallWitness", async () => {
+          const resolved = resolveInventoryStallWitness({
+            env: { AGENT_EVIDENCE_ROOT_WITHIN: root, XDG_STATE_HOME: stateFile },
+          });
+          assert.equal(resolved.degraded, true);
+          assert.equal(resolved.reason, "witness-dir-not-directory");
+          assert.equal(resolved.provider, noopStallWitness);
+
+          const rows = await inventory({
+            repo,
+            cwd: repo,
+            ownership: "none",
+            refs: [],
+            patterns: [],
+            stallWitness: resolved.provider,
+          });
+          const [first] = rows;
+          assert.ok(first);
+          assert.equal(rows.length, 2);
+          assert.equal(first.verdict, "keep");
+          assert.equal(first.reason, "primary-checkout");
+        });
+
+        await st.test("CLI worktree inventory --json returns ok, not COMMAND_FAILED", () => {
+          const cliEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            XDG_STATE_HOME: stateFile,
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CONFIG_NOSYSTEM: "1",
+          };
+          const result = childProcess.spawnSync(
+            process.execPath,
+            [cliPath, "worktree", "inventory", "--repo-dir", repo, "--json"],
+            { env: cliEnv, encoding: "utf8" },
+          );
+          assert.equal(result.status, 0, result.stderr || result.stdout);
+          const envelope = JSON.parse(result.stdout) as {
+            ok: boolean;
+            data: { verdict: string; reason: string }[];
+            error: { code: string; message: string } | null;
+          };
+          assert.equal(envelope.ok, true);
+          assert.equal(envelope.error, null);
+          assert.equal(envelope.data.length, 2);
+          assert.equal(envelope.data[0]?.reason, "primary-checkout");
+        });
+      },
+    );
+
+    await t.test(
+      "row 2: parent dir has no permissions (mode 000) degrades to no-op and inventory succeeds",
+      async (st) => {
+        // capability: requires non-root euid so mode 000 parent blocks traversal.
+        if (isRoot) {
+          st.skip("running as root bypasses mode 000 directory permissions");
+          return;
+        }
+        const noPerm = join(root, "no-perm");
+        mkdirSync(noPerm, { mode: 0o700 });
+        restoreModes.push(noPerm);
+        chmodSync(noPerm, 0o000);
+        try {
+          const resolved = resolveInventoryStallWitness({
+            env: { AGENT_EVIDENCE_ROOT_WITHIN: root, XDG_STATE_HOME: noPerm },
+          });
+          assert.equal(resolved.degraded, true);
+          assert.equal(resolved.reason, "witness-dir-unreadable");
+          assert.equal(resolved.provider, noopStallWitness);
+
+          const rows = await inventory({
+            repo,
+            cwd: repo,
+            ownership: "none",
+            refs: [],
+            patterns: [],
+            stallWitness: resolved.provider,
+          });
+          const [first] = rows;
+          assert.ok(first);
+          assert.equal(rows.length, 2);
+          assert.equal(first.reason, "primary-checkout");
+        } finally {
+          chmodSync(noPerm, 0o700);
+        }
+      },
+    );
+
+    await t.test(
+      "row 3: dir missing and cannot be created (read-only parent mode 0500) degrades to no-op and inventory succeeds",
+      async (st) => {
+        // capability: requires non-root euid so read-only parent blocks mkdir.
+        if (isRoot) {
+          st.skip("running as root bypasses read-only parent directory permissions");
+          return;
+        }
+        const roParent = join(root, "ro-parent");
+        mkdirSync(roParent, { mode: 0o700 });
+        restoreModes.push(roParent);
+        chmodSync(roParent, 0o500);
+        try {
+          const resolved = resolveInventoryStallWitness({
+            env: { AGENT_EVIDENCE_ROOT_WITHIN: root, XDG_STATE_HOME: roParent },
+          });
+          assert.equal(resolved.degraded, true);
+          assert.equal(resolved.reason, "witness-dir-unreadable");
+          assert.equal(resolved.provider, noopStallWitness);
+
+          const rows = await inventory({
+            repo,
+            cwd: repo,
+            ownership: "none",
+            refs: [],
+            patterns: [],
+            stallWitness: resolved.provider,
+          });
+          const [first] = rows;
+          assert.ok(first);
+          assert.equal(rows.length, 2);
+          assert.equal(first.reason, "primary-checkout");
+        } finally {
+          chmodSync(roParent, 0o700);
+        }
+      },
+    );
+
+    await t.test(
+      "row 4: usable dir (control) activates witness and inventory succeeds",
+      async (st) => {
+        // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+        if (resolveFlock() === undefined) {
+          st.skip("util-linux flock unavailable");
+          return;
+        }
+        const usableState = join(root, "usable-state");
+        mkdirSync(usableState, { mode: 0o700 });
+
+        const resolved = resolveInventoryStallWitness({
+          env: { AGENT_EVIDENCE_ROOT_WITHIN: root, XDG_STATE_HOME: usableState },
+        });
+        assert.equal(resolved.degraded, false);
+        assert.notEqual(resolved.provider, noopStallWitness);
+
+        const rows = await inventory({
+          repo,
+          cwd: repo,
+          ownership: "none",
+          refs: [],
+          patterns: [],
+          stallWitness: resolved.provider,
+        });
+        const [first] = rows;
+        assert.ok(first);
+        assert.equal(rows.length, 2);
+        assert.equal(first.reason, "primary-checkout");
+      },
+    );
+  },
+);

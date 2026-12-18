@@ -699,3 +699,138 @@ void test("platformSeams wires S2 Linux admission and stallWitness while keeping
   assert.equal(darwin.stallWitness.supported, false);
   assert.equal(missingSeam(darwin), "platform-unsupported");
 });
+
+void test(
+  "#623: admission lock directory case table (admitBatch, acquireResourcePool)",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = mkdtempSync(join(nonTmpRoot(), "sr-623-admit-"));
+    const restoreModes: string[] = [];
+    t.after(() => {
+      for (const dir of restoreModes) {
+        try {
+          chmodSync(dir, 0o700);
+        } catch {
+          // Ignore already removed directories.
+        }
+      }
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    const k0 = pathAdmissionKey("/repo/.git", "/trees/case-623");
+    const poolKey = resourcePoolAdmissionKey("/repo/.git", "case-623-pool");
+    const isRoot = (process.geteuid?.() ?? process.getuid?.()) === 0;
+
+    async function withStateHome<T>(stateHome: string, run: () => Promise<T>): Promise<T> {
+      const prevState = process.env.XDG_STATE_HOME;
+      process.env.XDG_STATE_HOME = stateHome;
+      try {
+        return await run();
+      } finally {
+        if (prevState === undefined) delete process.env.XDG_STATE_HOME;
+        else process.env.XDG_STATE_HOME = prevState;
+      }
+    }
+
+    await t.test("row 1: ancestor is a regular file (XDG_STATE_HOME is a file)", async (st) => {
+      const stateFile = join(root, "state-file");
+      writeFileSync(stateFile, "", { mode: 0o600 });
+      await st.test("admitBatch rejects with AdmissionUnavailableError", async () => {
+        await withStateHome(stateFile, async () => {
+          const provider = createLinuxAdmissionProvider();
+          await assert.rejects(
+            () => admitBatch(provider, [{ id: "g", item: "g", keys: [k0] }]),
+            (error: unknown) => error instanceof AdmissionUnavailableError,
+          );
+        });
+      });
+      await st.test("acquireResourcePool rejects with AdmissionUnavailableError", async () => {
+        await withStateHome(stateFile, async () => {
+          const provider = createLinuxAdmissionProvider();
+          await assert.rejects(
+            () => acquireResourcePool(provider, poolKey),
+            (error: unknown) => error instanceof AdmissionUnavailableError,
+          );
+        });
+      });
+    });
+
+    await t.test("row 2: parent dir has no permissions (mode 000)", async (st) => {
+      // capability: requires non-root euid so mode 000 parent blocks traversal.
+      if (isRoot) {
+        st.skip("running as root bypasses mode 000 directory permissions");
+        return;
+      }
+      const noPerm = join(root, "no-perm");
+      mkdirSync(noPerm, { mode: 0o700 });
+      restoreModes.push(noPerm);
+      chmodSync(noPerm, 0o000);
+      try {
+        await withStateHome(noPerm, async () => {
+          const provider = createLinuxAdmissionProvider();
+          await assert.rejects(
+            () => admitBatch(provider, [{ id: "g", item: "g", keys: [k0] }]),
+            (error: unknown) => error instanceof AdmissionUnavailableError,
+          );
+          await assert.rejects(
+            () => acquireResourcePool(provider, poolKey),
+            (error: unknown) => error instanceof AdmissionUnavailableError,
+          );
+        });
+      } finally {
+        chmodSync(noPerm, 0o700);
+      }
+    });
+
+    await t.test(
+      "row 3: dir missing and cannot be created (read-only parent mode 0500)",
+      async (st) => {
+        // capability: requires non-root euid so read-only parent blocks mkdir.
+        if (isRoot) {
+          st.skip("running as root bypasses read-only parent directory permissions");
+          return;
+        }
+        const roParent = join(root, "ro-parent");
+        mkdirSync(roParent, { mode: 0o700 });
+        restoreModes.push(roParent);
+        chmodSync(roParent, 0o500);
+        try {
+          await withStateHome(roParent, async () => {
+            const provider = createLinuxAdmissionProvider();
+            await assert.rejects(
+              () => admitBatch(provider, [{ id: "g", item: "g", keys: [k0] }]),
+              (error: unknown) => error instanceof AdmissionUnavailableError,
+            );
+            await assert.rejects(
+              () => acquireResourcePool(provider, poolKey),
+              (error: unknown) => error instanceof AdmissionUnavailableError,
+            );
+          });
+        } finally {
+          chmodSync(roParent, 0o700);
+        }
+      },
+    );
+
+    await t.test("row 4: usable dir (control) admits", async (st) => {
+      // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+      if (resolveFlock() === undefined) {
+        st.skip("util-linux flock unavailable");
+        return;
+      }
+      const usableState = join(root, "usable-state");
+      mkdirSync(usableState, { mode: 0o700 });
+      await withStateHome(usableState, async () => {
+        const provider = createLinuxAdmissionProvider();
+        const batch = await admitBatch(provider, [{ id: "g", item: "g", keys: [k0] }]);
+        assert.deepEqual(batch.pass1Ids, ["g"]);
+        assert.deepEqual(batch.pass2Ids, []);
+        assert.deepEqual(batch.timedOut, []);
+
+        const pool = await acquireResourcePool(provider, poolKey);
+        assert.equal(pool.ok, true);
+        await provider.release(pool.hold);
+      });
+    });
+  },
+);
