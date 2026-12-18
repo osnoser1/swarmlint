@@ -6,6 +6,14 @@ After publication, install with `npm install -g @swarm-ax/swarmready-tools`.
 Run `swarmready schema` to discover tools or `swarmready help evidence --json`
 for machine-readable help. The alias `swarmready-evidence --help` opens the same help.
 
+The `swarmready` launcher runs the native binary from the optional platform
+package. Without it, the launcher runs `dist/cli.js` with Node or Bun and
+prints a notice. The native build runs `worktree` only on Linux. With the
+native package on macOS, the launcher runs every `worktree` command except
+`retire` and `--help` through `dist/cli.js` with the first `node` on `PATH`,
+never Bun, and prints no notice. Without `node` these commands exit 127.
+`retire` follows [Worktree retire](#worktree-retire).
+
 ## Durable evidence
 
 Import `createEvidenceStore` from `@swarm-ax/swarmready-tools/evidence` and call it
@@ -176,7 +184,7 @@ change a verdict or the exit code.
 `swarmready worktree retire` runs only on Linux under Node.js 22.17.0 or
 later. The launcher runs it with the first `node` on `PATH` when that binary
 passes the same runtime check, and never with Bun. Help and every other command
-keep the native build. On macOS, retire keeps with `platform-unsupported` and
+keep the native build, except the other `worktree` commands on macOS. On macOS, retire keeps with `platform-unsupported` and
 exit 1, and `next` runs `worktree inventory` instead. Under any other runtime
 it keeps with `runtime-unsupported` and exit 1. Its `next` runs the package's
 `dist/cli.js` with the Node.js binary in `SWARMREADY_NODE`. This release never

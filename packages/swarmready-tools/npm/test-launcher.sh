@@ -6,10 +6,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'echo "Launcher test failed at line $LINENO in ${shell[*]}. Run bash $0 on Linux x64 with busybox-static." >&2' ERR
 file -L /usr/bin/busybox | grep -Eq 'statically linked|static-pie linked'
+# Without a readable /proc/self/maps the launcher takes the macOS targets.
+darwin_launcher=$tmp/darwin-launcher
+sed 's#/proc/self/maps#/nonexistent/maps#g' "$launcher" > "$darwin_launcher"
 package() {
   mkdir -p "$1/bin" "$1/dist"
-  cp "$launcher" "$1/bin/swarmready"
-  cp "$launcher" "$1/bin/swarmready-evidence"
+  cp "${2:-$launcher}" "$1/bin/swarmready"
+  cp "${2:-$launcher}" "$1/bin/swarmready-evidence"
   touch "$1/dist/cli.js"
 }
 fake() {
@@ -97,6 +100,55 @@ for runner in dash busybox bash; do
   rc=0
   FAKE_EXIT=42 PATH=$tmp/empty "${shell[@]}" "$bin" x >/dev/null || rc=$?
   test "$rc" = 42
+  # On Linux the native binary runs worktree even when Node is on PATH.
+  PATH=$tmp/node "${shell[@]}" "$bin" worktree inventory > "$tmp/out" 2>"$tmp/err"
+  test ! -s "$tmp/err"
+  printf '%s\0' swarmready worktree inventory | cmp - "$tmp/out"
+
+  # On macOS worktree runs dist/cli.js with Node, without a notice (#614).
+  # Help and every other command run the native binary, and retire keeps its
+  # own route: probed Node, else the native build.
+  droot=$base/darwin/node_modules/@swarm-ax/swarmready-tools
+  dnative=$droot-darwin-arm64/bin/swarmready
+  package "$droot" "$darwin_launcher"
+  fake "$dnative"
+  dbin=$droot/bin/swarmready
+  for args in 'worktree inventory --json' '--json worktree inventory' 'worktree' \
+    'worktree contract --json'; do
+    read -r -a words <<< "$args"
+    PATH=$tmp/node "${shell[@]}" "$dbin" "${words[@]}" > "$tmp/out" 2>"$tmp/err"
+    test ! -s "$tmp/err"
+    printf '%s\0' node "$droot/dist/cli.js" "${words[@]}" | cmp - "$tmp/out"
+  done
+  for args in 'evidence schema' 'worktree --help' 'worktree inventory --help' \
+    'help worktree' '--json evidence worktree'; do
+    read -r -a words <<< "$args"
+    PATH=$tmp/node "${shell[@]}" "$dbin" "${words[@]}" > "$tmp/out" 2>"$tmp/err"
+    test ! -s "$tmp/err"
+    printf '%s\0' swarmready "${words[@]}" | cmp - "$tmp/out"
+  done
+  PATH=$tmp/node "${shell[@]}" "$dbin" worktree retire --json > "$tmp/out" 2>"$tmp/err"
+  printf '%s\0' node "$droot/dist/cli.js" worktree retire --json | cmp - "$tmp/out"
+  for runtime in bun old; do
+    FAKE_RUNTIME=$runtime PATH=$tmp/node "${shell[@]}" "$dbin" worktree retire > "$tmp/out"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+  done
+  for dir in bun empty; do
+    PATH=$tmp/$dir "${shell[@]}" "$dbin" worktree retire > "$tmp/out"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+  done
+  # Without Node, the other worktree commands never run Bun or the native build.
+  for dir in bun empty; do
+    rc=0
+    PATH=$tmp/$dir "${shell[@]}" "$dbin" worktree contract > "$tmp/out" 2>"$tmp/err" || rc=$?
+    test "$rc" = 127
+    test ! -s "$tmp/out"
+    test "$(cat "$tmp/err")" = 'swarmready: worktree on macOS runs on Node; install Node'
+  done
+  rm "$dnative"
+  PATH=$tmp/node "${shell[@]}" "$dbin" worktree contract > "$tmp/out" 2>"$tmp/err"
+  printf '%s\0' node "$droot/dist/cli.js" worktree contract | cmp - "$tmp/out"
+  grep -q 'using node dist/cli.js' "$tmp/err"
 
   for layout in lib install/global; do
     prefix=$base/${layout##*/}

@@ -27,24 +27,24 @@ fi
 # worktree retire runs only under Node.js (see src/worktree/runtime.ts). Mirror
 # main.ts: drop every --json, serve help natively, and route only when the
 # first two arguments are worktree retire and no argument is exactly --help.
+# worktree marks any other worktree command without --help, for macOS below.
 retire=
+worktree=
 n=0
 for arg do
   case $arg in
     --json) continue ;;
     --help)
       retire=
+      worktree=
       break
       ;;
   esac
   n=$((n + 1))
   case $n:$arg in
-    1:worktree) ;;
+    1:worktree) worktree=1 ;;
     2:retire) retire=1 ;;
-    1:* | 2:*)
-      retire=
-      break
-      ;;
+    1:*) break ;;
   esac
 done
 if [ -n "$retire" ]; then
@@ -96,7 +96,19 @@ fi
 for base in "$root/node_modules/@swarm-ax" "$root/.."; do
   for target in $targets; do
     exe=$base/swarmready-tools-$target/bin/swarmready
-    if [ -x "$exe" ]; then exec "$exe" "$@"; fi
+    if [ -x "$exe" ]; then
+      # The native build runs worktree only on Linux: its process supervisor
+      # needs /proc and /dev/shm (#614). On macOS every other worktree command
+      # runs dist/cli.js with Node only, silently. Retire keeps its route above.
+      case $target:$worktree:$retire in
+        darwin-*:1:)
+          if command -v node >/dev/null 2>&1; then exec node "$root/dist/cli.js" "$@"; fi
+          echo 'swarmready: worktree on macOS runs on Node; install Node' >&2
+          exit 127
+          ;;
+      esac
+      exec "$exe" "$@"
+    fi
   done
 done
 if [ -n "$retire" ]; then

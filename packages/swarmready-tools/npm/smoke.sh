@@ -9,10 +9,10 @@ prefix=$(mktemp -d)
 trap 'rm -rf "$prefix"' EXIT
 # Run a worktree command in ./repo through the installed launcher, without the
 # build checkout. It must exit 0 with an ok envelope, and stderr may hold only
-# the fallback notice.
+# the fallback notice. On macOS in native mode only these commands see Node.
 check_worktree() {
   status=0
-  (cd repo && PATH=$path ../node_modules/.bin/swarmready worktree "$@" --json) \
+  (cd repo && PATH=$worktree_node$path ../node_modules/.bin/swarmready worktree "$@" --json) \
     >result.json 2>messages || status=$?
   got=$(CMD=$1 node -e 'let r; try { r = require("./result.json") } catch {}
 if (r?.ok === true) {
@@ -25,14 +25,6 @@ if (r?.ok === true) {
   if [ "$got" = ok ] && [ "$status" = 0 ] && [ "$(cat messages)" = "$notice" ]; then return; fi
   want="ok, exit 0"
   if [ "$1" = inventory ]; then want="ok, exit 0, 1 keep row"; fi
-  # Native inventory on macOS fails closed until its supervisor stops reading
-  # Linux-only paths (#614). Accept exactly that failure, and only there.
-  case $mode:$target:$1 in
-    native:darwin-*:inventory)
-      want="$want, or WORKTREE_DISCOVERY, exit 1 (#614),"
-      if [ "$got" = WORKTREE_DISCOVERY ] && [ "$status" = 1 ] && [ ! -s messages ]; then return; fi
-      ;;
-  esac
   echo "$mode worktree $1: expected $want and stderr \"$notice\"; got $got, exit $status. Output:" >&2
   cat result.json messages >&2
   exit 1
@@ -91,9 +83,20 @@ for mode in native fallback; do
       pnpm add --offline --ignore-scripts --no-optional "$@"
     fi
   fi
-  # Expose only the selected runtime to the launcher.
+  # In fallback mode expose only the selected runtime to the launcher. Native
+  # mode exposes none, so evidence and retire run the native build. On macOS
+  # check_worktree alone also gets Node, which runs worktree there (#614).
   mkdir runtime
-  if [ "$mode" = fallback ]; then
+  worktree_node=
+  if [ "$mode" = native ]; then
+    case $target in
+      darwin-*)
+        mkdir worktree-node
+        ln -s "$(command -v node)" worktree-node/node
+        worktree_node=$PWD/worktree-node:
+        ;;
+    esac
+  else
     ln -s "$(command -v "$runtime")" "runtime/$runtime"
     "$runtime" -e 'import("@swarm-ax/swarmready-tools/evidence").then(m => {
       if (typeof m.createEvidenceStore !== "function") {
@@ -124,7 +127,8 @@ console.log(typeof r?.name === "string" ? r.name : "no JSON schema")')
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main repo
   check_worktree contract
   # Warm Git with the same PATH that inventory uses: a cold macOS /usr/bin/git
-  # shim can exceed the 2 s inspection timeout.
+  # shim can exceed the fixed 2 s inspection timeout, also under Node.
+  # Temporary until #618 lands.
   path=$PWD/runtime:/usr/bin:/bin
   PATH=$path GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     git -C repo -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty

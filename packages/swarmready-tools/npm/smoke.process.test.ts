@@ -27,7 +27,6 @@ type Answers = {
   fallbackRetire?: Answer;
 };
 
-const target = process.platform + "-" + process.arch + (process.platform === "linux" ? "-gnu" : "");
 const linux = "linux-x64-gnu";
 const darwin = "darwin-arm64";
 const ok = { stdout: '{"schema":1,"ok":true,"data":{},"error":null}' };
@@ -69,6 +68,15 @@ function nativeShim(answers: Answers, simulated: string) {
     `printf '%s\\n' '${stdout}'; if [ -n '${stderr}' ]; then echo '${stderr}' >&2; fi; exit ${status}`;
   return [
     "#!/bin/sh",
+    // Native mode exposes no runtime to the native binary: fail if the smoke
+    // put anything in runtime/ (#614).
+    'if [ "$1" = worktree ]; then',
+    '  for f in "${PATH%%:*}"/*; do',
+    '    if [ -e "$f" ] || [ -L "$f" ]; then',
+    `      echo '{"schema":1,"ok":false,"data":null,"error":{"code":"RUNTIME_ON_PATH"}}'; exit 1`,
+    "    fi",
+    "  done",
+    "fi",
     'case "$1 $2" in',
     `  "evidence schema") echo '{"name":"evidence"}' ;;`,
     `  "worktree contract") ${answer(contract)} ;;`,
@@ -78,6 +86,18 @@ function nativeShim(answers: Answers, simulated: string) {
     "esac",
     "",
   ].join("\n");
+}
+
+// The launcher picks its targets from /proc/self/maps. Point it at a file that
+// maps the glibc loader, or at a missing file for macOS, so that any host
+// simulates either platform.
+function launcherFor(dir: string, simulated: string) {
+  let maps = join(dir, "missing-maps");
+  if (simulated === linux) {
+    maps = join(dir, "maps");
+    write(maps, "7f0000000000-7f0000001000 r--p 00000000 00:00 0 /lib64/ld-linux-x86-64.so.2\n");
+  }
+  return launcher.replaceAll("/proc/self/maps", maps);
 }
 
 function fallbackCli(answers: Answers, simulated: string) {
@@ -115,9 +135,7 @@ function pack(dir: string, file: string, files: Record<string, [string, number?]
 type Case = {
   name: string;
   answers: Answers;
-  // smoke.sh takes the target as an argument, and the launcher picks the
-  // host package. Name the tarball for the simulated target and the package
-  // for the host, so a Linux host can check the macOS rules too.
+  // smoke.sh takes the target as an argument, and the launcher simulates it.
   target?: string;
   runtime?: "node" | "bun";
   env?: string[];
@@ -142,13 +160,13 @@ async function runSmoke(
         exports: { "./evidence": "./dist/evidence/index.js" },
       }),
     ],
-    "bin/swarmready": [launcher, 0o755],
-    "bin/swarmready-evidence": [launcher, 0o755],
+    "bin/swarmready": [launcherFor(dir, simulated), 0o755],
+    "bin/swarmready-evidence": [launcherFor(dir, simulated), 0o755],
     "dist/cli.js": [fallbackCli(answers, simulated)],
     "dist/evidence/index.js": ["export const createEvidenceStore = () => {};\n"],
   });
   pack(dir, `swarm-ax-swarmready-tools-${simulated}-${version}.tgz`, {
-    "package.json": [JSON.stringify({ name: `@swarm-ax/swarmready-tools-${target}`, version })],
+    "package.json": [JSON.stringify({ name: `@swarm-ax/swarmready-tools-${simulated}`, version })],
     "bin/swarmready": [nativeShim(answers, simulated), 0o755],
   });
   return runCommandAsync("env", [...env, "sh", smoke, "npm", simulated, runtime], dir, {
@@ -292,38 +310,34 @@ void test("the release smoke fails every wrong worktree answer", async (t) => {
       answers: { fallbackRetire: retireKeep("runtime-unsupported") },
       fails: ["fallback", "retire"],
     },
-    // #614: macOS native inventory may fail closed with exactly this answer.
+    // #614: in native mode on macOS, Node answers worktree contract and
+    // inventory without a notice. Retire and the other commands run the
+    // native binary with no runtime on PATH.
     { name: "darwin good", answers: {}, target: darwin },
     {
-      name: "darwin inventory discovery failure",
-      answers: { inventory: discovery },
+      name: "darwin worktree without the native binary",
+      answers: { contract: error("COMMAND_FAILED"), inventory: discovery },
       target: darwin,
-    },
-    {
-      name: "darwin fallback inventory discovery failure",
-      answers: { fallbackInventory: discovery },
-      target: darwin,
-      fails: ["fallback", "inventory"],
     },
     ...(
       [
+        ["discovery failure", discovery],
         ["build checkout read", error("COMMAND_FAILED")],
         ["usage error", error("WORKTREE_USAGE", 2)],
         ["stale gate index", error("WORKTREE_GATE_INDEX")],
-        ["unsupported platform", error("UNSUPPORTED_PLATFORM")],
         ["error without a code", noCode],
-        ["discovery failure with stderr", { ...discovery, stderr: "noise" }],
-        ["discovery failure with exit 2", { ...discovery, status: 2 }],
+        ["ok with exit 1", { ...inventoryOk, status: 1 }],
+        ["ok with stderr", { ...inventoryOk, stderr: "noise" }],
       ] as const
-    ).map(([name, inventory]): Case => ({
-      name: "darwin inventory " + name,
-      answers: { inventory },
+    ).map(([name, fallbackInventory]): Case => ({
+      name: "darwin Node inventory " + name,
+      answers: { fallbackInventory },
       target: darwin,
       fails: ["native", "inventory"],
     })),
     {
-      name: "darwin contract discovery failure",
-      answers: { contract: discovery },
+      name: "darwin Node contract discovery failure",
+      answers: { fallback: discovery },
       target: darwin,
       fails: ["native", "contract"],
     },
