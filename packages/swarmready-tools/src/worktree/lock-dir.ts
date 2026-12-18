@@ -56,6 +56,7 @@ export type DirectoryCheck =
     };
 
 export interface DirectoryCheckOptions {
+  readonly label?: string;
   readonly excluded?: readonly string[];
   readonly euid?: () => number | undefined;
   readonly readMountinfo?: () => string;
@@ -70,6 +71,16 @@ export function defaultLockDir(env: NodeJS.ProcessEnv = process.env): string | u
   const home = env.HOME;
   if (home !== undefined && home !== "" && isAbsolute(home))
     return join(home, ".local", "state", "swarmready", "worktree-locks");
+  return undefined;
+}
+
+export function defaultJournalDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const state = env.XDG_STATE_HOME;
+  if (state !== undefined && state !== "" && isAbsolute(state))
+    return join(state, "swarmready", "journal");
+  const home = env.HOME;
+  if (home !== undefined && home !== "" && isAbsolute(home))
+    return join(home, ".local", "state", "swarmready", "journal");
   return undefined;
 }
 
@@ -141,18 +152,20 @@ export function verifyLockDirectory(
   dir: string,
   options: DirectoryCheckOptions = {},
 ): DirectoryCheck {
+  const label = options.label ?? "Lock";
+  const lowerLabel = label.toLowerCase();
   if (!isAbsolute(dir) || dir.includes("\0"))
     return {
       ok: false,
       code: "unreadable",
-      detail: "Lock directory must be an absolute path.",
+      detail: label + " directory must be an absolute path.",
       next: localStateNext,
     };
   if (isTmpPath(dir))
     return {
       ok: false,
       code: "tmp",
-      detail: "Lock directory " + dir + " must not be under /tmp.",
+      detail: label + " directory " + dir + " must not be under /tmp.",
       next: localStateNext,
     };
   let fd: number;
@@ -169,14 +182,14 @@ export function verifyLockDirectory(
       return {
         ok: false,
         code: "missing",
-        detail: "Lock directory " + dir + " does not exist.",
+        detail: label + " directory " + dir + " does not exist.",
         next: "mkdir -p -m 0700 " + shellQuote(dir),
       };
     if (code === "ELOOP")
       return {
         ok: false,
         code: "symlink",
-        detail: "Lock directory " + dir + " must not be a symlink.",
+        detail: label + " directory " + dir + " must not be a symlink.",
         next: localStateNext,
       };
     if (code === "ENOTDIR") {
@@ -185,7 +198,7 @@ export function verifyLockDirectory(
           return {
             ok: false,
             code: "symlink",
-            detail: "Lock directory " + dir + " must not be a symlink.",
+            detail: label + " directory " + dir + " must not be a symlink.",
             next: localStateNext,
           };
       } catch (statError) {
@@ -194,28 +207,28 @@ export function verifyLockDirectory(
           return {
             ok: false,
             code: "symlink",
-            detail: "Lock directory " + dir + " must not be a symlink.",
+            detail: label + " directory " + dir + " must not be a symlink.",
             next: localStateNext,
           };
         if (statCode !== "ENOTDIR")
           return {
             ok: false,
             code: "unreadable",
-            detail: "Cannot stat lock directory " + dir + ".",
+            detail: "Cannot stat " + lowerLabel + " directory " + dir + ".",
             next: localStateNext,
           };
       }
       return {
         ok: false,
         code: "not-directory",
-        detail: "Lock path " + dir + " is not a directory.",
+        detail: label + " path " + dir + " is not a directory.",
         next: localStateNext,
       };
     }
     return {
       ok: false,
       code: "unreadable",
-      detail: "Cannot open lock directory " + dir + ".",
+      detail: "Cannot open " + lowerLabel + " directory " + dir + ".",
       next: localStateNext,
     };
   }
@@ -229,7 +242,7 @@ export function verifyLockDirectory(
       return {
         ok: false,
         code: "unreadable",
-        detail: "Cannot stat lock directory " + dir + ".",
+        detail: "Cannot stat " + lowerLabel + " directory " + dir + ".",
         next: localStateNext,
       };
     }
@@ -242,7 +255,7 @@ export function verifyLockDirectory(
       return {
         ok: false,
         code: "unreadable",
-        detail: "Lock directory " + dir + " changed during verification.",
+        detail: label + " directory " + dir + " changed during verification.",
         next: localStateNext,
       };
     let uid: number | undefined;
@@ -255,14 +268,14 @@ export function verifyLockDirectory(
       return {
         ok: false,
         code: "owner",
-        detail: "Lock directory " + dir + " is not owned by the current user.",
+        detail: label + " directory " + dir + " is not owned by the current user.",
         next: localStateNext,
       };
     if ((opened.mode & 0o077n) !== 0n || (opened.mode & 0o700n) !== 0o700n)
       return {
         ok: false,
         code: "mode",
-        detail: "Lock directory " + dir + " must have mode 0700.",
+        detail: label + " directory " + dir + " must have mode 0700.",
         next: "chmod 0700 " + shellQuote(dir),
       };
     let canonical: string;
@@ -272,7 +285,7 @@ export function verifyLockDirectory(
       return {
         ok: false,
         code: "unreadable",
-        detail: "Cannot resolve canonical path for lock directory " + dir + ".",
+        detail: "Cannot resolve canonical path for " + lowerLabel + " directory " + dir + ".",
         next: localStateNext,
       };
     }
@@ -280,14 +293,14 @@ export function verifyLockDirectory(
       return {
         ok: false,
         code: "unreadable",
-        detail: "Lock directory " + dir + " is deleted or unresolvable.",
+        detail: label + " directory " + dir + " is deleted or unresolvable.",
         next: localStateNext,
       };
     if (isTmpPath(canonical))
       return {
         ok: false,
         code: "tmp",
-        detail: "Lock directory " + canonical + " must not be under /tmp.",
+        detail: label + " directory " + canonical + " must not be under /tmp.",
         next: localStateNext,
       };
     for (const excluded of options.excluded ?? []) {
@@ -295,7 +308,7 @@ export function verifyLockDirectory(
         return {
           ok: false,
           code: "excluded",
-          detail: "Lock directory " + canonical + " must stay outside " + excluded + ".",
+          detail: label + " directory " + canonical + " must stay outside " + excluded + ".",
           next: localStateNext,
         };
     }
@@ -312,7 +325,7 @@ export function verifyLockDirectory(
       return {
         ok: false,
         code: "unreadable",
-        detail: "Cannot determine mount id for lock directory " + dir + ".",
+        detail: "Cannot determine mount id for " + lowerLabel + " directory " + dir + ".",
         next: localStateNext,
       };
     let mount: MountEntry | undefined;
@@ -328,21 +341,21 @@ export function verifyLockDirectory(
       return {
         ok: false,
         code: "unreadable",
-        detail: "Cannot inspect mount table for lock directory " + dir + ".",
+        detail: "Cannot inspect mount table for " + lowerLabel + " directory " + dir + ".",
         next: localStateNext,
       };
     if (!localFlockFilesystems.has(mount.type))
       return {
         ok: false,
         code: "filesystem",
-        detail: "Lock directory " + dir + " is on unsupported filesystem " + mount.type + ".",
+        detail: label + " directory " + dir + " is on unsupported filesystem " + mount.type + ".",
         next: localStateNext,
       };
     if (hasReadOnlyOption(mount.mountOptions) || hasReadOnlyOption(mount.superOptions))
       return {
         ok: false,
         code: "readonly",
-        detail: "Lock directory " + dir + " is on a read-only mount.",
+        detail: label + " directory " + dir + " is on a read-only mount.",
         next: localStateNext,
       };
     return { ok: true, canonical, fsType: mount.type };
@@ -361,6 +374,8 @@ export function ensureLockDirectory(
   dir: string,
   options: DirectoryCheckOptions = {},
 ): DirectoryCheck {
+  const label = options.label ?? "Lock";
+  const lowerLabel = label.toLowerCase();
   const existing = verifyLockDirectory(dir, options);
   if (existing.ok || existing.code !== "missing") return existing;
   for (const excluded of options.excluded ?? []) {
@@ -368,7 +383,7 @@ export function ensureLockDirectory(
       return {
         ok: false,
         code: "excluded",
-        detail: "Lock directory " + dir + " must stay outside " + excluded + ".",
+        detail: label + " directory " + dir + " must stay outside " + excluded + ".",
         next: localStateNext,
       };
   }
@@ -378,7 +393,7 @@ export function ensureLockDirectory(
     return {
       ok: false,
       code: "unreadable",
-      detail: "Cannot create lock directory " + dir + ".",
+      detail: "Cannot create " + lowerLabel + " directory " + dir + ".",
       next: localStateNext,
     };
   }

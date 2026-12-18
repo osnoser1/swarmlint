@@ -28,6 +28,16 @@ export interface Options {
   walkBudgetMs?: number;
   monotonic?: () => number;
   stallWitness?: import("./platform.ts").StallWitnessProvider;
+  journalDir?: string;
+  lockDir?: string;
+  recoveryCommand?: string;
+  journalDirCheck?: import("./lock-dir.ts").DirectoryCheckOptions;
+  admissionProbe?: (
+    keys: readonly import("./platform.ts").AdmissionKey[],
+  ) => Promise<import("./admission.ts").AdmissionProbeResult>;
+  journalLstat?: (
+    paths: readonly Buffer[],
+  ) => Promise<readonly import("./git.ts").PathStatResult[]>;
 }
 export interface Context {
   admin?: string;

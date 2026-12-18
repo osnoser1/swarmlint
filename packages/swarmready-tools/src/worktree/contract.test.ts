@@ -78,11 +78,21 @@ void test("F35c: the result takes the maximum row exit under one error code", ()
 void test("F35d: inventory exits 1 when it lists recovery-required", () => {
   assert.ok(data.reasons.includes("recovery-required"));
   assert.equal(data.exit.byReason["recovery-required"], 1);
+  assert.ok(data.reasons.includes("retirement-in-progress"));
+  assert.equal(data.exit.byReason["retirement-in-progress"], 0);
+  assert.ok(!data.retire.reasons.includes("retirement-in-progress"));
   const rows = [
     { reason: "primary-checkout", next: "L" },
     { reason: "recovery-required", next: "H" },
   ];
   assert.equal(rowsError(rows)?.nextAction, "H");
+  assert.equal(
+    rowsError([
+      { reason: "primary-checkout", next: "L" },
+      { reason: "retirement-in-progress", next: "R" },
+    ]),
+    null,
+  );
   // Every other inventory reason is a gate Keep and exits 0.
   for (const reason of data.reasons)
     assert.equal(reasonExit(reason), reason === "recovery-required" ? 1 : 0, reason);
