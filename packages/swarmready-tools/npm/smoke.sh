@@ -70,6 +70,27 @@ for mode in native fallback; do
       test ! -s messages
     fi
   done
+  # TEMPORARY PROBE (#614): run Node inventory from the packed tarball with a
+  # cold /usr/bin/git, before anything in this job runs that Git. Reports only.
+  case $mode:$target in
+    native:darwin-*)
+      echo "PROBE614 $manager $target: default git $(command -v git), xcrun caches:" \
+        "$(ls "${TMPDIR:-/tmp}" 2>/dev/null | grep -c xcrun_db)"
+      rm -f "${TMPDIR:-/tmp}"/xcrun_db*
+      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main probe
+      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        git -C probe -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty
+      probe_node=$(command -v node)
+      probe_cli=$PWD/node_modules/@swarm-ax/swarmready-tools/dist/cli.js
+      probe_start=$(node -p 'Date.now()')
+      probe_status=0
+      (cd probe && PATH=/usr/bin:/bin "$probe_node" "$probe_cli" worktree inventory \
+        --default-branch main --ownership none --json) >probe.json 2>probe.err || probe_status=$?
+      echo "PROBE614 $manager $target cold node inventory: exit $probe_status," \
+        "$(($(node -p 'Date.now()') - probe_start)) ms, ok=$(node -p 'require("./probe.json").ok' 2>&1)"
+      cat probe.json probe.err
+      ;;
+  esac
   # Ignore the host's Git configuration: signing or hooks must not break the smoke.
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main repo
   check_worktree contract
