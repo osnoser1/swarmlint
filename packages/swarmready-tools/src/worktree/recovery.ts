@@ -1565,6 +1565,7 @@ export async function scanOrphanJournal(
     readonly reg: { readonly index: number; readonly adminBytes: Buffer | undefined } | undefined;
     readonly liveAdminBytes: Buffer | undefined;
     readonly liveAdminMatchesRecorded: boolean;
+    readonly adminUnverified: boolean;
   }[] = [];
 
   for (const item of unresolved) {
@@ -1610,8 +1611,11 @@ export async function scanOrphanJournal(
     // F24: when a registered checkout's canonicalAdmin was cleared globally by
     // an unrelated peer's unknown identity (or native scriptc lookup failure),
     // resolve this single checkout's admin independently. If admin still cannot
-    // be resolved, fail safe to an exit-0 inspection Keep row (never Branch 4).
+    // be resolved, keep going to lstat so target/.git pin comparison can still
+    // detect a replaced checkout (Branch 4) and only emit admin-unverified when
+    // the pins match or cannot be read.
     let liveAdminBytes = reg?.adminBytes;
+    let adminUnverified = false;
     if (reg !== undefined && liveAdminBytes === undefined) {
       let resolved: CheckoutAdminResult;
       try {
@@ -1632,22 +1636,12 @@ export async function scanOrphanJournal(
       if (resolved.ok) {
         liveAdminBytes = resolved.admin;
       } else if (resolved.kind === "unknown") {
-        findings.push({
-          kind: "admin-unverified",
-          targetHash: item.targetHash,
-          journalPath: item.journalPath,
-          record: item.record,
-          registeredIndex: reg.index,
-          reason: "inspection-incomplete",
-          next: options.retry,
-          exitCode: 0,
-        });
-        continue;
+        adminUnverified = true;
       }
     }
     const liveAdminMatchesRecorded =
       reg === undefined || (liveAdminBytes !== undefined && liveAdminBytes.equals(item.adminBytes));
-    toStat.push({ item, reg, liveAdminBytes, liveAdminMatchesRecorded });
+    toStat.push({ item, reg, liveAdminBytes, liveAdminMatchesRecorded, adminUnverified });
   }
 
   if (toStat.length === 0) return { degraded: false, findings };
@@ -1716,6 +1710,30 @@ export async function scanOrphanJournal(
         exitCode: 0,
       });
       continue;
+    }
+
+    if (entry.adminUnverified && entry.reg !== undefined) {
+      const targetProvesReplacement =
+        targetStat.status !== "error" &&
+        !pinMatches(targetStat, entry.item.record.pins.target, "dir");
+      const gitProvesReplacement =
+        gitStat.status !== "error" && !pinMatches(gitStat, entry.item.record.pins.gitFile, "file");
+      const adminProvesReplacement =
+        recordedAdminStat.status !== "error" &&
+        !pinMatches(recordedAdminStat, entry.item.record.pins.admin, "dir");
+      if (!targetProvesReplacement && !gitProvesReplacement && !adminProvesReplacement) {
+        findings.push({
+          kind: "admin-unverified",
+          targetHash: entry.item.targetHash,
+          journalPath: entry.item.journalPath,
+          record: entry.item.record,
+          registeredIndex: entry.reg.index,
+          reason: "inspection-incomplete",
+          next: options.retry,
+          exitCode: 0,
+        });
+        continue;
+      }
     }
 
     const classified = classifyDispatchState({
