@@ -51,14 +51,16 @@ if [ -n "$retire" ]; then
   # The same predicate as supportedRuntime(): Node.js 22.17.0 or later, not
   # the native build, Bun or Deno. Only real JavaScript prints the sentinel;
   # anything else fails closed. On failure it prints the runtime it rejects.
-  probe='const v=process.versions,m=/^(\d+)\.(\d+)\.\d+(?:[-+][\w.-]*)?$/u.exec(String(v.node)),a=Number(m?m[1]:NaN),b=Number(m?m[2]:NaN),ok=process.argv[0]!=="scriptc"&&v.bun===undefined&&v.deno===undefined&&(a>22||a===22&&b>=17);process.stdout.write(ok?"swarmready-node-"+22*17:process.argv[0]==="scriptc"?"the native build":v.bun!==undefined?"Bun "+v.bun:v.deno!==undefined?"Deno "+v.deno:"Node.js "+v.node);process.exitCode=ok?0:1'
+  probe='const v=process.versions,m=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/u.exec(String(v.node)),a=m?Number(m[1]):NaN,b=m?Number(m[2]):NaN,c=m?Number(m[3]):NaN,ok=process.argv[0]!=="scriptc"&&v.bun===undefined&&v.deno===undefined&&[a,b,c].every(Number.isSafeInteger)&&(a>22||a===22&&(b>17||b===17&&(c>0||m[4]===undefined)));process.stdout.write(ok?"swarmready-node-"+22*17:process.argv[0]==="scriptc"?"the native build":v.bun!==undefined?"Bun "+v.bun:v.deno!==undefined?"Deno "+v.deno:"Node.js "+v.node);process.exitCode=ok?0:1'
   node=
   found=
   if node=$(command -v node); then
     # exec would read a leading dash as an option, and dash has no exec --.
     case $node in -*) node=./$node ;; esac
-    found=$("$node" -e "$probe" 2>/dev/null) || :
-    if [ "$found" = swarmready-node-374 ]; then exec "$node" "$root/dist/cli.js" "$@"; fi
+    # Both the exit status and the sentinel must agree before exec.
+    if found=$("$node" -e "$probe" 2>/dev/null) && [ "$found" = swarmready-node-374 ]; then
+      exec "$node" "$root/dist/cli.js" "$@"
+    fi
     case $found in
       'the native build' | 'Bun '* | 'Deno '* | 'Node.js '*) ;;
       *) found='an unrecognized runtime' ;;

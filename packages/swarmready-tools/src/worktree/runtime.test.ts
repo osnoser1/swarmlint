@@ -40,7 +40,31 @@ const cases: [string, RuntimeFacts, boolean, string][] = [
     "Deno 2.5.0",
   ],
   ["the native build", node("26.15.0", "scriptc"), false, "the native build"],
-  ["a release candidate", node("26.0.0-rc.1"), true, "Node.js 26.0.0-rc.1"],
+  // SemVer: a prerelease ranks below its release, build metadata is ignored.
+  ...[
+    "26.0.0-rc.1",
+    "22.17.1-rc.1",
+    "22.18.0-nightly.20260101",
+    "22.17.0+build.1",
+    "22.17.0-0+b",
+  ].map((version): [string, RuntimeFacts, boolean, string] => [
+    "SemVer " + version,
+    node(version),
+    !version.startsWith("22.17.0-"),
+    "Node.js " + version,
+  ]),
+  ...[
+    "22.17.0-rc.1",
+    "22.17.0-alpha.0",
+    "22.17.0-nightly.20260101abcdef",
+    "22.17.0-v8-canary.1",
+    "22.16.99+build.1",
+  ].map((version): [string, RuntimeFacts, boolean, string] => [
+    "below 22.17.0 " + version,
+    node(version),
+    false,
+    "Node.js " + version,
+  ]),
   // Only a plain digit version counts. Each of these parsed as supported once.
   ...["23.abc", "Infinity.0", "1e2.0", "0x17.0", " 23 .0", "22.Infinity", "22.17.garbage"].map(
     (version): [string, RuntimeFacts, boolean, string] => [
@@ -50,14 +74,32 @@ const cases: [string, RuntimeFacts, boolean, string][] = [
       "Node.js " + version,
     ],
   ),
-  ...["23", "23.0", "22.17", "+23.0.0", "023x.0.0", "23.0.0 "].map(
-    (version): [string, RuntimeFacts, boolean, string] => [
-      "malformed " + JSON.stringify(version),
-      node(version),
-      false,
-      "Node.js " + version,
-    ],
-  ),
+  ...[
+    "23",
+    "23.0",
+    "22.17",
+    "+23.0.0",
+    "023x.0.0",
+    "23.0.0 ",
+    "022.17.0",
+    "22.017.0",
+    "22.17.00",
+    "23.0.0-",
+    "23.0.0+",
+    "23.0.0-rc..1",
+    "23.0.0-rc.01",
+    "23.0.0-rc_1",
+    "23.0.0+build_1",
+    "23.0.0-rc.1+",
+    "9".repeat(310) + ".0.0",
+    "9007199254740992.0.0",
+    "23.9007199254740992.0",
+  ].map((version): [string, RuntimeFacts, boolean, string] => [
+    "malformed " + JSON.stringify(version),
+    node(version),
+    false,
+    "Node.js " + version,
+  ]),
 ];
 
 // Run the launcher's probe text against a stand-in process object.
