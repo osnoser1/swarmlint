@@ -18,7 +18,7 @@ jobs:
     name: ${{ matrix.os }} / ${{ matrix.node }}
     timeout-minutes: 10
     strategy:
-      fail-fast: ${{ github.ref != 'refs/heads/main' || github.event_name != 'push' }}
+      fail-fast: false # DIAGNOSTIC only
       matrix:
         os: ${{ fromJSON(inputs.linux-only && '["ubuntu-24.04","ubuntu-24.04-arm"]' || '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel"]') }}
         node: ["24.17.0", "26.15.0", bun]

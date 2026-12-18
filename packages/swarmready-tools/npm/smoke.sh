@@ -7,6 +7,16 @@ runtime=$3
 assets=$PWD/assets
 prefix=$(mktemp -d)
 trap 'rm -rf "$prefix"' EXIT
+mode=start
+# DIAGNOSTIC: every assertion prints what it expected and what it got.
+diag() { echo "smoke-diag[$manager/$mode/$runtime]: $*" >&2; }
+dump() {
+  for f in "$@"; do
+    echo "----- $f ($(wc -c <"$f" 2>/dev/null || echo missing) bytes)" >&2
+    cat "$f" >&2 2>/dev/null || :
+    echo "----- end $f" >&2
+  done
+}
 for mode in native fallback; do
   mkdir "$prefix/$mode"
   cd "$prefix/$mode"
@@ -37,18 +47,28 @@ for mode in native fallback; do
     path=$PWD/runtime
     # pnpm generates shell shims that call dirname and sed.
     if [ "$manager" = pnpm ]; then path=$path:/usr/bin:/bin; fi
-    PATH=$path "node_modules/.bin/$bin" "$@" >schema.json 2>messages || { cat messages >&2; exit 1; }
-    node -e 'if (require("./schema.json").name !== "evidence") process.exit(1)'
+    PATH=$path "node_modules/.bin/$bin" "$@" >schema.json 2>messages || { diag "FAIL $bin schema rc!=0"; dump schema.json messages; exit 1; }
+    node -e 'if (require("./schema.json").name !== "evidence") process.exit(1)' || { diag "FAIL $bin schema name"; dump schema.json; exit 1; }
     if [ "$mode" = fallback ]; then
-      grep -q "using $runtime dist/cli.js" messages
+      grep -q "using $runtime dist/cli.js" messages || { diag "FAIL $bin expected 'using $runtime dist/cli.js'"; dump messages; exit 1; }
     else
-      test ! -s messages
+      test ! -s messages || { diag "FAIL $bin expected empty messages"; dump messages; exit 1; }
     fi
+    diag "$bin schema PASS"
   done
+  diag "pwd=$PWD uname=$(uname -sm) git=$(command -v git) runtime-dir=$(ls -A runtime | tr '\n' ' ')"
   # Inventory stays read-only on every platform and runtime.
-  git init -q repo
-  PATH=$PWD/runtime:/usr/bin:/bin node_modules/.bin/swarmready worktree inventory --repo-dir repo --json >inventory.json 2>messages || { cat messages >&2; exit 1; }
-  node -e 'const r = require("./inventory.json"); if (!r.ok || r.data.length !== 1 || r.data[0].verdict !== "keep") process.exit(1)'
+  git init -q repo || { diag "FAIL git init: expected rc 0"; exit 1; }
+  irc=0
+  PATH=$PWD/runtime:/usr/bin:/bin node_modules/.bin/swarmready worktree inventory --repo-dir repo --json >inventory.json 2>messages || irc=$?
+  diag "inventory rc=$irc (expected 0)"
+  if [ "$irc" != 0 ]; then dump inventory.json messages; exit 1; fi
+  node -e '
+    const r = require("./inventory.json");
+    const got = { ok: r.ok, rows: Array.isArray(r.data) ? r.data.length : r.data, verdicts: (r.data || []).map((x) => x.verdict), reasons: (r.data || []).map((x) => x.reason), error: r.error };
+    const pass = r.ok && r.data.length === 1 && r.data[0].verdict === "keep";
+    console.error("smoke-diag inventory check expected={ok:true,rows:1,verdict:keep} got=" + JSON.stringify(got) + " -> " + (pass ? "PASS" : "FAIL"));
+    if (!pass) process.exit(1)' || { dump inventory.json messages; exit 1; }
   # npm bins are links, so PATH holds only the selected runtime. Retire keeps
   # and exits 1: platform-unsupported on macOS, runtime-unsupported for the
   # native build and retire-unavailable for Node.js. Without Node.js or the
@@ -57,18 +77,35 @@ for mode in native fallback; do
     rc=0
     PATH=$PWD/runtime node_modules/.bin/swarmready worktree retire --repo-dir repo --json >retire.json 2>messages || rc=$?
     if [ "$mode" = fallback ] && [ "$runtime" = bun ]; then
-      test "$rc" = 127
-      grep -q 'worktree retire needs Node.js' messages
+      diag "retire rc=$rc (expected 127)"
+      if [ "$rc" != 127 ]; then dump retire.json messages; exit 1; fi
+      if ! grep -q 'worktree retire needs Node.js' messages; then
+        diag "FAIL messages: expected 'worktree retire needs Node.js'"
+        dump messages
+        exit 1
+      fi
+      diag "messages PASS"
     else
-      test "$rc" = 1 || { cat messages >&2; exit 1; }
+      diag "retire rc=$rc (expected 1)"
+      if [ "$rc" != 1 ]; then dump retire.json messages; exit 1; fi
       expected=retire-unavailable
       if [ "$mode" = native ]; then expected=runtime-unsupported; fi
       MODE=$mode EXPECTED=$expected node -e '
-        const r = require("./retire.json"), row = r.data[0];
+        const r = require("./retire.json"), row = (r.data || [])[0] || {};
         const reason = process.platform === "darwin" ? "platform-unsupported" : process.env.EXPECTED;
         const script = "/node_modules/@swarm-ax/swarmready-tools/dist/cli.js";
-        if (r.error.code !== "WORKTREE_ACTION_REQUIRED" || row.reason !== reason) process.exit(1);
-        if (reason === "runtime-unsupported" && !row.next.includes(script)) process.exit(1);'
+        let fail = false;
+        const check = (name, ok, expected, got) => {
+          console.error("smoke-diag retire " + name + " expected=" + JSON.stringify(expected) + " got=" + JSON.stringify(got) + " -> " + (ok ? "PASS" : "FAIL"));
+          if (!ok) fail = true;
+        };
+        check("error.code", r.error?.code === "WORKTREE_ACTION_REQUIRED", "WORKTREE_ACTION_REQUIRED", r.error?.code);
+        check("reason", row.reason === reason, reason, row.reason);
+        if (reason === "runtime-unsupported")
+          check("next", typeof row.next === "string" && row.next.includes(script), "includes " + script, row.next);
+        else console.error("smoke-diag retire next (not checked) got=" + JSON.stringify(row.next));
+        if (fail) process.exit(1)' || { dump retire.json messages; exit 1; }
+      diag "messages after retire: $(wc -c <messages) bytes"
     fi
   fi
 done
