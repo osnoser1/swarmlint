@@ -285,7 +285,11 @@ export function persistRecoveryRecord(
     renameSync(tempPath, finalPath);
     const dirFd = openSync(
       repoDir.canonical,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | closeOnExec,
+      constants.O_RDONLY |
+        constants.O_DIRECTORY |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK |
+        closeOnExec,
     );
     try {
       fsyncSync(dirFd);
@@ -578,7 +582,10 @@ export function readRecoveryRecord(options: ReadRecoveryRecordOptions): ReadReco
   }
   let fd: number;
   try {
-    fd = openSync(options.path, constants.O_RDONLY | constants.O_NOFOLLOW | closeOnExec);
+    fd = openSync(
+      options.path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec,
+    );
   } catch (error) {
     const code =
       typeof error === "object" && error !== null && "code" in error

@@ -17,8 +17,9 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 
-import { execFileSync, withTestGit } from "../test/worktree-process.ts";
+import { childProcess, execFileSync, withTestGit } from "../test/worktree-process.ts";
 import { evaluateEligibility } from "./eligibility.ts";
 import type { Forge } from "./forge.ts";
 import { checkRemovabilityRoot } from "./gates/tree-walk.ts";
@@ -1419,4 +1420,85 @@ void test("Item 6 (unusable-environment matrix E2E via CLI worktree inventory --
     "unremovable-entry",
     "direct child of /tmp with own entry must not be flagged unremovable-entry in CLI inventory",
   );
+});
+
+void test("r2 BLOCKING hang: readRecoveryRecord and persistRecoveryRecord reject a 0600 FIFO without blocking (O_NONBLOCK)", (t) => {
+  const { root, repo, common, head, git } = makeFixture(t, "fifo-rec-");
+  const fifoPath = join(root, "recovery-fifo.json");
+  execFileSync("mkfifo", ["-m", "0600", fifoPath], {
+    env: baseEnv,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  chmodSync(fifoPath, 0o600);
+
+  const recModuleUrl = pathToFileURL(
+    resolve(dirname(import.meta.filename), "./recovery-record.ts"),
+  ).href;
+  const child = childProcess.spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const { readRecoveryRecord } = await import(process.argv[1]);
+       const res = readRecoveryRecord({ path: process.argv[2] });
+       process.stdout.write(JSON.stringify(res));`,
+      recModuleUrl,
+      fifoPath,
+    ],
+    { env: baseEnv, timeout: 1500, encoding: "utf8" },
+  );
+  assert.equal(
+    child.error,
+    undefined,
+    `readRecoveryRecord hung on 0600 FIFO: ${String(child.error)} (signal=${String(child.signal)})`,
+  );
+  assert.equal(child.status, 0, "child process exited non-zero: " + child.stderr);
+  const parsed = JSON.parse(child.stdout) as { ok: boolean; reason?: string; detail?: string };
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.reason, "invalid");
+  assert.match(parsed.detail ?? "", /not a regular file/u);
+
+  // Verify persistRecoveryRecord also never hangs if journalDir is a 0600 FIFO
+  const wt = join(root, "wt-fifo-persist");
+  git(repo, "worktree", "add", "-b", "fifo-p", wt);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  const fifoJournal = join(root, "journal-fifo");
+  execFileSync("mkfifo", ["-m", "0600", fifoJournal], {
+    env: baseEnv,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const persistFail = persistRecoveryRecord(
+    {
+      attemptId: "att-fifo",
+      commonBytes: utf8PathBytes(common),
+      canonicalTargetBytes: utf8PathBytes(wt),
+      rawTargetBytes: utf8PathBytes(wt),
+      canonicalAdminBytes: utf8PathBytes(admin),
+      pins: {
+        target: { dev: "1", ino: "1", birthtimeNs: "1" },
+        gitFile: { dev: "1", ino: "2", birthtimeNs: "1" },
+        admin: { dev: "1", ino: "3", birthtimeNs: "1" },
+      },
+      pointers: {
+        gitFile: "gitdir: " + admin,
+        adminGitdir: join(wt, ".git"),
+        adminCommondir: "../..",
+      },
+      branch: "fifo-p",
+      headOid: head,
+      sparseConfig: { enabled: false, skipWorktree: [] },
+      ignoredEntries: [],
+      prunedDisposable: [],
+      checkSummaries: { releasedAt: 100, sealedAt: 200 },
+    },
+    {
+      target: wt,
+      admin,
+      journalDir: fifoJournal,
+      retryCommand: "R",
+      recoveryCommand: "H",
+    },
+  );
+  assert.equal(persistFail.ok, false);
+  assert.equal(persistFail.reason, "record-failed");
 });
