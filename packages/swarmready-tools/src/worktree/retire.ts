@@ -47,8 +47,10 @@ export function retireEnvironment(): RetireEnvironment {
 const usable = (path: string | undefined): path is string =>
   path !== undefined && isAbsolute(path) && !/\p{Cc}/u.test(path);
 
+// Scan every token, because boolean flags such as --apply take no value.
+// The first well-formed --repo-dir before any -- names the repository.
 function repoOf(args: readonly string[], cwd: string): string {
-  for (let i = 0; i + 1 < args.length; i += 2)
+  for (let i = 0; i < args.length && args[i] !== "--"; i++)
     if (args[i] === "--repo-dir") {
       const value = args[i + 1];
       if (value !== undefined && value !== "" && !value.startsWith("--"))

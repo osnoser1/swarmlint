@@ -19,7 +19,11 @@ fake() {
 # Answer the runtime probe like Node.js 26, Bun named node or Node.js 20.
 if [ "${1-}" = -e ]; then
   case ${FAKE_RUNTIME:-ok} in
-    ok) exit 0 ;;
+    ok)
+      printf swarmready-node-374
+      exit 0
+      ;;
+    wrong) printf swarmready-node-22*17 ;;
     bun) printf 'Bun 1.4.3' ;;
     old) printf 'Node.js 20.11.0' ;;
   esac
@@ -51,6 +55,8 @@ retire_cases=(
   'node --json worktree --json retire --json'
   'node worktree retire --branch retire'
   'node worktree retire -- x'
+  'node worktree retire --repo-dir /tmp/a:--help'
+  'node worktree retire --path x:--help --json'
   'native worktree inventory --branch retire'
   'native worktree'
   'native worktree --json'
@@ -60,6 +66,7 @@ retire_cases=(
   'native worktree retire --help'
   'native worktree retire --json x --help'
   'native worktree retire -- --help'
+  'native worktree retire --repo-dir /tmp/a:--help --help'
   'native worktree -- retire'
   'native retire worktree'
   'native evidence worktree retire'
@@ -138,6 +145,28 @@ for runner in dash busybox bash; do
     if [[ $runtime == old ]]; then found='Node.js 20.11.0'; fi
     test "$(cat "$ENV_FILE")" = "$root|$found at $tmp/node/node"
   done
+  # A node that exits 0 without printing the sentinel fails closed: /bin/true,
+  # an echo of its arguments, or the wrong text with exit 0.
+  mkdir -p "$tmp/shim"
+  for shim in true echo wrong; do
+    case $shim in
+      true) printf '#!/bin/sh\nexit 0\n' > "$tmp/shim/node" ;;
+      echo) printf '#!/bin/sh\necho "$@"\n' > "$tmp/shim/node" ;;
+      wrong) printf '#!/bin/sh\nprintf swarmready-node-375\n' > "$tmp/shim/node" ;;
+    esac
+    chmod +x "$tmp/shim/node"
+    PATH=$tmp/shim "${shell[@]}" "$bin" worktree retire > "$tmp/out"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+    test "$(cat "$ENV_FILE")" = "$root|an unrecognized runtime at $tmp/shim/node"
+  done
+  FAKE_RUNTIME=wrong PATH=$tmp/node "${shell[@]}" "$bin" worktree retire > "$tmp/out"
+  printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+  # A relative PATH entry that starts with a dash still reaches node.
+  mkdir -p "$tmp/-dashdir"
+  cp "$tmp/node/node" "$tmp/-dashdir/node"
+  (cd "$tmp" && PATH=-dashdir "${shell[@]}" "$bin" worktree retire --json > "$tmp/out" 2> "$tmp/err")
+  test ! -s "$tmp/err"
+  printf '%s\0' node "$root/dist/cli.js" worktree retire --json | cmp - "$tmp/out"
   # No node on PATH: the native build hears that none was found.
   PATH=$tmp/empty "${shell[@]}" "$bin" worktree retire > "$tmp/out"
   test "$(cat "$ENV_FILE")" = "$root|"

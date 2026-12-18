@@ -29,7 +29,14 @@ void test("every reason has exactly one exit code", () => {
 
 void test("F35a: any Keep after a mutation exits 1", () => {
   assert.equal(data.exit.afterMutation, 1);
-  for (const reason of all) assert.equal(reasonExit(reason, true), 1, reason);
+  assert.deepEqual(data.exit.success, ["already-retired", "retired"]);
+  for (const reason of all)
+    assert.equal(reasonExit(reason, true), data.exit.success.includes(reason) ? 0 : 1, reason);
+  // A completed retirement mutated by definition and still exits 0.
+  for (const reason of ["retired", "already-retired"]) {
+    assert.equal(reasonExit(reason, true), 0, reason);
+    assert.equal(rowsError([{ reason, next: "L", mutated: true }]), null);
+  }
   for (const reason of ["checkout-changed", "mount-changed", "tree-changed", "tracked-edits"]) {
     assert.equal(reasonExit(reason), 0, reason);
     assert.equal(reasonExit(reason, true), 1, reason);
