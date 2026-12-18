@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { contract, reasonExit } from "./contract.ts";
+import { missingSeam, noopStallWitness, platformSeams } from "./platform.ts";
+import { nodeVariable, retire, type RetireEnvironment } from "./retire.ts";
+
+const linuxNode: RetireEnvironment = {
+  platform: "linux",
+  runtime: { argv0: "/usr/bin/node", versions: { node: "26.15.0" } },
+  execPath: "/usr/bin/node",
+  cwd: "/work",
+  script: "/pkg/dist/cli.js",
+  packageRoot: undefined,
+  launcherNode: undefined,
+};
+const native = {
+  ...linuxNode,
+  runtime: { argv0: "scriptc", versions: { node: "26.15.0" } },
+  execPath: "/pkg-native/bin/swarmready",
+  script: undefined,
+};
+const inventoryNext = "swarmready worktree inventory --repo-dir '/repo a' --json";
+
+void test("macOS keeps with platform-unsupported before any runtime check", () => {
+  for (const runtime of [
+    linuxNode,
+    native,
+    { ...linuxNode, runtime: { argv0: "bun", versions: { bun: "1.4.3" } } },
+  ]) {
+    const row = retire(["--repo-dir", "/repo a", "--unknown"], true, {
+      ...runtime,
+      platform: "darwin",
+    });
+    assert.equal(row.reason, "platform-unsupported");
+    assert.equal(row.next, inventoryNext);
+    assert.equal(reasonExit(row.reason), 1);
+  }
+  const seams = platformSeams("darwin");
+  assert.equal(missingSeam(seams), "platform-unsupported");
+  assert.equal(missingSeam(platformSeams("linux")), "retire-unavailable");
+});
+
+void test("inventory's no-op stall witness never blocks", async () => {
+  assert.equal(await noopStallWitness.probeStalled("repo"), "clear");
+  assert.equal(await noopStallWitness.wrapHelper("repo", () => Promise.resolve(7)), 7);
+  await noopStallWitness.handleTimeout("repo");
+  await noopStallWitness.gcStaleActive("repo");
+});
+
+void test("the native build names the package root the launcher passed", () => {
+  const row = retire(["--repo-dir", "/repo a", "--path", "/trees/a b"], true, {
+    ...native,
+    packageRoot: "/opt/pkg",
+    launcherNode: "Bun 1.4.3 at /usr/bin/node",
+  });
+  assert.equal(row.reason, "runtime-unsupported");
+  assert.equal(
+    row.next,
+    nodeVariable +
+      " /opt/pkg/dist/cli.js worktree retire --repo-dir '/repo a' --path '/trees/a b' --json",
+  );
+  assert.ok(!row.next.includes("/path/to"));
+  assert.ok(!row.next.includes("/usr/bin/node"));
+  assert.match(
+    row.message,
+    /found the native build at \/pkg-native\/bin\/swarmready; node on PATH: Bun 1\.4\.3 at \/usr\/bin\/node\./u,
+  );
+});
+
+void test("the native build without a known package root points to inventory", () => {
+  for (const packageRoot of [undefined, "relative/pkg", "/pkg\nx"]) {
+    const row = retire(["--repo-dir", "/repo a"], false, { ...native, packageRoot });
+    assert.equal(row.reason, "runtime-unsupported");
+    assert.equal(row.next, inventoryNext);
+  }
+  const none = retire([], false, { ...native, packageRoot: "/opt/pkg", launcherNode: "" });
+  assert.match(none.message, /node on PATH: none\./u);
+  assert.equal(none.next, nodeVariable + " /opt/pkg/dist/cli.js worktree retire");
+});
+
+void test("Bun, Deno and old Node.js keep with a non-looping next", () => {
+  const runtimes = [
+    [{ argv0: "/usr/bin/node", versions: { node: "24.3.0", bun: "1.4.3" } }, "Bun 1.4.3"],
+    [{ argv0: "/usr/bin/deno", versions: { node: "24.2.0", deno: "2.5.0" } }, "Deno 2.5.0"],
+    [{ argv0: "/usr/bin/node", versions: { node: "22.16.0" } }, "Node.js 22.16.0"],
+  ] as const;
+  for (const [runtime, name] of runtimes) {
+    const row = retire(["--repo-dir", "/repo a"], true, { ...linuxNode, runtime });
+    assert.equal(row.reason, "runtime-unsupported");
+    assert.ok(row.message.includes("found " + name + " at /usr/bin/node."), row.message);
+    assert.equal(
+      row.next,
+      nodeVariable + " /pkg/dist/cli.js worktree retire --repo-dir '/repo a' --json",
+    );
+    assert.ok(!/^(?:node|bun|swarmready) /u.test(row.next));
+  }
+});
+
+void test("supported Linux Node.js keeps with retire-unavailable and never removes", () => {
+  const row = retire(["--repo-dir", "repo a"], true, linuxNode);
+  assert.equal(row.reason, "retire-unavailable");
+  assert.equal(row.next, "swarmready worktree inventory --repo-dir '/work/repo a' --json");
+  assert.ok(contract().retire.reasons.includes(row.reason));
+  assert.equal(
+    retire([], true, linuxNode).next,
+    "swarmready worktree inventory --repo-dir /work --json",
+  );
+});
+
+void test("retire flag errors exit 2 after the platform and runtime checks", () => {
+  for (const args of [
+    ["--path", "/x"],
+    ["--repo-dir"],
+    ["--repo-dir", ""],
+    ["--repo-dir", "a", "--repo-dir", "b"],
+    ["--repo-dir", "--json"],
+  ])
+    assert.throws(() => retire(args, true, linuxNode), { code: "WORKTREE_USAGE" }, args.join(" "));
+});

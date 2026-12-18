@@ -1037,18 +1037,26 @@ void test("WL-unreadable-git-identity names the failed lookup for every registra
 });
 
 void test("WL-unreadable-git-identity keeps every registration without a Node runtime", async (t) => {
-  const real = process.execPath;
+  const argv0 = process.argv[0];
   t.after(() => {
-    process.execPath = real;
+    process.argv[0] = argv0 ?? process.execPath;
+    delete (process.versions as { bun?: string }).bun;
   });
-  const runtime = fs.mkdtempSync(join(tmpdir(), "identity-native-"));
-  t.after(() => fs.rmSync(runtime, { recursive: true, force: true }));
-  const executable = join(runtime, "swarmready");
-  fs.symlinkSync(real, executable);
-  process.execPath = executable;
-  const result = await lookupIdentities([hex("/r/.git"), hex("/w/a")], (await testGit()) ?? null);
-  assert.match(String(result.error), /No Node runtime/u);
-  assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
+  const git = (await testGit()) ?? null;
+  // The shared runtime predicate rejects the native build and Bun, whatever
+  // the executable is named.
+  for (const simulate of [
+    () => (process.argv[0] = "scriptc"),
+    () => {
+      process.argv[0] = argv0 ?? process.execPath;
+      Object.defineProperty(process.versions, "bun", { value: "1.4.3", configurable: true });
+    },
+  ]) {
+    simulate();
+    const result = await lookupIdentities([hex("/r/.git"), hex("/w/a")], git);
+    assert.match(String(result.error), /No Node runtime/u);
+    assert.deepEqual(parseBatch(result, 1), { ok: false, open: undefined });
+  }
 });
 
 void test("WL-unreadable-git-identity keeps every registration without Git on PATH", async (t) => {

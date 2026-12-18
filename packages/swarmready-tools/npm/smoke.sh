@@ -45,4 +45,30 @@ for mode in native fallback; do
       test ! -s messages
     fi
   done
+  # Inventory stays read-only on every platform and runtime.
+  git init -q repo
+  PATH=$PWD/runtime:/usr/bin:/bin node_modules/.bin/swarmready worktree inventory --repo-dir repo --json >inventory.json 2>messages || { cat messages >&2; exit 1; }
+  node -e 'const r = require("./inventory.json"); if (!r.ok || r.data.length !== 1 || r.data[0].verdict !== "keep") process.exit(1)'
+  # npm bins are links, so PATH holds only the selected runtime. Retire keeps
+  # and exits 1: platform-unsupported on macOS, runtime-unsupported for the
+  # native build and retire-unavailable for Node.js. Without Node.js or the
+  # native build it exits 127 and never runs Bun.
+  if [ "$manager" = npm ]; then
+    rc=0
+    PATH=$PWD/runtime node_modules/.bin/swarmready worktree retire --repo-dir repo --json >retire.json 2>messages || rc=$?
+    if [ "$mode" = fallback ] && [ "$runtime" = bun ]; then
+      test "$rc" = 127
+      grep -q 'worktree retire needs Node.js' messages
+    else
+      test "$rc" = 1 || { cat messages >&2; exit 1; }
+      expected=retire-unavailable
+      if [ "$mode" = native ]; then expected=runtime-unsupported; fi
+      MODE=$mode EXPECTED=$expected node -e '
+        const r = require("./retire.json"), row = r.data[0];
+        const reason = process.platform === "darwin" ? "platform-unsupported" : process.env.EXPECTED;
+        const script = "/node_modules/@swarm-ax/swarmready-tools/dist/cli.js";
+        if (r.error.code !== "WORKTREE_ACTION_REQUIRED" || row.reason !== reason) process.exit(1);
+        if (reason === "runtime-unsupported" && !row.next.includes(script)) process.exit(1);'
+    fi
+  fi
 done
