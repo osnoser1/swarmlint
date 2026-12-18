@@ -8,6 +8,7 @@ assets=$PWD/assets
 prefix=$(mktemp -d)
 trap 'rm -rf "$prefix"' EXIT
 mode=start
+failed=0
 # DIAGNOSTIC: every assertion prints what it expected and what it got.
 diag() { echo "smoke-diag[$manager/$mode/$runtime]: $*" >&2; }
 dump() {
@@ -62,13 +63,12 @@ for mode in native fallback; do
   irc=0
   PATH=$PWD/runtime:/usr/bin:/bin node_modules/.bin/swarmready worktree inventory --repo-dir repo --json >inventory.json 2>messages || irc=$?
   diag "inventory rc=$irc (expected 0)"
-  if [ "$irc" != 0 ]; then dump inventory.json messages; exit 1; fi
-  node -e '
+  if [ "$irc" != 0 ]; then dump inventory.json messages; failed=1; else node -e '
     const r = require("./inventory.json");
     const got = { ok: r.ok, rows: Array.isArray(r.data) ? r.data.length : r.data, verdicts: (r.data || []).map((x) => x.verdict), reasons: (r.data || []).map((x) => x.reason), error: r.error };
     const pass = r.ok && r.data.length === 1 && r.data[0].verdict === "keep";
     console.error("smoke-diag inventory check expected={ok:true,rows:1,verdict:keep} got=" + JSON.stringify(got) + " -> " + (pass ? "PASS" : "FAIL"));
-    if (!pass) process.exit(1)' || { dump inventory.json messages; exit 1; }
+    if (!pass) process.exit(1)' || { dump inventory.json messages; failed=1; }; fi
   # npm bins are links, so PATH holds only the selected runtime. Retire keeps
   # and exits 1: platform-unsupported on macOS, runtime-unsupported for the
   # native build and retire-unavailable for Node.js. Without Node.js or the
@@ -78,16 +78,15 @@ for mode in native fallback; do
     PATH=$PWD/runtime node_modules/.bin/swarmready worktree retire --repo-dir repo --json >retire.json 2>messages || rc=$?
     if [ "$mode" = fallback ] && [ "$runtime" = bun ]; then
       diag "retire rc=$rc (expected 127)"
-      if [ "$rc" != 127 ]; then dump retire.json messages; exit 1; fi
+      if [ "$rc" != 127 ]; then dump retire.json messages; failed=1; fi
       if ! grep -q 'worktree retire needs Node.js' messages; then
         diag "FAIL messages: expected 'worktree retire needs Node.js'"
         dump messages
-        exit 1
-      fi
-      diag "messages PASS"
+        failed=1
+      else diag "messages PASS"; fi
     else
       diag "retire rc=$rc (expected 1)"
-      if [ "$rc" != 1 ]; then dump retire.json messages; exit 1; fi
+      if [ "$rc" != 1 ]; then dump retire.json messages; failed=1; fi
       expected=retire-unavailable
       if [ "$mode" = native ]; then expected=runtime-unsupported; fi
       MODE=$mode EXPECTED=$expected node -e '
@@ -104,8 +103,10 @@ for mode in native fallback; do
         if (reason === "runtime-unsupported")
           check("next", typeof row.next === "string" && row.next.includes(script), "includes " + script, row.next);
         else console.error("smoke-diag retire next (not checked) got=" + JSON.stringify(row.next));
-        if (fail) process.exit(1)' || { dump retire.json messages; exit 1; }
+        if (fail) process.exit(1)' || { dump retire.json messages; failed=1; }
       diag "messages after retire: $(wc -c <messages) bytes"
     fi
   fi
 done
+diag "end failed=$failed"
+exit "$failed"
