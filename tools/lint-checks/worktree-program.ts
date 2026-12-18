@@ -70,7 +70,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     if ((file.startsWith("worktree/") || file === "tools/worktree.ts") && file !== launcher)
       reachable.add(file);
     const parsed = parseSync(file, source);
-    checkSelection(file, source, parsed.module);
+    checkSelection(file, source, parsed);
     const unsafe = new Map<number, string>();
     blockingReports.set(file, unsafe);
     const scanner = file === "worktree/linux-process.ts" || file === "worktree/observation.ts";
@@ -103,9 +103,16 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     const handles = new Set<string>();
     function dependency(name: string, start: number, exported: boolean) {
       const root = "/" + src + "/";
-      const path = name.startsWith(".")
-        ? fileURLToPath(new URL(name, "file://" + root + file))
-        : undefined;
+      let path: string | undefined;
+      try {
+        path = name.startsWith(".")
+          ? fileURLToPath(new URL(name, "file://" + root + file))
+          : undefined;
+      } catch {
+        // A specifier Node cannot map to a file path fails closed.
+        offsets.add(start);
+        return false;
+      }
       if (path !== undefined && !path.startsWith(root)) {
         offsets.add(start);
         return false;
@@ -155,7 +162,8 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
             importName.name === "promises")
         )
           offsets.add(moduleRequest.start);
-        if (importName.name === "ResolvedProgram") handles.add(localName.value);
+        if (importName.name === "ResolvedProgram" || importName.name === "GitProgram")
+          handles.add(localName.value);
       }
     }
     if (file !== launcher && launchers.size > 0) {
@@ -275,7 +283,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
         const name = type.typeName.type === "TSQualifiedName" ? type.typeName.right : type.typeName;
         if (
           name.type === "Identifier" &&
-          (name.name === "ResolvedProgram" || handles.has(name.name))
+          (name.name === "ResolvedProgram" || name.name === "GitProgram" || handles.has(name.name))
         )
           offsets.add(type.start);
       },
@@ -293,38 +301,127 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     for (const start of reports.get(file) ?? []) report(file, files.get(file) ?? "", start);
   }
   // Reject any route to withGitSelection outside the approved entry points:
-  // a named import or re-export, a namespace, a barrel or a dynamic import.
-  function checkSelection(
-    file: string,
-    source: string,
-    module: ReturnType<typeof parseSync>["module"],
-  ) {
-    if (selectionEntries.has(file) || file === selector) return;
-    const root = "/" + src + "/";
-    const selects = (name: string) =>
-      name.startsWith(".") &&
-      fileURLToPath(new URL(name, "file://" + root + file)) === root + selector;
-    // Type-only entries carry no value. Any other non-name entry carries the whole module.
-    const reaches = (request: string, name: { kind: string; name: string | null }, type: boolean) =>
-      selects(request) && !type && (name.kind !== "Name" || name.name === "withGitSelection");
-    const starts: number[] = [];
-    for (const { moduleRequest, entries } of module.staticImports)
-      for (const { importName, isType } of entries)
-        if (reaches(moduleRequest.value, importName, isType)) starts.push(moduleRequest.start);
-    for (const { entries } of module.staticExports)
-      for (const { moduleRequest, importName, isType, start } of entries)
-        if (moduleRequest && reaches(moduleRequest.value, importName, isType)) starts.push(start);
-    for (const { moduleRequest } of module.dynamicImports) {
-      const text = source
-        .slice(moduleRequest.start, moduleRequest.end)
-        .replace(/^["'`]|["'`]$/gu, "");
-      if (selects(text)) starts.push(moduleRequest.start);
+  // a named import or re-export, a namespace, a barrel, a dynamic import,
+  // require, or any other string that names the module. Entry points may
+  // only call it with an inline callback that calls a function declared in
+  // the same file, so they cannot export, alias or forward it.
+  function checkSelection(file: string, source: string, parsed: ReturnType<typeof parseSync>) {
+    if (file === selector) return;
+    const entry = selectionEntries.has(file);
+    const starts = new Map<number, string>();
+    const outside =
+      "Start a Git selection only in " +
+      [...selectionEntries].join(", ") +
+      ". Read the running pass's Git with gitProgram().";
+    const forwarded =
+      "Call withGitSelection here only with an inline callback that calls a function declared in this file. Never export, alias or pass it on.";
+    // undefined: not a file specifier. Malformed specifiers fail closed.
+    const target = (name: string): string | undefined => {
+      const root = "/" + src + "/";
+      try {
+        let url: URL;
+        if (name.startsWith(".")) url = new URL(name, "file://" + root + file);
+        else if (name.startsWith("/")) url = new URL(name, "file:///");
+        else if (/^file:/iu.test(name)) url = new URL(name);
+        else return undefined;
+        const path = fileURLToPath(url);
+        return path.endsWith(root + selector) ? selector : path;
+      } catch {
+        return "invalid";
+      }
+    };
+    const selects = (name: string) => target(name) === selector;
+    const blocked = (name: string) => ["invalid", selector].includes(target(name) ?? "");
+    const locals = new Set<string>();
+    const sources = new Set<number>();
+    for (const { moduleRequest, entries } of parsed.module.staticImports) {
+      sources.add(moduleRequest.start);
+      if (target(moduleRequest.value) === "invalid") starts.set(moduleRequest.start, outside);
+      if (!selects(moduleRequest.value)) continue;
+      for (const { importName, localName, isType } of entries) {
+        if (isType) continue;
+        if (importName.kind !== "Name") starts.set(moduleRequest.start, outside);
+        else if (importName.name === "withGitSelection") {
+          if (entry) locals.add(localName.value);
+          else starts.set(moduleRequest.start, outside);
+        }
+      }
     }
-    for (const start of starts) {
-      const line = source.slice(0, start).split("\n").length;
-      problems.add(
-        `${src}/${file}:${line}: swarmready-lint(worktree-program): Start a Git selection only in ${[...selectionEntries].join(", ")}. Read the running pass's Git with gitProgram().`,
+    // Type-only entries carry no value. Any other non-name entry carries the whole module.
+    for (const { entries } of parsed.module.staticExports)
+      for (const { moduleRequest, importName, isType, start } of entries) {
+        if (!moduleRequest) continue;
+        sources.add(moduleRequest.start);
+        if (isType || !blocked(moduleRequest.value)) continue;
+        if (importName.kind !== "Name" || importName.name === "withGitSelection")
+          starts.set(start, outside);
+      }
+    const unwrap = (node: Node): Node =>
+      node.type === "ParenthesizedExpression" ? unwrap(node.expression) : node;
+    const text = (node: Node) => {
+      const value = unwrap(node);
+      if (value.type === "Literal" && typeof value.value === "string") return value.value;
+      if (value.type === "TemplateLiteral" && value.expressions.length === 0)
+        return value.quasis[0]?.value.cooked ?? undefined;
+      return undefined;
+    };
+    // Top-level function declarations an entry point's callback may call.
+    const declared = new Set<string>();
+    for (const statement of parsed.program.body) {
+      const decl = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+      if (decl?.type === "FunctionDeclaration" && decl.id) declared.add(decl.id.name);
+    }
+    const inline = (node: Node | undefined) => {
+      if (
+        (node?.type !== "ArrowFunctionExpression" && node?.type !== "FunctionExpression") ||
+        node.body === null
+      )
+        return false;
+      const body =
+        node.body.type === "BlockStatement"
+          ? node.body.body.length === 1 && node.body.body[0]?.type === "ReturnStatement"
+            ? node.body.body[0].argument
+            : null
+          : node.body;
+      const call = body && unwrap(body.type === "AwaitExpression" ? body.argument : body);
+      return (
+        call?.type === "CallExpression" &&
+        call.callee.type === "Identifier" &&
+        declared.has(call.callee.name)
       );
+    };
+    const calls = new Set<number>();
+    new Visitor({
+      ImportExpression({ source: specifier, start }) {
+        const value = text(specifier);
+        // The launcher boundary already reports computed imports in worktree roots.
+        const root = file.startsWith("worktree/") || file === "tools/worktree.ts";
+        if (value === undefined ? !root : blocked(value)) starts.set(start, outside);
+      },
+      Literal(node) {
+        if (typeof node.value === "string" && !sources.has(node.start) && selects(node.value))
+          starts.set(node.start, outside);
+      },
+      TemplateLiteral(node) {
+        const value = node.expressions.length === 0 ? node.quasis[0]?.value.cooked : undefined;
+        if (value != null && selects(value)) starts.set(node.start, outside);
+      },
+      CallExpression({ callee, arguments: args }) {
+        if (callee.type === "Identifier" && locals.has(callee.name)) {
+          calls.add(callee.start);
+          if (args.length !== 1 || !inline(args[0] as Node)) starts.set(callee.start, forwarded);
+        }
+      },
+      Identifier({ name, start }) {
+        if (locals.has(name) && !calls.has(start)) starts.set(start, forwarded);
+      },
+    }).visit(parsed.program);
+    // The import specifier names the binding; every other reference is a use.
+    for (const { entries } of parsed.module.staticImports)
+      for (const { localName } of entries) starts.delete(localName.start);
+    for (const [start, message] of starts) {
+      const line = source.slice(0, start).split("\n").length;
+      problems.add(`${src}/${file}:${line}: swarmready-lint(worktree-program): ${message}`);
     }
   }
   function report(file: string, source: string, start: number) {
