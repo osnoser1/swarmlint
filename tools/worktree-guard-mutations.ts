@@ -2,13 +2,14 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { repositoryRoot, runCommand, runCommandAsync } from "./git.ts";
+import { killActiveCommandGroups, repositoryRoot, runCommand, runCommandAsync } from "./git.ts";
 
 const STRYKER_VERSION = "10.1.1";
 const CONTAINERS_FILE = "packages/swarmready-tools/src/worktree/containers.ts";
 const LINUX_PROCESS_FILE = "packages/swarmready-tools/src/worktree/linux-process.ts";
 const CONTAINERS_TEST = "packages/swarmready-tools/src/worktree/containers.test.ts";
 const MOUNTS_TEST = "packages/swarmready-tools/src/worktree/mounts.test.ts";
+const TARGET_FILES = [CONTAINERS_FILE, LINUX_PROCESS_FILE] as const;
 
 interface StructuralMutant {
   id: string;
@@ -595,20 +596,85 @@ function createSandbox(root: string, scratch: string, name: string): string {
   return dir;
 }
 
-async function runTestInSandbox(sandbox: string, testFile: string): Promise<number> {
+function parseSemver(version: string): [number, number, number] {
+  const parts = version.split(".").map((part) => Number.parseInt(part, 10));
+  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+}
+
+function compareSemver(a: [number, number, number], b: [number, number, number]): number {
+  for (let i = 0; i < 3; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function assertNodeEngine(root: string): void {
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+    engines?: { node?: string };
+  };
+  const range = pkg.engines?.node;
+  if (range === undefined || range === "") return;
+  const current = parseSemver(process.versions.node);
+  const bounds = range.trim().split(/\s+/u);
+  for (const bound of bounds) {
+    const match = /^(>=|<=|>|<|=)?(\d+(?:\.\d+){0,2})$/u.exec(bound);
+    if (match === null) continue;
+    const op = match[1] ?? "=";
+    const target = parseSemver(match[2] ?? "0");
+    const cmp = compareSemver(current, target);
+    const ok =
+      (op === ">=" && cmp >= 0) ||
+      (op === "<=" && cmp <= 0) ||
+      (op === ">" && cmp > 0) ||
+      (op === "<" && cmp < 0) ||
+      (op === "=" && cmp === 0);
+    if (!ok) {
+      throw new Error(
+        `Node ${process.versions.node} does not satisfy package.json engines.node (${range}). Run with: pnpm exec node tools/worktree-guard-mutations.ts`,
+      );
+    }
+  }
+}
+
+interface SandboxTestRun {
+  status: number;
+  executionError: boolean;
+  timedOut: boolean;
+  passCount: number;
+  failCount: number;
+  stderr: string;
+}
+
+function parseTapCount(stdout: string, label: "pass" | "fail"): number {
+  const match = new RegExp(`^# ${label} (\\d+)$`, "mu").exec(stdout);
+  return match === null ? 0 : Number.parseInt(match[1] ?? "0", 10);
+}
+
+async function runTestInSandbox(sandbox: string, testFile: string): Promise<SandboxTestRun> {
   const res = await runCommandAsync(
     process.execPath,
-    ["--import", "./tools/test-isolation.ts", "--test", testFile],
+    ["--import", "./tools/test-isolation.ts", "--test", "--test-reporter=tap", testFile],
     sandbox,
     60_000,
   );
-  return res.status;
+  return {
+    status: res.status,
+    executionError: res.executionError,
+    timedOut: res.timedOut,
+    passCount: parseTapCount(res.stdout, "pass"),
+    failCount: parseTapCount(res.stdout, "fail"),
+    stderr: res.stderr,
+  };
 }
 
-async function runStructural(
-  root: string,
-  scratch: string,
-): Promise<{ killed: number; survived: StructuralMutant[] }> {
+interface StructuralResult {
+  killed: number;
+  survived: StructuralMutant[];
+  errored: { mutant: StructuralMutant; detail: string }[];
+}
+
+async function runStructural(root: string, scratch: string): Promise<StructuralResult> {
   const originals = new Map<string, string>([
     [CONTAINERS_FILE, readFileSync(join(root, CONTAINERS_FILE), "utf8")],
     [LINUX_PROCESS_FILE, readFileSync(join(root, LINUX_PROCESS_FILE), "utf8")],
@@ -617,9 +683,31 @@ async function runStructural(
   const sandboxes = Array.from({ length: concurrency }, (_, i) =>
     createSandbox(root, scratch, "sb-" + String(i)),
   );
+  const baselineSandbox = sandboxes[0];
+  if (baselineSandbox === undefined) throw new Error("Failed to create baseline sandbox");
+
+  // Run unmutated baseline tests in the sandbox before mutating.
+  const testFiles = [...new Set(structuralMutants.map((m) => m.testFile))];
+  for (const testFile of testFiles) {
+    const base = await runTestInSandbox(baselineSandbox, testFile);
+    if (
+      base.executionError ||
+      base.timedOut ||
+      base.status !== 0 ||
+      base.passCount === 0 ||
+      base.failCount > 0
+    ) {
+      const detail = base.stderr.trim().split("\n").slice(0, 5).join("\n");
+      throw new Error(
+        `Unmutated baseline failed for ${testFile} (status ${String(base.status)}, pass ${String(base.passCount)}, fail ${String(base.failCount)}). Fix failing tests before running mutations.${detail === "" ? "" : "\n" + detail}`,
+      );
+    }
+  }
+
   let next = 0;
   let killed = 0;
   const survived: StructuralMutant[] = [];
+  const errored: { mutant: StructuralMutant; detail: string }[] = [];
 
   async function worker(sandbox: string): Promise<void> {
     while (next < structuralMutants.length) {
@@ -631,9 +719,26 @@ async function runStructural(
       const mutated = mutant.apply(original);
       writeFileSync(targetPath, mutated, "utf8");
       try {
-        const status = await runTestInSandbox(sandbox, mutant.testFile);
-        if (status !== 0) {
-          killed++;
+        const res = await runTestInSandbox(sandbox, mutant.testFile);
+        if (res.executionError || res.timedOut) {
+          errored.push({
+            mutant,
+            detail: res.timedOut
+              ? "timed out"
+              : "execution error (status " + String(res.status) + ")",
+          });
+        } else if (res.status !== 0) {
+          if (res.failCount > 0) {
+            killed++;
+          } else {
+            errored.push({
+              mutant,
+              detail:
+                "non-zero exit (" +
+                String(res.status) +
+                ") with 0 test failures (sandbox/setup error)",
+            });
+          }
         } else {
           survived.push(mutant);
         }
@@ -644,7 +749,7 @@ async function runStructural(
   }
 
   await Promise.all(sandboxes.map((sb) => worker(sb)));
-  return { killed, survived };
+  return { killed, survived, errored };
 }
 
 interface StrykerMutant {
@@ -658,7 +763,7 @@ interface StrykerReport {
   files: Record<string, { mutants: StrykerMutant[] }>;
 }
 
-function runStryker(root: string, scratch: string): StrykerReport {
+async function runStryker(root: string, scratch: string): Promise<StrykerReport> {
   const reportPath = join(scratch, "stryker-report.json");
   const configPath = join(scratch, "stryker.json");
   const config = {
@@ -679,12 +784,13 @@ function runStryker(root: string, scratch: string): StrykerReport {
     concurrency: 4,
   };
   writeFileSync(configPath, JSON.stringify(config, null, 2), "utf8");
-  const res = runCommand(
+  const res = await runCommandAsync(
     "pnpm",
     ["dlx", "@stryker-mutator/core@" + STRYKER_VERSION, "run", configPath],
     root,
+    600_000,
   );
-  if (res.status !== 0) {
+  if (res.executionError || res.status !== 0) {
     process.stderr.write(res.stderr);
     throw new Error("StrykerJS exited with status " + String(res.status));
   }
@@ -696,6 +802,7 @@ async function main(): Promise<void> {
   const runAst = !args.has("--structural-only");
   const runStruct = !args.has("--stryker-only");
   const root = repositoryRoot();
+  assertNodeEngine(root);
 
   // Ensure generated registry is up to date before spawning sandboxes.
   const reg = runCommand(process.execPath, ["packages/swarmready-tools/registry.ts"], root);
@@ -705,34 +812,58 @@ async function main(): Promise<void> {
   }
 
   const scratch = mkdtempSync(join(tmpdir(), "guard-mut-"));
+  const interrupt = (signal: NodeJS.Signals) => {
+    killActiveCommandGroups();
+    rmSync(scratch, { recursive: true, force: true });
+    process.removeAllListeners(signal);
+    process.kill(process.pid, signal);
+  };
+  const onSigint = () => interrupt("SIGINT");
+  const onSigterm = () => interrupt("SIGTERM");
+  process.once("SIGINT", onSigint);
+  process.once("SIGTERM", onSigterm);
+
   let unsafeSurvivors = 0;
+  let errors = 0;
   try {
     if (runAst) {
       console.log("=== Pass 1: StrykerJS @" + STRYKER_VERSION + " (AST mutators) ===");
-      const report = runStryker(root, scratch);
-      for (const [file, data] of Object.entries(report.files)) {
+      const report = await runStryker(root, scratch);
+      for (const target of TARGET_FILES) {
+        const data = report.files[target];
+        if (data === undefined || data.mutants.length === 0) {
+          errors++;
+          console.error(
+            `[ERROR] StrykerJS generated 0 mutants for ${target}; check mutate line ranges in tools/worktree-guard-mutations.ts.`,
+          );
+          continue;
+        }
         const total = data.mutants.length;
         const killed = data.mutants.filter((m) => m.status === "Killed").length;
         const survivors = data.mutants.filter((m) => m.status !== "Killed");
         unsafeSurvivors += survivors.length;
         console.log(
-          `${file}: ${String(killed)}/${String(total)} killed, ${String(survivors.length)} survived`,
+          `${target}: ${String(killed)}/${String(total)} killed, ${String(survivors.length)} survived`,
         );
         for (const m of survivors) {
           console.log(
-            `  [UNSAFE SURVIVED] ${file}:${String(m.location.start.line)}:${String(m.location.start.column)} ${m.mutatorName} -> ${JSON.stringify(m.replacement)}`,
+            `  [UNSAFE SURVIVED] ${target}:${String(m.location.start.line)}:${String(m.location.start.column)} ${m.mutatorName} -> ${JSON.stringify(m.replacement)}`,
           );
         }
       }
     }
     if (runStruct) {
       console.log("=== Pass 2: #630 structural operators ===");
-      const { killed, survived } = await runStructural(root, scratch);
+      const { killed, survived, errored } = await runStructural(root, scratch);
       const unsafe = survived.filter((m) => m.safeReason === undefined);
       unsafeSurvivors += unsafe.length;
+      errors += errored.length;
       console.log(
-        `Structural: ${String(killed)}/${String(structuralMutants.length)} killed, ${String(survived.length)} survived (${String(unsafe.length)} unsafe, ${String(survived.length - unsafe.length)} safe)`,
+        `Structural: ${String(killed)}/${String(structuralMutants.length)} killed, ${String(survived.length)} survived (${String(unsafe.length)} unsafe, ${String(survived.length - unsafe.length)} safe), ${String(errored.length)} errored`,
       );
+      for (const { mutant, detail } of errored) {
+        console.error(`  [ERROR] ${mutant.id} (${mutant.file}): ${detail}`);
+      }
       for (const m of survived) {
         const tag = m.safeReason === undefined ? "UNSAFE SURVIVED" : "SAFE";
         const suffix = m.safeReason === undefined ? "" : " [" + m.safeReason + "]";
@@ -740,9 +871,11 @@ async function main(): Promise<void> {
       }
     }
   } finally {
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
     rmSync(scratch, { recursive: true, force: true });
   }
-  if (unsafeSurvivors > 0) process.exitCode = 1;
+  if (unsafeSurvivors > 0 || errors > 0) process.exitCode = 1;
 }
 
 await main();
