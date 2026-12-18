@@ -7,6 +7,7 @@ import {
   linkSync,
   lstatSync,
   openSync,
+  readlinkSync,
   readSync,
   renameSync,
   unlinkSync,
@@ -320,7 +321,7 @@ export async function executeManualEvidenceDiscard(
       !qListed.isDirectory() ||
       qListed.isSymbolicLink() ||
       qListed.uid !== uid ||
-      (qListed.mode & 0o077n) !== 0n
+      (qListed.mode & 0o777n) !== 0o700n
     ) {
       return reject("quarantine directory must be owner-only 0700 directory");
     }
@@ -335,9 +336,22 @@ export async function executeManualEvidenceDiscard(
       qOpened.dev !== qListed.dev ||
       qOpened.ino !== qListed.ino ||
       qOpened.uid !== uid ||
-      (qOpened.mode & 0o077n) !== 0n
+      (qOpened.mode & 0o777n) !== 0o700n
     ) {
       return reject("quarantine directory identity check failed");
+    }
+    let canonicalQuarantine: string;
+    try {
+      canonicalQuarantine = readlinkSync("/proc/self/fd/" + String(qFd));
+    } catch {
+      return reject("cannot resolve canonical quarantine directory via /proc/self/fd");
+    }
+    if (
+      canonicalQuarantine.endsWith(" (deleted)") ||
+      insideTree(canonicalQuarantine, options.target) ||
+      insideTree(canonicalQuarantine, options.admin)
+    ) {
+      return reject("quarantine directory resolves inside target or admin");
     }
 
     // Open target root and verify pinned (dev, ino).
@@ -354,29 +368,38 @@ export async function executeManualEvidenceDiscard(
     ) {
       return reject("target checkout identity does not match pinned inode");
     }
+    let canonicalTarget: string;
+    try {
+      canonicalTarget = readlinkSync("/proc/self/fd/" + String(targetFd));
+    } catch {
+      return reject("cannot resolve canonical target directory via /proc/self/fd");
+    }
+    if (insideTree(canonicalQuarantine, canonicalTarget)) {
+      return reject("quarantine directory resolves inside target checkout");
+    }
     // Same-filesystem requirement for hard-link quarantine (EXDEV guard).
     if (qOpened.dev !== targetOpened.dev) {
       return reject("quarantine directory is on a different filesystem (EXDEV)");
     }
 
     // Walk intermediate components via pure-Node /proc/self/fd/<parentFd>/<seg> with O_NOFOLLOW.
+    // Track leafDirFd on every step so the finally block closes intermediate FDs on failure.
     const dirSegments = segments.slice(0, -1);
     const fileName = segments[segments.length - 1];
     if (fileName === undefined) return reject("invalid relative evidence path");
-    let currentFd = targetFd;
+    leafDirFd = targetFd;
     for (const seg of dirSegments) {
       if (monotonic() >= deadlineMs) return reject("discard path walk timed out");
       let nextFd: number;
       try {
-        nextFd = openSync("/proc/self/fd/" + String(currentFd) + "/" + seg, openFlags);
+        nextFd = openSync("/proc/self/fd/" + String(leafDirFd) + "/" + seg, openFlags);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code ?? "error";
         return reject("anchored directory walk rejected segment " + seg + " (" + code + ")");
       }
-      if (currentFd !== targetFd) closeSync(currentFd);
-      currentFd = nextFd;
+      if (leafDirFd !== targetFd) closeSync(leafDirFd);
+      leafDirFd = nextFd;
     }
-    leafDirFd = currentFd;
 
     // Verify final entry via anchored lstatSync is a regular file.
     const anchoredSource = "/proc/self/fd/" + String(leafDirFd) + "/" + fileName;

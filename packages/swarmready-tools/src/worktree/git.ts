@@ -1314,6 +1314,7 @@ export interface MutatorOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly lockFds?: readonly number[];
   readonly timeoutMs: number;
+  readonly groupAlive?: (pgid: number) => boolean;
 }
 
 export interface MutatorResult {
@@ -1334,6 +1335,15 @@ function groupHasLiveMembers(pgid: number): boolean {
   return true;
 }
 
+function signalGroupSigkill(pgid: number): boolean {
+  try {
+    process.kill(-pgid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
+  }
+  return true;
+}
+
 // Node-only mutator supervisor (Step 4 release hooks & Step 7 removal).
 // Lint-restricted to release.ts and retire.ts (#586). Inherits only the
 // candidate's admission lock FDs on stdio[3], stdio[4] and kills -pgid on
@@ -1344,6 +1354,7 @@ export async function superviseMutator(
   options: MutatorOptions,
 ): Promise<MutatorResult> {
   const path = programPath(executable);
+  const probeAlive = options.groupAlive ?? groupHasLiveMembers;
   const fail = (stderrTail: string, groupSurvived = false): MutatorResult => ({
     ok: false,
     exitCode: null,
@@ -1387,8 +1398,10 @@ export async function superviseMutator(
     if (pid !== undefined && pid > 1) groups.add(pid);
 
     let settled = false;
+    let killing = false;
     let exited = false;
     let timedOut = false;
+    let pollTimer: NodeJS.Timeout | undefined;
     let stderrTail = "";
     const stderrLimit = 65536;
 
@@ -1408,6 +1421,11 @@ export async function superviseMutator(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (pollTimer !== undefined) {
+        clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
+      if (pid !== undefined && pid > 1) groups.delete(pid);
       child.stdin?.destroy();
       child.stdout?.destroy();
       child.stderr?.destroy();
@@ -1421,34 +1439,39 @@ export async function superviseMutator(
       exitCode: number | null,
       signal: NodeJS.Signals | null,
     ) => {
-      let killError = false;
-      if (pid !== undefined && pid > 1) {
-        try {
-          killGroup(pid, true);
-        } catch {
-          killError = true;
-        }
-      }
-      if (killError) {
-        finalize(false, exitCode, signal, true);
-        return;
-      }
+      if (settled || killing) return;
+      killing = true;
       if (pid === undefined || pid <= 1) {
         finalize(!wasTimeout && exitCode === 0 && signal === null, exitCode, signal, false);
+        return;
+      }
+      // Decide survival via kernel process-group probe (never `groups` set membership),
+      // so leader-dies-first descendants cannot bypass survival detection (F19).
+      const aliveBefore = probeAlive(pid);
+      if (aliveBefore || wasTimeout) {
+        if (!signalGroupSigkill(pid)) {
+          finalize(false, exitCode, signal, true);
+          return;
+        }
+      }
+      if (!wasTimeout && !aliveBefore) {
+        finalize(exitCode === 0 && signal === null, exitCode, signal, false);
         return;
       }
       // Bounded grace to let the kernel reap killed group members before reporting survival.
       const waitStart = performance.now();
       const poll = () => {
-        if (!groupHasLiveMembers(pid)) {
-          finalize(!wasTimeout && exitCode === 0 && signal === null, exitCode, signal, false);
+        pollTimer = undefined;
+        if (settled) return;
+        if (!probeAlive(pid)) {
+          finalize(false, exitCode, signal, false);
           return;
         }
         if (performance.now() - waitStart >= 150) {
           finalize(false, exitCode, signal, true);
           return;
         }
-        setTimeout(poll, 15);
+        pollTimer = setTimeout(poll, 15);
       };
       poll();
     };
@@ -1469,38 +1492,7 @@ export async function superviseMutator(
 
     child.once("exit", (code, signal) => {
       exited = true;
-      if (settled) return;
-      let leftover = false;
-      let killError = false;
-      if (pid !== undefined && pid > 1) {
-        try {
-          leftover = killGroup(pid, true);
-        } catch {
-          killError = true;
-        }
-      }
-      if (killError) {
-        finalize(false, code, signal, true);
-        return;
-      }
-      const ok = !timedOut && !leftover && code === 0 && signal === null;
-      if (!leftover) {
-        finalize(ok, code, signal, false);
-        return;
-      }
-      const waitStart = performance.now();
-      const poll = () => {
-        if (!groupHasLiveMembers(pid ?? 0)) {
-          finalize(false, code, signal, false);
-          return;
-        }
-        if (performance.now() - waitStart >= 150) {
-          finalize(false, code, signal, true);
-          return;
-        }
-        setTimeout(poll, 15);
-      };
-      poll();
+      killAndVerify(false, code, signal);
     });
   });
 }

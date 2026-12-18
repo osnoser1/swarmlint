@@ -22,17 +22,24 @@ import { pathToFileURL } from "node:url";
 import { execFileSync, pickProgram, spawn } from "../test/worktree-process.ts";
 import {
   adminAdmissionKey,
+  AdmissionUnavailableError,
   createLinuxAdmissionProvider,
   pathAdmissionKey,
   resourcePoolAdmissionKey,
 } from "./admission.ts";
 import { executeManualEvidenceDiscard } from "./discard.ts";
+import { shellProgram } from "./git-program.ts";
 import { utf8PathBytes } from "./journal.ts";
 import { isTmpPath } from "./lock-dir.ts";
 import { parseMounts } from "./mounts.ts";
 import { createLinuxProcessMountProvider } from "./process-mount.ts";
 import { captureCheckoutPins } from "./recovery.ts";
-import { executeResourceRelease, type ClosePlan, type ReleaseStep } from "./release.ts";
+import {
+  computeClosePlanSha256,
+  executeResourceRelease,
+  type ClosePlan,
+  type ReleaseStep,
+} from "./release.ts";
 import { readUserRetireConfig } from "./user-config.ts";
 
 const baseEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -237,9 +244,7 @@ void test("Step 4: F9/F12 rechecks, WL-unsafe-record-entry, WL-release-plan, WL-
     recordDir,
     allowDiscardOverride: true,
     plan: { ownerTarget: wt, steps: [] },
-    expectedPlanSha256: createHash("sha256")
-      .update(JSON.stringify({ ownerTarget: wt, steps: [] }))
-      .digest("hex"),
+    expectedPlanSha256: computeClosePlanSha256({ ownerTarget: wt, steps: [] }),
     retryCommand: "R",
     resourceRetryCommand: "F",
     recoveryCommand: "H",
@@ -312,7 +317,7 @@ void test("Step 4: F9/F12 rechecks, WL-unsafe-record-entry, WL-release-plan, WL-
       },
     ] satisfies ReleaseStep[],
   };
-  const multiDigest = createHash("sha256").update(JSON.stringify(multiPlan)).digest("hex");
+  const multiDigest = computeClosePlanSha256(multiPlan);
 
   const firstRun = await executeResourceRelease({
     common,
@@ -393,7 +398,7 @@ void test("Step 4: F9/F12 rechecks, WL-unsafe-record-entry, WL-release-plan, WL-
       attemptId: "attempt-pool-timeout",
       admitBudgetMs: 120,
       plan: poolPlan,
-      expectedPlanSha256: createHash("sha256").update(JSON.stringify(poolPlan)).digest("hex"),
+      expectedPlanSha256: computeClosePlanSha256(poolPlan),
       retryCommand: "R",
       resourceRetryCommand: "F",
       recoveryCommand: "H",
@@ -430,9 +435,7 @@ void test("Step 4: F9/F12 rechecks, WL-unsafe-record-entry, WL-release-plan, WL-
     attemptId: "attempt-sigterm",
     releaseBudgetMs: 500,
     plan: ignoreSigtermPlan,
-    expectedPlanSha256: createHash("sha256")
-      .update(JSON.stringify(ignoreSigtermPlan))
-      .digest("hex"),
+    expectedPlanSha256: computeClosePlanSha256(ignoreSigtermPlan),
     retryCommand: "R",
     resourceRetryCommand: "F",
     recoveryCommand: "H",
@@ -544,7 +547,7 @@ void test("Step 4.2: WL-validation-children retire children before parent releas
     journalDir,
     userConfigPath: cfgPath,
     plan: parentPlan,
-    expectedPlanSha256: createHash("sha256").update(JSON.stringify(parentPlan)).digest("hex"),
+    expectedPlanSha256: computeClosePlanSha256(parentPlan),
     validationChildren: [
       {
         target: child1,
@@ -825,7 +828,7 @@ void test("Matrix (Step 4): unusable journalDir cases fail closed with record-fa
     ownerTarget: wt,
     steps: [{ id: "noop", ownerTarget: wt, program: nodeBin, args: ["-e", "process.exit(0)"] }],
   };
-  const planSha = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+  const planSha = computeClosePlanSha256(plan);
 
   const regFile = join(root, "state-file");
   writeFileSync(regFile, "not a dir\n");
@@ -892,7 +895,7 @@ void test("Matrix (Step 4): unusable journalDir cases fail closed with record-fa
     userConfigPath: cfgPath,
     releaseBudgetMs: 500,
     plan: childPlan,
-    expectedPlanSha256: createHash("sha256").update(JSON.stringify(childPlan)).digest("hex"),
+    expectedPlanSha256: computeClosePlanSha256(childPlan),
     retryCommand: "R",
     resourceRetryCommand: "F",
     recoveryCommand: "H",
@@ -900,4 +903,512 @@ void test("Matrix (Step 4): unusable journalDir cases fail closed with record-fa
   assert.equal(sigRes.ok, false);
   assert.equal(sigRes.reason, "release-failed");
   assert.equal(sigRes.mutated, true);
+});
+
+void test("r1 #641 item 1 (BLOCKING): standalone superviseMutator handles leader-dies-first descendant and reports groupSurvived + batchHalted without hanging", async (t) => {
+  const root = realpathSync(mkdtempSync(join(nonTmpRoot(), "sup-desc-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const descPidFile = join(root, "desc.pid");
+  const gitUrl = pathToFileURL(join(import.meta.dirname, "git.ts")).href;
+  const gitProgramUrl = pathToFileURL(join(import.meta.dirname, "git-program.ts")).href;
+
+  // 1a. Real standalone Node process: leader spawns a sleeping/SIGTERM-ignoring descendant
+  //     in the SAME process group, writes its PID, and exits 0 immediately.
+  //     superviseMutator must detect the live descendant, kill -pgid, report ok:false,
+  //     and either confirm the group is dead (ESRCH) or report groupSurvived:true, never hanging.
+  const driverA = [
+    `import { superviseMutator } from ${JSON.stringify(gitUrl)};`,
+    `import { nodeProgram } from ${JSON.stringify(gitProgramUrl)};`,
+    `async function main() {`,
+    `  const node = nodeProgram();`,
+    `  if (!node) process.exit(99);`,
+    `  const leaderCode = [`,
+    `    'const { spawn } = require("node:child_process");',`,
+    `    'const fs = require("node:fs");',`,
+    `    'const d = spawn(process.execPath, ["-e", "process.on(\\'SIGTERM\\', () => {}); setInterval(() => {}, 1000);"], { detached: false, stdio: "ignore" });',`,
+    `    'fs.writeFileSync(' + ${JSON.stringify(JSON.stringify(descPidFile))} + ', String(d.pid));',`,
+    `    'd.unref();',`,
+    `    'process.exit(0);',`,
+    `  ].join("\\n");`,
+    `  const res = await superviseMutator(node, ["-e", leaderCode], {`,
+    `    cwd: ${JSON.stringify(root)},`,
+    `    env: process.env,`,
+    `    timeoutMs: 2000,`,
+    `  });`,
+    `  process.stdout.write(JSON.stringify(res) + "\\n");`,
+    `  process.exit(res.ok ? 0 : 42);`,
+    `}`,
+    `void main();`,
+  ].join("\n");
+
+  const resA = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+    (resolve) => {
+      const proc = spawn(process.execPath, ["--input-type=module", "-e", driverA], {
+        cwd: root,
+        env: baseEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      proc.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      proc.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      proc.once("exit", (code) => resolve({ code, stdout, stderr }));
+    },
+  );
+  assert.equal(
+    resA.code,
+    42,
+    `leader-exits-with-descendant must fail and exit 42; got ${String(resA.code)}, stdout=${resA.stdout}, stderr=${resA.stderr}`,
+  );
+  const parsedA = JSON.parse(resA.stdout.trim()) as { ok: boolean; groupSurvived: boolean };
+  assert.equal(parsedA.ok, false);
+  if (!parsedA.groupSurvived && existsSync(descPidFile)) {
+    const descPid = Number(readFileSync(descPidFile, "utf8").trim());
+    if (Number.isInteger(descPid) && descPid > 1) {
+      assert.throws(
+        () => process.kill(descPid, 0),
+        (err: unknown) => (err as NodeJS.ErrnoException).code === "ESRCH",
+      );
+    }
+  }
+
+  // 1b. Exact killGroup leader-dies-first race in a standalone Node process:
+  //     on timeout, leader exits while a descendant remains alive (simulated via groupAlive: () => true).
+  //     Before fix, killGroup deleted pid from `groups` so `exit` handler reported groupSurvived:false!
+  const driverB = [
+    `import { superviseMutator } from ${JSON.stringify(gitUrl)};`,
+    `import { nodeProgram } from ${JSON.stringify(gitProgramUrl)};`,
+    `async function main() {`,
+    `  const node = nodeProgram();`,
+    `  if (!node) process.exit(99);`,
+    `  const res = await superviseMutator(node, ["-e", "setInterval(() => {}, 1000);"], {`,
+    `    cwd: ${JSON.stringify(root)},`,
+    `    env: process.env,`,
+    `    timeoutMs: 120,`,
+    `    groupAlive: () => true,`,
+    `  });`,
+    `  process.stdout.write(JSON.stringify(res) + "\\n");`,
+    `  process.exit(res.groupSurvived ? 43 : 1);`,
+    `}`,
+    `void main();`,
+  ].join("\n");
+
+  const resB = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+    (resolve) => {
+      const proc = spawn(process.execPath, ["--input-type=module", "-e", driverB], {
+        cwd: root,
+        env: baseEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      proc.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      proc.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      proc.once("exit", (code) => resolve({ code, stdout, stderr }));
+    },
+  );
+  assert.equal(
+    resB.code,
+    43,
+    `leader-dies-first with live descendant must report groupSurvived:true (exit 43), got ${String(resB.code)}, stdout=${resB.stdout}, stderr=${resB.stderr}`,
+  );
+  const parsedB = JSON.parse(resB.stdout.trim()) as {
+    ok: boolean;
+    timedOut: boolean;
+    groupSurvived: boolean;
+  };
+  assert.equal(parsedB.ok, false);
+  assert.equal(parsedB.groupSurvived, true);
+});
+
+void test("r1 #641 items 2, 3, 4, 6: release mutants, record-before-child-mutation, pool-lock admission-unavailable, and program-bound plan hash", async (t) => {
+  const { root, repo, common, lockDir, journalDir, configDir, git } = makeFixture(t, "s4-r1-rel-");
+  const parentWt = join(root, "wt-parent");
+  git(repo, "worktree", "add", "-b", "r1-parent", parentWt);
+  const child1 = join(parentWt, "val-child-1");
+  git(repo, "worktree", "add", "-b", "r1-child", child1);
+  const parentAdmin = realpathSync(git(parentWt, "rev-parse", "--absolute-git-dir"));
+  const child1Admin = realpathSync(git(child1, "rev-parse", "--absolute-git-dir"));
+  const cfgPath = join(configDir, "worktree.json");
+  writeFileSync(cfgPath, JSON.stringify({ retire: "advise", autoRetireEnabled: true }), {
+    mode: 0o600,
+  });
+
+  const admission = createLinuxAdmissionProvider({ lockDir });
+  const hold = await admission.acquire(
+    [pathAdmissionKey(common, parentWt), adminAdmissionKey(common, parentAdmin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold);
+  t.after(() => admission.release(hold));
+
+  const nodeBin = await pickProgram(process.execPath);
+  assert.ok(nodeBin);
+
+  // Item 2a: validation child with different `common` refused BEFORE any child hook runs
+  let foreignCommonRan = 0;
+  const foreignCommonRes = await executeResourceRelease({
+    common,
+    target: parentWt,
+    admin: parentAdmin,
+    admission,
+    hold,
+    journalDir,
+    userConfigPath: cfgPath,
+    validationChildren: [
+      {
+        target: child1,
+        admin: child1Admin,
+        common: "/other/common",
+        retireChild: () => {
+          foreignCommonRan++;
+          return Promise.resolve({ ok: true as const });
+        },
+      },
+    ],
+    retryCommand: "R",
+    resourceRetryCommand: "F",
+    recoveryCommand: "H",
+  });
+  assert.equal(foreignCommonRes.ok, false);
+  assert.equal(foreignCommonRes.reason, "nested-repository");
+  assert.equal(foreignCommonRes.mutated, false);
+  assert.equal(foreignCommonRan, 0);
+
+  // Item 2b: validation child outside `target/` (even sharing `target` prefix without `/`) refused
+  let outsideTargetRan = 0;
+  const outsideTargetRes = await executeResourceRelease({
+    common,
+    target: parentWt,
+    admin: parentAdmin,
+    admission,
+    hold,
+    journalDir,
+    userConfigPath: cfgPath,
+    validationChildren: [
+      {
+        target: parentWt + "-sibling",
+        admin: child1Admin,
+        common,
+        retireChild: () => {
+          outsideTargetRan++;
+          return Promise.resolve({ ok: true as const });
+        },
+      },
+    ],
+    retryCommand: "R",
+    resourceRetryCommand: "F",
+    recoveryCommand: "H",
+  });
+  assert.equal(outsideTargetRes.ok, false);
+  assert.equal(outsideTargetRes.reason, "nested-repository");
+  assert.equal(outsideTargetRes.mutated, false);
+  assert.equal(outsideTargetRan, 0);
+
+  // Item 2c: parent recheck failure after child retirement stops before parent steps run
+  let parentStepRan = 0;
+  const parentPlan: ClosePlan = {
+    ownerTarget: parentWt,
+    steps: [
+      {
+        id: "parent-step",
+        ownerTarget: parentWt,
+        program: nodeBin,
+        args: ["-e", "process.exit(0)"],
+      },
+    ],
+  };
+  const recheckFailRes = await executeResourceRelease({
+    common,
+    target: parentWt,
+    admin: parentAdmin,
+    admission,
+    hold,
+    journalDir,
+    userConfigPath: cfgPath,
+    plan: parentPlan,
+    expectedPlanSha256: computeClosePlanSha256(parentPlan),
+    validationChildren: [
+      {
+        target: child1,
+        admin: child1Admin,
+        common,
+        retireChild: () => Promise.resolve({ ok: true as const }),
+      },
+    ],
+    recheckParentAfterChildren: () =>
+      Promise.resolve({ ok: false as const, reason: "tracked-edits", next: "git status" }),
+    onStepStart: () => {
+      parentStepRan++;
+    },
+    retryCommand: "R",
+    resourceRetryCommand: "F",
+    recoveryCommand: "H",
+  });
+  assert.equal(recheckFailRes.ok, false);
+  assert.equal(recheckFailRes.reason, "tracked-edits");
+  assert.equal(recheckFailRes.mutated, true);
+  assert.equal(parentStepRan, 0);
+
+  // Item 3: unusable journalDir with validation children -> record-failed, mutated:false, 0 child hooks ran
+  const badJournalFile = join(root, "journal-is-file");
+  writeFileSync(badJournalFile, "not a dir\n");
+  let childRanWithBadJournal = 0;
+  const badJournalRes = await executeResourceRelease({
+    common,
+    target: parentWt,
+    admin: parentAdmin,
+    admission,
+    hold,
+    journalDir: badJournalFile,
+    userConfigPath: cfgPath,
+    plan: parentPlan,
+    expectedPlanSha256: computeClosePlanSha256(parentPlan),
+    validationChildren: [
+      {
+        target: child1,
+        admin: child1Admin,
+        common,
+        retireChild: () => {
+          childRanWithBadJournal++;
+          return Promise.resolve({ ok: true as const });
+        },
+      },
+    ],
+    retryCommand: "R",
+    resourceRetryCommand: "F",
+    recoveryCommand: "H",
+  });
+  assert.equal(badJournalRes.ok, false);
+  assert.equal(badJournalRes.reason, "record-failed");
+  assert.equal(badJournalRes.mutated, false);
+  assert.equal(childRanWithBadJournal, 0);
+
+  // Item 4: missing flock at rank-2 pool lock returns structured admission-unavailable (does not throw)
+  const poolStepPlan: ClosePlan = {
+    ownerTarget: parentWt,
+    steps: [
+      {
+        id: "pool-no-flock",
+        ownerTarget: parentWt,
+        poolKey: "missing-flock-pool",
+        program: nodeBin,
+        args: ["-e", "process.exit(0)"],
+      },
+    ],
+  };
+  const missingFlockAdmission = {
+    ...admission,
+    acquire: () => Promise.reject(new AdmissionUnavailableError("flock missing", "install flock")),
+  };
+  const poolUnavailRes = await executeResourceRelease({
+    common,
+    target: parentWt,
+    admin: parentAdmin,
+    admission: missingFlockAdmission,
+    hold,
+    journalDir,
+    userConfigPath: cfgPath,
+    attemptId: "attempt-pool-unavail",
+    plan: poolStepPlan,
+    expectedPlanSha256: computeClosePlanSha256(poolStepPlan),
+    retryCommand: "R",
+    resourceRetryCommand: "F",
+    recoveryCommand: "H",
+  });
+  assert.equal(poolUnavailRes.ok, false);
+  assert.equal(poolUnavailRes.reason, "admission-unavailable");
+  assert.equal(poolUnavailRes.mutated, false);
+
+  // Item 6: swapping step.program identity changes plan hash and is rejected with release-plan-invalid
+  const altBin = shellProgram();
+  const swappedPlan: ClosePlan = {
+    ownerTarget: parentWt,
+    steps: [
+      {
+        id: "parent-step",
+        ownerTarget: parentWt,
+        program: altBin,
+        args: ["-e", "process.exit(0)"],
+      },
+    ],
+  };
+  const swapRes = await executeResourceRelease({
+    common,
+    target: parentWt,
+    admin: parentAdmin,
+    admission,
+    hold,
+    journalDir,
+    userConfigPath: cfgPath,
+    attemptId: "attempt-prog-swap",
+    plan: swappedPlan,
+    // Using parentPlan's hash (same args/id, different ResolvedProgram!) must be rejected
+    expectedPlanSha256: computeClosePlanSha256(parentPlan),
+    retryCommand: "R",
+    resourceRetryCommand: "F",
+    recoveryCommand: "H",
+  });
+  assert.equal(swapRes.ok, false);
+  assert.equal(swapRes.reason, "release-plan-invalid");
+  assert.equal(swapRes.mutated, false);
+
+  // Item 1c: F19 batchHalted propagates through executeResourceRelease when a group survives
+  const survivingPlan: ClosePlan = {
+    ownerTarget: parentWt,
+    steps: [
+      {
+        id: "surviving-group",
+        ownerTarget: parentWt,
+        program: nodeBin,
+        args: ["-e", "setInterval(() => {}, 1000);"],
+        stepTimeoutMs: 120,
+      },
+    ],
+  };
+  const haltRes = await executeResourceRelease({
+    common,
+    target: parentWt,
+    admin: parentAdmin,
+    admission,
+    hold,
+    journalDir,
+    userConfigPath: cfgPath,
+    attemptId: "attempt-f19-halt",
+    plan: survivingPlan,
+    expectedPlanSha256: computeClosePlanSha256(survivingPlan),
+    groupAlive: () => true,
+    retryCommand: "R",
+    resourceRetryCommand: "F",
+    recoveryCommand: "H",
+  });
+  assert.equal(haltRes.ok, false);
+  assert.equal(haltRes.reason, "release-failed");
+  assert.equal(haltRes.batchHalted, true);
+});
+
+void test("r1 #641 item 5: discard closes intermediate FDs on walk failure, canonicalizes quarantineDir via /proc/self/fd, and requires owner rwx (0700)", async (t) => {
+  const { root, repo, common, lockDir, journalDir, quarantineDir, git } = makeFixture(
+    t,
+    "s4-r1-disc-",
+  );
+  const wt = join(root, "wt-disc-r1");
+  git(repo, "worktree", "add", "-b", "disc-r1-b", wt);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  mkdirSync(join(wt, "artifacts", "deep"), { recursive: true });
+  const evFile = join(wt, "artifacts", "deep", "trace.bin");
+  const payload = Buffer.from("r1-discard-evidence\n");
+  writeFileSync(evFile, payload);
+  const sha = createHash("sha256").update(payload).digest("hex");
+  symlinkSync(join(wt, "artifacts"), join(wt, "artifacts", "deep", "bad-link"));
+
+  const pinned = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin));
+  assert.equal(pinned.ok, true);
+
+  const admission = createLinuxAdmissionProvider({ lockDir });
+  const hold = await admission.acquire(
+    [pathAdmissionKey(common, wt), adminAdmissionKey(common, admin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold);
+  t.after(() => admission.release(hold));
+
+  const procMountClean = createLinuxProcessMountProvider({
+    processSource: () => ({
+      paths: [],
+      complete: true,
+      partial: false,
+      match: () => ({ active: false, exposed: false }),
+    }),
+  });
+
+  // 5a. Multi-segment walk failure must NOT leak intermediate dir FDs
+  const fdsBefore = readdirSync("/proc/self/fd").length;
+  for (let i = 0; i < 4; i++) {
+    const walkFail = await executeManualEvidenceDiscard({
+      common,
+      target: wt,
+      admin,
+      pins: pinned.pins,
+      relPath: "artifacts/deep/bad-link/trace.bin",
+      expectedSha256: sha,
+      mode: "explicit",
+      admission,
+      hold,
+      processMount: procMountClean,
+      quarantineDir,
+      journalDir,
+      exportCommand: "E",
+      recoveryCommand: "H",
+      retryCommand: "R",
+    });
+    assert.equal(walkFail.ok, false);
+    assert.equal(walkFail.reason, "discard-rejected");
+  }
+  const fdsAfter = readdirSync("/proc/self/fd").length;
+  assert.equal(fdsAfter, fdsBefore, `discard walk leaked ${fdsAfter - fdsBefore} fd(s)`);
+
+  // 5b. Symlinked ancestor quarantineDir resolving inside target is rejected via /proc/self/fd canonical check
+  const insideTargetQ = join(wt, "hidden-q", "sub");
+  mkdirSync(insideTargetQ, { recursive: true, mode: 0o700 });
+  const qAlias = join(root, "q-alias");
+  symlinkSync(join(wt, "hidden-q"), qAlias);
+  const aliasRes = await executeManualEvidenceDiscard({
+    common,
+    target: wt,
+    admin,
+    pins: pinned.pins,
+    relPath: "artifacts/deep/trace.bin",
+    expectedSha256: sha,
+    mode: "explicit",
+    admission,
+    hold,
+    processMount: procMountClean,
+    quarantineDir: join(qAlias, "sub"),
+    journalDir,
+    exportCommand: "E",
+    recoveryCommand: "H",
+    retryCommand: "R",
+  });
+  assert.equal(aliasRes.ok, false);
+  assert.equal(aliasRes.reason, "discard-rejected");
+  assert.equal(existsSync(evFile), true);
+
+  // 5c. Mode 0500 quarantineDir (lacking owner write bit) is rejected immediately
+  const q500 = join(root, "q-0500");
+  mkdirSync(q500, { mode: 0o500 });
+  const modeRes = await executeManualEvidenceDiscard({
+    common,
+    target: wt,
+    admin,
+    pins: pinned.pins,
+    relPath: "artifacts/deep/trace.bin",
+    expectedSha256: sha,
+    mode: "explicit",
+    admission,
+    hold,
+    processMount: procMountClean,
+    quarantineDir: q500,
+    journalDir,
+    exportCommand: "E",
+    recoveryCommand: "H",
+    retryCommand: "R",
+  });
+  assert.equal(modeRes.ok, false);
+  assert.equal(modeRes.reason, "discard-rejected");
+  assert.ok(
+    modeRes.detail.includes("0700"),
+    "expected 0700 mode rejection, got: " + modeRes.detail,
+  );
+  assert.equal(existsSync(evFile), true);
 });

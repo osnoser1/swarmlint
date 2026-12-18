@@ -16,11 +16,12 @@ import { join } from "node:path";
 
 import {
   admissionTimeoutDiagnostic,
+  AdmissionUnavailableError,
   defaultAdmitBudgetMs,
   resourcePoolAdmissionKey,
   type LinuxAdmissionLockProvider,
 } from "./admission.ts";
-import type { ResolvedProgram } from "./git-program.ts";
+import { programPath, type ResolvedProgram } from "./git-program.ts";
 import { superviseMutator } from "./git.ts";
 import {
   defaultJournalDir,
@@ -52,6 +53,22 @@ export interface ReleaseStep {
 export interface ClosePlan {
   readonly ownerTarget: string;
   readonly steps: readonly ReleaseStep[];
+}
+
+// Bind each step's resolved program path (not the empty opaque brand `{}`) into
+// the close-plan hash so swapping `step.program` always invalidates the digest.
+export function serializeClosePlan(plan: ClosePlan): string {
+  return JSON.stringify({
+    ownerTarget: plan.ownerTarget,
+    steps: plan.steps.map((step) => ({
+      ...step,
+      ...(step.program === undefined ? {} : { program: programPath(step.program) }),
+    })),
+  });
+}
+
+export function computeClosePlanSha256(plan: ClosePlan): string {
+  return createHash("sha256").update(serializeClosePlan(plan)).digest("hex");
 }
 
 export interface ValidationChildPlan {
@@ -114,6 +131,7 @@ export interface ExecuteReleaseOptions {
   readonly admitBudgetMs?: number;
   readonly monotonic?: () => number;
   readonly now?: () => number;
+  readonly groupAlive?: (pgid: number) => boolean;
   readonly retryCommand: string;
   readonly resourceRetryCommand: string;
   readonly recoveryCommand: string;
@@ -405,57 +423,18 @@ export async function executeResourceRelease(
     };
   }
 
-  // Step 4.2: Validation children first (F3, WL-validation-children).
+  // Validate Step 4.2 validation-child descriptors BEFORE any journal write or mutation (F3).
   const children = options.validationChildren ?? [];
-  if (children.length > 0) {
-    for (const child of children) {
-      if (child.common !== options.common || !child.target.startsWith(options.target + "/")) {
-        return {
-          ok: false,
-          reason: "nested-repository",
-          next: options.retryCommand,
-          mutated,
-          detail: "validation child is not a linked worktree sharing parent common dir",
-          receipts,
-        };
-      }
-    }
-    for (const child of children) {
-      if (monotonic() >= deadlineMs) {
-        return {
-          ok: false,
-          reason: "release-failed",
-          next: options.resourceRetryCommand,
-          mutated,
-          detail: "validation child retirement exceeded D_release",
-          receipts,
-        };
-      }
-      const childRes = await child.retireChild();
-      if (childRes.ok) {
-        mutated = true;
-      } else {
-        if (childRes.mutated === true) mutated = true;
-        return {
-          ok: false,
-          reason: childRes.reason,
-          next: childRes.next,
-          mutated,
-          receipts,
-        };
-      }
-    }
-    if (options.recheckParentAfterChildren !== undefined) {
-      const recheck = await options.recheckParentAfterChildren();
-      if (!recheck.ok) {
-        return {
-          ok: false,
-          reason: recheck.reason,
-          next: recheck.next,
-          mutated,
-          receipts,
-        };
-      }
+  for (const child of children) {
+    if (child.common !== options.common || !child.target.startsWith(options.target + "/")) {
+      return {
+        ok: false,
+        reason: "nested-repository",
+        next: options.retryCommand,
+        mutated,
+        detail: "validation child is not a linked worktree sharing parent common dir",
+        receipts,
+      };
     }
   }
 
@@ -474,62 +453,86 @@ export async function executeResourceRelease(
     }
   }
 
-  // No close plan means no resources to release; pass release barrier succeeds cleanly.
-  if (options.plan === undefined) {
+  // No close plan and no validation children: pass release barrier succeeds cleanly.
+  if (options.plan === undefined && children.length === 0) {
     return { ok: true, releasedAt: now(), mutated, receiptPath: undefined, receipts };
   }
 
-  // Verify close-plan SHA-256 digest & ownership scope (WL-release-plan).
-  const serializedPlan = JSON.stringify(options.plan);
-  const actualPlanSha = createHash("sha256").update(serializedPlan).digest("hex");
-  if (
-    options.expectedPlanSha256 === undefined ||
-    options.expectedPlanSha256 !== actualPlanSha ||
-    options.plan.ownerTarget !== options.target
-  ) {
-    return {
-      ok: false,
-      reason: "release-plan-invalid",
-      next: options.resourceRetryCommand,
-      mutated,
-      detail: "close-plan digest or owner target mismatch",
-      receipts,
-    };
-  }
-  for (const step of options.plan.steps) {
-    if (step.ownerTarget === undefined || step.ownerTarget === "") {
-      return {
-        ok: false,
-        reason: "resource-ownership-unknown",
-        next: options.resourceRetryCommand,
-        mutated,
-        detail: "missing owner scope for step " + step.id,
-        receipts,
-      };
-    }
-    if (step.ownerTarget !== options.target) {
+  // Verify close-plan SHA-256 digest (binding resolved program paths) & ownership scope
+  // BEFORE any journal write or validation-child retirement (WL-release-plan).
+  let actualPlanSha: string;
+  if (options.plan !== undefined) {
+    try {
+      actualPlanSha = computeClosePlanSha256(options.plan);
+    } catch {
       return {
         ok: false,
         reason: "release-plan-invalid",
         next: options.resourceRetryCommand,
         mutated,
-        detail: "foreign owner target for step " + step.id,
+        detail: "close-plan step contains an invalid program handle",
         receipts,
       };
     }
-    if (step.preserveByPolicy !== true && step.program === undefined) {
+    if (
+      options.expectedPlanSha256 === undefined ||
+      options.expectedPlanSha256 !== actualPlanSha ||
+      options.plan.ownerTarget !== options.target
+    ) {
       return {
         ok: false,
         reason: "release-plan-invalid",
         next: options.resourceRetryCommand,
         mutated,
-        detail: "missing release hook program for step " + step.id,
+        detail: "close-plan digest or owner target mismatch",
         receipts,
       };
     }
+    for (const step of options.plan.steps) {
+      if (step.ownerTarget === undefined || step.ownerTarget === "") {
+        return {
+          ok: false,
+          reason: "resource-ownership-unknown",
+          next: options.resourceRetryCommand,
+          mutated,
+          detail: "missing owner scope for step " + step.id,
+          receipts,
+        };
+      }
+      if (step.ownerTarget !== options.target) {
+        return {
+          ok: false,
+          reason: "release-plan-invalid",
+          next: options.resourceRetryCommand,
+          mutated,
+          detail: "foreign owner target for step " + step.id,
+          receipts,
+        };
+      }
+      if (step.preserveByPolicy !== true && step.program === undefined) {
+        return {
+          ok: false,
+          reason: "release-plan-invalid",
+          next: options.resourceRetryCommand,
+          mutated,
+          detail: "missing release hook program for step " + step.id,
+          receipts,
+        };
+      }
+    }
+  } else {
+    actualPlanSha = createHash("sha256")
+      .update(
+        JSON.stringify({
+          ownerTarget: options.target,
+          validationChildren: children.map((c) => ({ target: c.target, admin: c.admin })),
+        }),
+      )
+      .digest("hex");
   }
 
-  // Step 4.4: Persist private attempt + resource receipts outside target & admin.
+  // Step 4.4a: Validate journal directory and persist initial attempt/plan receipt
+  // outside target & admin BEFORE retiring any validation child or running any hook.
   const journalBase = options.journalDir ?? defaultJournalDir();
   if (journalBase === undefined) {
     return {
@@ -615,6 +618,55 @@ export async function executeResourceRelease(
     };
   }
 
+  // Step 4.2 execution: Validation children first (F3, WL-validation-children),
+  // now safely preceded by durable journal validation and initial record persistence.
+  if (children.length > 0) {
+    for (const child of children) {
+      if (monotonic() >= deadlineMs) {
+        return {
+          ok: false,
+          reason: "release-failed",
+          next: options.resourceRetryCommand,
+          mutated,
+          detail: "validation child retirement exceeded D_release",
+          receiptPath,
+          receipts,
+        };
+      }
+      const childRes = await child.retireChild();
+      if (childRes.ok) {
+        mutated = true;
+      } else {
+        if (childRes.mutated === true) mutated = true;
+        return {
+          ok: false,
+          reason: childRes.reason,
+          next: childRes.next,
+          mutated,
+          receiptPath,
+          receipts,
+        };
+      }
+    }
+    if (options.recheckParentAfterChildren !== undefined) {
+      const recheck = await options.recheckParentAfterChildren();
+      if (!recheck.ok) {
+        return {
+          ok: false,
+          reason: recheck.reason,
+          next: recheck.next,
+          mutated,
+          receiptPath,
+          receipts,
+        };
+      }
+    }
+  }
+
+  if (options.plan === undefined) {
+    return { ok: true, releasedAt: now(), mutated, receiptPath, receipts };
+  }
+
   for (const step of options.plan.steps) {
     const existing = priorById.get(step.id);
     if (existing?.status === "completed" || existing?.status === "preserved by policy") continue;
@@ -684,7 +736,30 @@ export async function executeResourceRelease(
     if (step.poolKey !== undefined) {
       const poolKey = resourcePoolAdmissionKey(commonBytes, step.poolKey);
       const poolDeadline = Math.min(deadlineMs, monotonic() + admitBudgetMs);
-      poolHold = await options.admission.acquire([poolKey], "exclusive", poolDeadline);
+      try {
+        poolHold = await options.admission.acquire([poolKey], "exclusive", poolDeadline);
+      } catch (error) {
+        if (error instanceof AdmissionUnavailableError) {
+          return {
+            ok: false,
+            reason: "admission-unavailable",
+            next: error.next,
+            mutated,
+            detail: error.message,
+            receiptPath,
+            receipts,
+          };
+        }
+        return {
+          ok: false,
+          reason: "release-failed",
+          next: options.resourceRetryCommand,
+          mutated,
+          detail: error instanceof Error ? error.message : String(error),
+          receiptPath,
+          receipts,
+        };
+      }
       if (poolHold === undefined) {
         const lockDir = options.admission.lockDir ?? "";
         const diagnostic = admissionTimeoutDiagnostic(lockDir, [poolKey]);
@@ -722,6 +797,7 @@ export async function executeResourceRelease(
         env: step.env ?? { LC_ALL: "C", PATH: process.env.PATH ?? "/usr/bin:/bin" },
         lockFds,
         timeoutMs: Math.max(1, stepCap),
+        ...(options.groupAlive === undefined ? {} : { groupAlive: options.groupAlive }),
       });
       if (!result.ok) {
         upsertReceipt({
