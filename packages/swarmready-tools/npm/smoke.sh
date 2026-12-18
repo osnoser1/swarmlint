@@ -14,13 +14,55 @@ check_worktree() {
   status=0
   (cd repo && PATH=$path ../node_modules/.bin/swarmready worktree "$@" --json) \
     >result.json 2>messages || status=$?
-  got=$(node -e 'let r; try { r = require("./result.json") } catch {}
-console.log(r?.ok === true ? "ok" : typeof r?.error?.code === "string" ? r.error.code : "no JSON envelope")')
+  got=$(CMD=$1 node -e 'let r; try { r = require("./result.json") } catch {}
+if (r?.ok === true) {
+  if (process.env.CMD !== "inventory") console.log("ok");
+  else if (Array.isArray(r.data) && r.data.length === 1 && r.data[0]?.verdict === "keep") console.log("ok");
+  else console.log(`ok with ${Array.isArray(r.data) ? r.data.length : typeof r.data} row(s), verdict=${r.data?.[0]?.verdict}`);
+} else console.log(typeof r?.error?.code === "string" ? r.error.code : "no JSON envelope")')
   notice=
   if [ "$mode" = fallback ]; then notice="swarmready: native package unavailable, using $runtime dist/cli.js"; fi
   if [ "$got" = ok ] && [ "$status" = 0 ] && [ "$(cat messages)" = "$notice" ]; then return; fi
-  echo "$mode worktree $1: expected ok, exit 0 and stderr \"$notice\"; got $got, exit $status. Output:" >&2
+  want="ok, exit 0"
+  if [ "$1" = inventory ]; then want="ok, exit 0, 1 keep row"; fi
+  echo "$mode worktree $1: expected $want and stderr \"$notice\"; got $got, exit $status. Output:" >&2
   cat result.json messages >&2
+  exit 1
+}
+# npm bins are links, so PATH holds only the selected runtime. Retire keeps
+# and exits 1: platform-unsupported on macOS, runtime-unsupported for the
+# native build and retire-unavailable for Node.js. Without Node.js or the
+# native build it exits 127 and never runs Bun.
+check_retire() {
+  status=0
+  PATH=$PWD/runtime node_modules/.bin/swarmready worktree retire --repo-dir repo --json \
+    >retire.json 2>messages || status=$?
+  if [ "$mode" = fallback ] && [ "$runtime" = bun ]; then
+    want_err='worktree retire needs Node.js'
+    if [ "$status" = 127 ] && grep -q "$want_err" messages; then return; fi
+    echo "$mode worktree retire ($runtime): expected exit 127 and stderr containing \"$want_err\"; got exit $status. Output:" >&2
+    cat retire.json messages >&2
+    exit 1
+  fi
+  case $target:$mode in
+    darwin-*:*) expected=platform-unsupported ;;
+    *:native) expected=runtime-unsupported ;;
+    *) expected=retire-unavailable ;;
+  esac
+  got=$(EXPECTED=$expected node -e 'let r; try { r = require("./retire.json") } catch {}
+const code = r?.error?.code, row = Array.isArray(r?.data) ? r.data[0] : undefined;
+const reason = row?.reason, next = typeof row?.next === "string" ? row.next : "";
+const script = "/node_modules/@swarm-ax/swarmready-tools/dist/cli.js";
+const needScript = process.env.EXPECTED === "runtime-unsupported";
+const ok = r?.ok === false && code === "WORKTREE_ACTION_REQUIRED" && Array.isArray(r?.data) && r.data.length === 1 && row?.verdict === "keep" && reason === process.env.EXPECTED && (!needScript || next.includes(script));
+console.log(ok ? "ok" : `ok=${r?.ok} code=${code ?? "none"} rows=${Array.isArray(r?.data) ? r.data.length : "none"} verdict=${row?.verdict ?? "none"} reason=${reason ?? "none"}${needScript ? ` next=${next || "none"}` : ""}`)')
+  if [ "$status" = 1 ] && [ "$got" = ok ] && [ ! -s messages ]; then return; fi
+  want="exit 1, code=WORKTREE_ACTION_REQUIRED reason=$expected"
+  if [ "$expected" = runtime-unsupported ]; then
+    want="$want next containing /node_modules/@swarm-ax/swarmready-tools/dist/cli.js"
+  fi
+  echo "$mode worktree retire ($runtime): expected $want and stderr \"\"; got $got, exit $status. Output:" >&2
+  cat retire.json messages >&2
   exit 1
 }
 for mode in native fallback; do
@@ -42,13 +84,18 @@ for mode in native fallback; do
     fi
   fi
   # In fallback mode expose only the selected runtime to the launcher. In
-  # native mode expose only Node, which runs worktree on macOS (#614).
+  # native mode expose none, except Node on macOS, where it runs worktree (#614).
   mkdir runtime
   if [ "$mode" = native ]; then
-    ln -s "$(command -v node)" runtime/node
+    case $target in darwin-*) ln -s "$(command -v node)" runtime/node ;; esac
   else
     ln -s "$(command -v "$runtime")" "runtime/$runtime"
-    "$runtime" -e 'import("@swarm-ax/swarmready-tools/evidence").then(m => { if (!m.createEvidenceStore) process.exit(1) })'
+    "$runtime" -e 'import("@swarm-ax/swarmready-tools/evidence").then(m => {
+      if (typeof m.createEvidenceStore !== "function") {
+        console.error("fallback evidence export: expected createEvidenceStore function; got " + typeof m.createEvidenceStore);
+        process.exit(1);
+      }
+    })'
   fi
   path=$PWD/runtime
   # pnpm generates shell shims that call dirname and sed.
@@ -56,24 +103,27 @@ for mode in native fallback; do
   for bin in swarmready swarmready-evidence; do
     set -- schema
     if [ "$bin" = swarmready ]; then set -- evidence schema; fi
-    PATH=$path "node_modules/.bin/$bin" "$@" >schema.json 2>messages || { cat messages >&2; exit 1; }
-    node -e 'if (require("./schema.json").name !== "evidence") process.exit(1)'
-    if [ "$mode" = fallback ]; then
-      grep -q "using $runtime dist/cli.js" messages
-    else
-      test ! -s messages
+    status=0
+    PATH=$path "node_modules/.bin/$bin" "$@" >schema.json 2>messages || status=$?
+    got=$(node -e 'let r; try { r = require("./schema.json") } catch {}
+console.log(typeof r?.name === "string" ? r.name : "no JSON schema")')
+    notice=
+    if [ "$mode" = fallback ]; then notice="swarmready: native package unavailable, using $runtime dist/cli.js"; fi
+    if [ "$status" != 0 ] || [ "$got" != evidence ] || [ "$(cat messages)" != "$notice" ]; then
+      echo "$mode $bin $*: expected name=evidence, exit 0 and stderr \"$notice\"; got $got, exit $status. Output:" >&2
+      cat schema.json messages >&2
+      exit 1
     fi
   done
   # Ignore the host's Git configuration: signing or hooks must not break the smoke.
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main repo
   check_worktree contract
-  if [ "$mode" = native ]; then
-    # Inventory finds Git on PATH. Warm that Git with the same PATH first: a
-    # cold macOS /usr/bin/git shim can exceed the fixed 2 s inspection timeout,
-    # also under Node. Temporary until #618 lands.
-    path=$PWD/runtime:/usr/bin:/bin
-    PATH=$path GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-      git -C repo -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty
-    check_worktree inventory --default-branch main --ownership none
-  fi
+  # Warm Git with the same PATH that inventory uses: a cold macOS /usr/bin/git
+  # shim can exceed the fixed 2 s inspection timeout, also under Node.
+  # Temporary until #618 lands.
+  path=$PWD/runtime:/usr/bin:/bin
+  PATH=$path GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C repo -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty
+  check_worktree inventory --default-branch main --ownership none
+  if [ "$manager" = npm ]; then check_retire; fi
 done

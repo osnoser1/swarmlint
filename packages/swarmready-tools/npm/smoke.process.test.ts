@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,13 +18,29 @@ import { runCommand, runCommandAsync } from "../../../tools/git.ts";
 // smoke.sh guards every release. Run it against stub packages and check that
 // each wrong worktree answer fails it, so a broken binary cannot pass.
 type Answer = { stdout: string; status?: number; stderr?: string };
-type Commands = { contract?: Answer; inventory?: Answer };
-// The native binary's answers, and those of dist/cli.js under Node.
-type Answers = { native?: Commands; node?: Commands };
+type Answers = {
+  contract?: Answer;
+  inventory?: Answer;
+  retire?: Answer;
+  fallback?: Answer;
+  fallbackInventory?: Answer;
+  fallbackRetire?: Answer;
+};
 
 const linux = "linux-x64-gnu";
 const darwin = "darwin-arm64";
 const ok = { stdout: '{"schema":1,"ok":true,"data":{},"error":null}' };
+const inventoryOk = { stdout: '{"schema":1,"ok":true,"data":[{"verdict":"keep"}],"error":null}' };
+const retireScript = '"/pkg/node_modules/@swarm-ax/swarmready-tools/dist/cli.js"';
+const retireKeep = (reason: string, next = "swarmready worktree inventory --json"): Answer => ({
+  stdout: JSON.stringify({
+    schema: 1,
+    ok: false,
+    data: [{ verdict: "keep", reason, next }],
+    error: { code: "WORKTREE_ACTION_REQUIRED" },
+  }),
+  status: 1,
+});
 const error = (code: string, status = 1) => ({
   stdout: `{"schema":1,"ok":false,"data":null,"error":{"code":"${code}"}}`,
   status,
@@ -29,33 +54,36 @@ function write(path: string, text: string, mode = 0o644) {
   chmodSync(path, mode);
 }
 
-function nativeShim({ contract = ok, inventory = ok }: Commands = {}) {
+function defaultRetire(simulated: string, mode: "native" | "fallback"): Answer {
+  if (simulated.startsWith("darwin-")) return retireKeep("platform-unsupported");
+  if (mode === "native") return retireKeep("runtime-unsupported", retireScript);
+  return retireKeep("retire-unavailable");
+}
+
+function nativeShim(answers: Answers, simulated: string) {
+  const contract = answers.contract ?? ok;
+  const inventory = answers.inventory ?? inventoryOk;
+  const retire = answers.retire ?? defaultRetire(simulated, "native");
   const answer = ({ stdout, status = 0, stderr = "" }: Answer) =>
     `printf '%s\\n' '${stdout}'; if [ -n '${stderr}' ]; then echo '${stderr}' >&2; fi; exit ${status}`;
   return [
     "#!/bin/sh",
+    // Only Linux runs worktree natively, and its native mode exposes no
+    // runtime: fail if the smoke put anything in runtime/ (#614).
+    'if [ "$1" = worktree ]; then',
+    '  for f in "${PATH%%:*}"/*; do',
+    '    if [ -e "$f" ] || [ -L "$f" ]; then',
+    `      echo '{"schema":1,"ok":false,"data":null,"error":{"code":"RUNTIME_ON_PATH"}}'; exit 1`,
+    "    fi",
+    "  done",
+    "fi",
     'case "$1 $2" in',
     `  "evidence schema") echo '{"name":"evidence"}' ;;`,
     `  "worktree contract") ${answer(contract)} ;;`,
     `  "worktree inventory") ${answer(inventory)} ;;`,
+    `  "worktree retire") ${answer(retire)} ;;`,
     "  *) exit 99 ;;",
     "esac",
-    "",
-  ].join("\n");
-}
-
-function fallbackCli({ contract = ok, inventory = ok }: Commands = {}) {
-  const answers = { contract, inventory };
-  return [
-    "const [tool, command] = process.argv.slice(2);",
-    `const answers = ${JSON.stringify(answers)};`,
-    'if (tool === "evidence" && command === "schema") console.log(\'{"name":"evidence"}\');',
-    'else if (tool === "worktree" && Object.hasOwn(answers, command)) {',
-    '  const { stdout, status = 0, stderr = "" } = answers[command];',
-    "  console.log(stdout);",
-    "  if (stderr) console.error(stderr);",
-    "  process.exitCode = status;",
-    "} else process.exitCode = 99;",
     "",
   ].join("\n");
 }
@@ -70,6 +98,26 @@ function launcherFor(dir: string, simulated: string) {
     write(maps, "7f0000000000-7f0000001000 r--p 00000000 00:00 0 /lib64/ld-linux-x86-64.so.2\n");
   }
   return launcher.replaceAll("/proc/self/maps", maps);
+}
+
+function fallbackCli(answers: Answers, simulated: string) {
+  const byCommand: Record<string, Answer> = {
+    contract: answers.fallback ?? ok,
+    inventory: answers.fallbackInventory ?? inventoryOk,
+    retire: answers.fallbackRetire ?? defaultRetire(simulated, "fallback"),
+  };
+  return [
+    "const [tool, command] = process.argv.slice(2);",
+    `const answers = ${JSON.stringify(byCommand)};`,
+    'if (tool === "evidence" && command === "schema") console.log(\'{"name":"evidence"}\');',
+    'else if (tool === "worktree" && Object.hasOwn(answers, command)) {',
+    "  const a = answers[command];",
+    "  console.log(a.stdout);",
+    "  if (a.stderr) console.error(a.stderr);",
+    "  process.exitCode = a.status ?? 0;",
+    "} else process.exitCode = 99;",
+    "",
+  ].join("\n");
 }
 
 function pack(dir: string, file: string, files: Record<string, [string, number?]>) {
@@ -89,19 +137,19 @@ type Case = {
   answers: Answers;
   // smoke.sh takes the target as an argument, and the launcher simulates it.
   target?: string;
+  runtime?: "node" | "bun";
   env?: string[];
   // The command that must fail, and its mode. Omit both for a passing case.
-  fails?: [mode: "native" | "fallback", command: "contract" | "inventory"];
+  fails?: [mode: "native" | "fallback", command: "contract" | "inventory" | "retire"];
 };
 
 async function runSmoke(
   root: string,
-  { name, answers, target: simulated = linux, env = [] }: Case,
+  { name, answers, target: simulated = linux, runtime = "node", env = [] }: Case,
 ) {
   const dir = join(root, name.replace(/\W+/gu, "-"));
   mkdirSync(join(dir, "assets"), { recursive: true });
   const version = "0.0.0-smoke";
-  const bin = launcherFor(dir, simulated);
   pack(dir, `swarm-ax-swarmready-tools-${version}.tgz`, {
     "package.json": [
       JSON.stringify({
@@ -112,16 +160,16 @@ async function runSmoke(
         exports: { "./evidence": "./dist/evidence/index.js" },
       }),
     ],
-    "bin/swarmready": [bin, 0o755],
-    "bin/swarmready-evidence": [bin, 0o755],
-    "dist/cli.js": [fallbackCli(answers.node)],
+    "bin/swarmready": [launcherFor(dir, simulated), 0o755],
+    "bin/swarmready-evidence": [launcherFor(dir, simulated), 0o755],
+    "dist/cli.js": [fallbackCli(answers, simulated)],
     "dist/evidence/index.js": ["export const createEvidenceStore = () => {};\n"],
   });
   pack(dir, `swarm-ax-swarmready-tools-${simulated}-${version}.tgz`, {
     "package.json": [JSON.stringify({ name: `@swarm-ax/swarmready-tools-${simulated}`, version })],
-    "bin/swarmready": [nativeShim(answers.native), 0o755],
+    "bin/swarmready": [nativeShim(answers, simulated), 0o755],
   });
-  return runCommandAsync("env", [...env, "sh", smoke, "npm", simulated, "node"], dir, {
+  return runCommandAsync("env", [...env, "sh", smoke, "npm", simulated, runtime], dir, {
     timeout: 120000,
   });
 }
@@ -150,46 +198,129 @@ void test("the release smoke fails every wrong worktree answer", async (t) => {
   process.env.npm_config_cache = join(root, "npm-cache");
   const discovery = error("WORKTREE_DISCOVERY");
   const noCode = { stdout: '{"schema":1,"ok":false,"error":{}}', status: 1 };
+  const fakeBunBin = join(root, "fake-bun");
+  mkdirSync(fakeBunBin);
+  symlinkSync(process.execPath, join(fakeBunBin, "bun"));
+  const bunEnv = ["PATH=" + fakeBunBin + ":" + (process.env.PATH ?? "")];
+  const canTestBun = !existsSync("/usr/bin/node") && !existsSync("/bin/node");
   const cases: Case[] = [
     { name: "good", answers: {} },
     { name: "good with hostile Git config", answers: {}, env: hostileGit(root) },
-    // On Linux the native binary answers worktree, even when Node would fail.
-    { name: "native inventory without Node", answers: { node: { inventory: discovery } } },
-    ...(
-      [
-        ["usage error", error("WORKTREE_USAGE", 2)],
-        ["stale gate index", error("WORKTREE_GATE_INDEX")],
-        ["build checkout read", error("COMMAND_FAILED")],
-        ["discovery failure", discovery],
-        ["unsupported platform", error("UNSUPPORTED_PLATFORM")],
-        ["error without a code", noCode],
-        ["ok with exit 1", { ...ok, status: 1 }],
-      ] as const
-    ).map(([name, inventory]): Case => ({
-      name: "inventory " + name,
-      answers: { native: { inventory } },
+    ...(canTestBun
+      ? [
+          { name: "bun fallback linux", answers: {}, runtime: "bun" as const, env: bunEnv },
+          {
+            name: "bun fallback darwin",
+            answers: {},
+            target: darwin,
+            runtime: "bun" as const,
+            env: bunEnv,
+          },
+        ]
+      : []),
+    {
+      name: "inventory usage error",
+      answers: { inventory: error("WORKTREE_USAGE", 2) },
       fails: ["native", "inventory"],
-    })),
+    },
+    {
+      name: "inventory stale gate index",
+      answers: { inventory: error("WORKTREE_GATE_INDEX") },
+      fails: ["native", "inventory"],
+    },
+    {
+      name: "inventory build checkout read",
+      answers: { inventory: error("COMMAND_FAILED") },
+      fails: ["native", "inventory"],
+    },
+    {
+      name: "inventory discovery failure",
+      answers: { inventory: discovery },
+      fails: ["native", "inventory"],
+    },
+    {
+      name: "inventory unsupported platform",
+      answers: { inventory: error("UNSUPPORTED_PLATFORM") },
+      fails: ["native", "inventory"],
+    },
+    {
+      name: "inventory error without a code",
+      answers: { inventory: noCode },
+      fails: ["native", "inventory"],
+    },
+    {
+      name: "inventory ok with exit 1",
+      answers: { inventory: { ...inventoryOk, status: 1 } },
+      fails: ["native", "inventory"],
+    },
+    {
+      name: "inventory ok with zero rows",
+      answers: { inventory: { stdout: '{"schema":1,"ok":true,"data":[],"error":null}' } },
+      fails: ["native", "inventory"],
+    },
+    {
+      name: "inventory ok with non-keep verdict",
+      answers: {
+        inventory: { stdout: '{"schema":1,"ok":true,"data":[{"verdict":"retired"}],"error":null}' },
+      },
+      fails: ["native", "inventory"],
+    },
+    {
+      name: "fallback inventory discovery failure",
+      answers: { fallbackInventory: discovery },
+      fails: ["fallback", "inventory"],
+    },
     {
       name: "contract ok with exit 1 and stderr",
-      answers: { native: { contract: { ...ok, status: 1, stderr: "noise" } } },
+      answers: { contract: { ...ok, status: 1, stderr: "noise" } },
       fails: ["native", "contract"],
     },
     {
       name: "contract ok with stderr",
-      answers: { native: { contract: { ...ok, stderr: "noise" } } },
+      answers: { contract: { ...ok, stderr: "noise" } },
       fails: ["native", "contract"],
     },
     {
       name: "fallback contract stale gate index",
-      answers: { node: { contract: error("WORKTREE_GATE_INDEX") } },
+      answers: { fallback: error("WORKTREE_GATE_INDEX") },
       fails: ["fallback", "contract"],
     },
-    // #614: on macOS Node answers worktree in native mode, without a notice.
+    {
+      name: "native retire COMMAND_FAILED with exit 1",
+      answers: { retire: error("COMMAND_FAILED") },
+      fails: ["native", "retire"],
+    },
+    {
+      name: "native retire wrong reason",
+      answers: { retire: retireKeep("retire-unavailable", retireScript) },
+      fails: ["native", "retire"],
+    },
+    {
+      name: "native retire missing package script in next",
+      answers: { retire: retireKeep("runtime-unsupported", "swarmready worktree inventory") },
+      fails: ["native", "retire"],
+    },
+    {
+      name: "native retire with stderr",
+      answers: { retire: { ...retireKeep("runtime-unsupported", retireScript), stderr: "noise" } },
+      fails: ["native", "retire"],
+    },
+    {
+      name: "fallback retire wrong reason",
+      answers: { fallbackRetire: retireKeep("runtime-unsupported") },
+      fails: ["fallback", "retire"],
+    },
+    // #614: in native mode on macOS, Node answers worktree without a notice,
+    // and retire takes its own route to Node. The native binary answers only
+    // the other commands.
     { name: "darwin good", answers: {}, target: darwin },
     {
       name: "darwin worktree without the native binary",
-      answers: { native: { contract: error("COMMAND_FAILED"), inventory: discovery } },
+      answers: {
+        contract: error("COMMAND_FAILED"),
+        inventory: discovery,
+        retire: error("COMMAND_FAILED"),
+      },
       target: darwin,
     },
     ...(
@@ -197,21 +328,34 @@ void test("the release smoke fails every wrong worktree answer", async (t) => {
         ["discovery failure", discovery],
         ["build checkout read", error("COMMAND_FAILED")],
         ["usage error", error("WORKTREE_USAGE", 2)],
+        ["stale gate index", error("WORKTREE_GATE_INDEX")],
         ["error without a code", noCode],
-        ["ok with exit 1", { ...ok, status: 1 }],
-        ["ok with stderr", { ...ok, stderr: "noise" }],
+        ["ok with exit 1", { ...inventoryOk, status: 1 }],
+        ["ok with stderr", { ...inventoryOk, stderr: "noise" }],
       ] as const
-    ).map(([name, inventory]): Case => ({
+    ).map(([name, fallbackInventory]): Case => ({
       name: "darwin Node inventory " + name,
-      answers: { node: { inventory } },
+      answers: { fallbackInventory },
       target: darwin,
       fails: ["native", "inventory"],
     })),
     {
       name: "darwin Node contract discovery failure",
-      answers: { node: { contract: discovery } },
+      answers: { fallback: discovery },
       target: darwin,
       fails: ["native", "contract"],
+    },
+    {
+      name: "darwin Node retire COMMAND_FAILED with exit 1",
+      answers: { fallbackRetire: error("COMMAND_FAILED") },
+      target: darwin,
+      fails: ["native", "retire"],
+    },
+    {
+      name: "darwin Node retire wrong reason",
+      answers: { fallbackRetire: retireKeep("retire-unavailable") },
+      target: darwin,
+      fails: ["native", "retire"],
     },
   ];
   const results = await Promise.all(
@@ -227,8 +371,10 @@ void test("the release smoke fails every wrong worktree answer", async (t) => {
     const [mode, command] = fails;
     assert.match(
       result.stderr,
-      new RegExp(`^${mode} worktree ${command}: expected ok, exit 0`, "mu"),
-      name,
+      command === "retire"
+        ? new RegExp(`^${mode} worktree retire \\([^)]+\\): expected `, "mu")
+        : new RegExp(`^${mode} worktree ${command}: expected ok, exit 0`, "mu"),
+      name + "\n" + result.stderr,
     );
   }
 });

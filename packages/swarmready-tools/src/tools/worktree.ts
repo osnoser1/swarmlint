@@ -1,19 +1,21 @@
 import { resolve } from "node:path";
 
-import { ToolError } from "../shared/output.ts";
+import { ToolError, ToolResult } from "../shared/output.ts";
+import { contract, rowsError, type ExitRow } from "../worktree/contract.ts";
 import { github } from "../worktree/forge.ts";
 import type { Options } from "../worktree/gate.ts";
 import { protectTransports } from "../worktree/git.ts";
 import { ignoredFlags, ignoredOption } from "../worktree/ignored-policy.ts";
-import { inventory, contract, checkIndex } from "../worktree/inventory.ts";
+import { inventory, checkIndex } from "../worktree/inventory.ts";
 import { hasUserinfo } from "../worktree/remote-url.ts";
+import { retire } from "../worktree/retire.ts";
 import { closeInherited } from "../worktree/supervise-process.ts";
 
 export const schema = {
   name: "worktree",
   description:
     "Read-only inventory. Missing policy keeps checkouts. Repeat protected refs and ignored paths (* spans /). Evidence wins. Use --github-repo for PRs and --trusted-remote for detached HEAD and worktree refs. Set --ownership to none or trusted JSON with repo, requiredSources, maxAgeMs and file or command (argv, {repo-dir}) plus timeoutMs. Keep secrets out of printed argv. --process-allowlist replaces defaults.",
-  commands: ["inventory", "contract"],
+  commands: ["inventory", "contract", "retire"],
   flags: [
     "--help",
     "--json",
@@ -113,6 +115,13 @@ export function parseOptions(args: string[]): Options {
 export async function run([command, ...args]: string[], json = true): Promise<unknown> {
   checkIndex();
   if (command === "contract" && !args.length) return contract();
+  if (command === "retire") {
+    // Checks platform and runtime only. This release never removes a checkout.
+    const row = retire(args, json);
+    const human = [row.verdict, row.reason, row.message, row.next].join(" ");
+    const exit: ExitRow = { reason: row.reason, next: row.next, message: row.message };
+    return new ToolResult([row], human, rowsError([exit]));
+  }
   if (command !== "inventory") usage();
   // Native spawn passes through caller descriptors. A stalled Git must never
   // keep a caller pipe open after the inventory command has returned.
@@ -120,7 +129,9 @@ export async function run([command, ...args]: string[], json = true): Promise<un
   const cleanup = protectTransports();
   try {
     const rows = await inventory(parseOptions(args));
-    if (json) return rows;
+    // Inventory exits 1 when a row needs action, such as recovery-required.
+    const error = rowsError(rows.map((row): ExitRow => ({ reason: row.reason, next: row.next })));
+    if (json || error !== null) return error === null ? rows : new ToolResult(rows, "", error);
     return rows.map((row) =>
       [row.verdict, row.id, row.reason, "ownership=" + row.ownership, row.next].join(" "),
     );

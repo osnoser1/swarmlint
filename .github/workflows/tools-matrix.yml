@@ -71,17 +71,21 @@ jobs:
           # so the native binaries run as they do from an installed package.
           rm -rf packages/swarmready-tools/src
           target=$(node -p 'process.platform+"-"+process.arch+(process.platform==="linux"?"-gnu":"")')
-          sh "$TOOLS/smoke.sh" npm "$target" "$RUNTIME"
-          if [[ $RUNTIME == node ]]; then sh "$TOOLS/smoke.sh" pnpm "$target" node; fi
+          failed=0
+          sh "$TOOLS/smoke.sh" npm "$target" "$RUNTIME" || failed=1
+          if [[ $RUNTIME == node ]]; then
+            sh "$TOOLS/smoke.sh" pnpm "$target" node || failed=1
+          fi
           if [[ $RUNNER_OS == Linux && $RUNTIME == bun ]]; then
             exe="assets/swarmready-tools-${target%-gnu}-musl"
             chmod +x "$exe"
-            "$exe" evidence schema
+            "$exe" evidence schema || failed=1
             status=0
             contract=$("$exe" worktree contract --json) || status=$?
             node -e 'let r; try { r = JSON.parse(process.argv[2]) } catch {}
               if (process.argv[1] !== "0" || r?.ok !== true) {
                 console.error(`musl worktree contract --json: expected ok and exit 0, got exit ${process.argv[1]}: ${process.argv[2]}`);
                 process.exit(1);
-              }' "$status" "$contract"
+              }' "$status" "$contract" || failed=1
           fi
+          exit "$failed"

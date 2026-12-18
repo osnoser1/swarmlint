@@ -71,6 +71,14 @@ void test(
         for (const path of ["SKILL.md", "references/maintenance.md", "references/recovery.md"])
           assert.ok(existsSync(join(skill, path)), path);
         evidenceSmoke(bin, project);
+        // The launcher runs retire under this Node.js, which keeps every checkout.
+        const retire = JSON.parse(run(bin, ["worktree", "retire", "--json"], project, 1)) as {
+          data: { reason: string }[];
+        };
+        assert.equal(
+          retire.data[0]?.reason,
+          process.platform === "linux" ? "retire-unavailable" : "platform-unsupported",
+        );
       });
     }
   },
