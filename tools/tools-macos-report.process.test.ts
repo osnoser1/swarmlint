@@ -145,7 +145,9 @@ await test("the main reporter files a cancelled execution timeout and reports co
     [
       {
         annotation_level: "failure",
-        message: "The hosted runner lost communication with the server.",
+        // GitHub names the runner after a colon.
+        message:
+          "The hosted runner: GitHub Actions 15 lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.",
       },
     ],
   ]);

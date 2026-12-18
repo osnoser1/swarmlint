@@ -62,7 +62,7 @@ function requireMacOS(pages: JobPages) {
 
 const issueTitle = "macOS tools validation failed on main";
 const runnerFailureMessage =
-  /^(?:The job was not acquired by Runner\b|The (?:self-hosted |hosted )?runner (?:has )?(?:lost communication|lost connection|stopped communicating) with (?:the server|GitHub)\b|The runner has received a shutdown signal\b)/iu;
+  /^(?:The job was not acquired by Runner\b|The (?:self-hosted |hosted )?runner(?:: [^\r\n]{1,256}?)? (?:has )?(?:lost communication|lost connection|stopped communicating) with (?:the server|GitHub)\b|The runner has received a shutdown signal\b)/iu;
 
 function environment(name: string) {
   const value = process.env[name];
