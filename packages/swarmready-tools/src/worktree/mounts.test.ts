@@ -1423,3 +1423,57 @@ void test("WL-process-unknown-mount-namespace chrooted foreign reader never coun
     assert.equal(view.complete, false, peer);
   }
 });
+
+void test("WL-process-unknown-mount-namespace non-ENOENT error on snapshot re-read keeps (#630)", () => {
+  // Reader pA of mnt:[2] returns a stale table lacking the bind on the first
+  // mountinfo read, then its snapshot re-read fails with EIO (not ENOENT).
+  // The catch block must still set changed = true so the scan keeps.
+  const [pA, pB] =
+    self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let aMountReads = 0;
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc") return ["1", self, pA, pB];
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path === dA + "/mountinfo") {
+        aMountReads++;
+        if (aMountReads === 1) return rootMount;
+        if (aMountReads === 2) return fail("EIO");
+        return withBind;
+      }
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[2]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/cwd") return "/mnt/wt";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+      if (path === "/mnt/wt") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(m?.active === true || view.partial === true, "non-ENOENT snapshot re-read must keep");
+});

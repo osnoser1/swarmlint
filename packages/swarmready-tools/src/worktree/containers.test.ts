@@ -434,6 +434,263 @@ void test("WL-process-container-volume checks local bind devices and runtime dat
   await assert.rejects(containerMounts([socket]));
 });
 
+void test("WL-process-container-mount volume after bind and bind after volume retain all mounts (#630)", async (t) => {
+  // Pins S4 (ignoring a volume once sources.size > 0) and S5 (breaking after a
+  // volume), plus continuing past tmpfs before later mounts.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const unrelated = join(root, "unrelated");
+  const target = join(root, "target");
+  const dataRoot = join(root, "docker-data");
+  mkdirSync(unrelated);
+  mkdirSync(target);
+  mkdirSync(dataRoot);
+
+  // S4: unrelated bind listed before a volume backed by target.
+  const s4Sock = join(root, "s4.sock");
+  const s4Server = createServer((req, res) => {
+    const data: Record<string, unknown> = {
+      "/containers/json": [{ Id: "c1" }],
+      "/containers/c1/json": {
+        Mounts: [
+          { Type: "bind", Source: unrelated },
+          { Type: "volume", Name: "vol", Source: "/unreadable" },
+        ],
+      },
+      "/volumes/vol": { Driver: "local", Options: null },
+      "/info": { DockerRootDir: target },
+    };
+    res.end(JSON.stringify(data[req.url ?? ""]));
+  });
+
+  // S5: tmpfs and volume listed before a bind to target.
+  const s5Sock = join(root, "s5.sock");
+  const s5Server = createServer((req, res) => {
+    const data: Record<string, unknown> = {
+      "/containers/json": [{ Id: "c1" }],
+      "/containers/c1/json": {
+        Mounts: [
+          { Type: "tmpfs" },
+          { Type: "volume", Name: "cache", Source: "/unreadable" },
+          { Type: "bind", Source: target },
+        ],
+      },
+      "/volumes/cache": { Driver: "local", Options: null },
+      "/info": { DockerRootDir: dataRoot },
+    };
+    res.end(JSON.stringify(data[req.url ?? ""]));
+  });
+
+  t.after(() => {
+    s4Server.close();
+    s5Server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  s4Server.listen(s4Sock);
+  s5Server.listen(s5Sock);
+  await Promise.all([once(s4Server, "listening"), once(s5Server, "listening")]);
+
+  const { containerMounts } = await import("./containers.ts");
+  const s4Mounts = await containerMounts([s4Sock]);
+  assert.equal(s4Mounts(target), true, "S4: volume after bind must be retained");
+  assert.equal(s4Mounts(unrelated), true, "S4: initial bind must be retained");
+
+  const s5Mounts = await containerMounts([s5Sock]);
+  assert.equal(s5Mounts(target), true, "S5: bind after tmpfs and volume must be retained");
+  assert.equal(s5Mounts(dataRoot), true, "S5: volume before bind must be retained");
+});
+
+void test("WL-process-container-mount empty Mounts does not stop later containers (#630)", async (t) => {
+  // Pins S14 (breaking on a container with Mounts: [] before a container that
+  // binds the checkout) and retaining earlier containers alongside later ones.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const targetA = join(root, "target-a");
+  const targetB = join(root, "target-b");
+  mkdirSync(targetA);
+  mkdirSync(targetB);
+  const socket = join(root, "docker.sock");
+  const server = createServer((req, res) => {
+    const data: Record<string, unknown> = {
+      "/containers/json": [{ Id: "first" }, { Id: "empty" }, { Id: "binder" }],
+      "/containers/first/json": { Mounts: [{ Type: "bind", Source: targetA }] },
+      "/containers/empty/json": { Mounts: [] },
+      "/containers/binder/json": { Mounts: [{ Type: "bind", Source: targetB }] },
+    };
+    res.end(JSON.stringify(data[req.url ?? ""]));
+  });
+  t.after(() => {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  server.listen(socket);
+  await once(server, "listening");
+
+  const { containerMounts } = await import("./containers.ts");
+  const mounts = await containerMounts([socket]);
+  assert.equal(mounts(targetA), true, "earlier container bind must be retained");
+  assert.equal(mounts(targetB), true, "S14: container after empty Mounts must be inspected");
+});
+
+void test("WL-process-container-query-failed fails closed on invalid socket paths, non-array lists, missing Mounts, and unknown mount types (#630)", async (t) => {
+  // Pins socket path validation, non-array /containers/json, S7 (missing or
+  // non-array Mounts), and S9 (unknown mount.Type).
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const unrelated = join(root, "unrelated");
+  mkdirSync(unrelated);
+  let containersPayload: unknown = [];
+  let secondInspectPayload: unknown = { Mounts: [] };
+  const socket = join(root, "docker.sock");
+  const server = createServer((req, res) => {
+    if (req.url === "/containers/json") {
+      res.end(JSON.stringify(containersPayload));
+      return;
+    }
+    if (req.url === "/containers/good/json") {
+      res.end(JSON.stringify({ Mounts: [{ Type: "bind", Source: unrelated }] }));
+      return;
+    }
+    if (req.url === "/containers/bad/json") {
+      res.end(JSON.stringify(secondInspectPayload));
+      return;
+    }
+    res.statusCode = 500;
+    res.end("[]");
+  });
+  t.after(() => {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  server.listen(socket);
+  await once(server, "listening");
+
+  const { containerMounts } = await import("./containers.ts");
+
+  // Socket path validation: relative path and >107-byte path reject; 107-byte ENOENT path resolves.
+  await assert.rejects(containerMounts(["relative.sock"]), /Invalid runtime socket/u);
+  const maxLenPath = join(root, "a".repeat(107 - Buffer.byteLength(root) - 1));
+  assert.equal(Buffer.byteLength(maxLenPath), 107);
+  await containerMounts([maxLenPath]);
+  await assert.rejects(containerMounts([maxLenPath + "x"]), /Invalid runtime socket/u);
+
+  // Non-array /containers/json (including iterable empty string "") must fail closed.
+  for (const payload of ["", {}]) {
+    containersPayload = payload;
+    await assert.rejects(
+      containerMounts([socket]),
+      /container runtime socket .*: missing container list/u,
+    );
+  }
+
+  // S7: missing or non-array Mounts (including iterable "") on a later container must fail closed.
+  containersPayload = [{ Id: "good" }, { Id: "bad" }];
+  for (const payload of [{}, { Mounts: null }, { Mounts: "" }]) {
+    secondInspectPayload = payload;
+    await assert.rejects(
+      containerMounts([socket]),
+      /container runtime socket .*: missing mount list/u,
+    );
+  }
+
+  // S9: unknown mount.Type after a valid bind must fail closed.
+  secondInspectPayload = {
+    Mounts: [
+      { Type: "bind", Source: unrelated },
+      { Type: "image", Source: unrelated },
+    ],
+  };
+  await assert.rejects(
+    containerMounts([socket]),
+    /container runtime socket .*: unknown mount type/u,
+  );
+
+  // Later container inspect query error after an earlier container returned mounts must fail closed.
+  containersPayload = [{ Id: "good" }, { Id: "err500" }];
+  await assert.rejects(containerMounts([socket]), /HTTP status 500/u);
+});
+
+void test("WL-process-container-query-failed later socket errors fail closed after an earlier socket returned mounts (#630)", async (t) => {
+  // Pins S16 (swallowing a query error on a later socket once sources.size > 0)
+  // and S17 (swallowing a non-ENOENT lstat error on a later socket once
+  // sources.size > 0), plus retaining mounts across two live sockets.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const targetA = join(root, "target-a");
+  const targetB = join(root, "target-b");
+  mkdirSync(targetA);
+  mkdirSync(targetB);
+
+  const goodSock = join(root, "good.sock");
+  const goodServer = createServer((req, res) =>
+    res.end(
+      JSON.stringify(
+        req.url === "/containers/json"
+          ? [{ Id: "c1" }]
+          : { Mounts: [{ Type: "bind", Source: targetA }] },
+      ),
+    ),
+  );
+  const secondSock = join(root, "second.sock");
+  const secondServer = createServer((req, res) =>
+    res.end(
+      JSON.stringify(
+        req.url === "/containers/json"
+          ? [{ Id: "c2" }]
+          : { Mounts: [{ Type: "bind", Source: targetB }] },
+      ),
+    ),
+  );
+  const errSock = join(root, "err500.sock");
+  const errServer = createServer((_req, res) => {
+    res.statusCode = 500;
+    res.end("[]");
+  });
+
+  const live = join(root, "live.sock");
+  const stale = join(root, "stale.sock");
+  const netSrv = createNetServer();
+  netSrv.listen(live);
+  await once(netSrv, "listening");
+  linkSync(live, stale);
+  netSrv.close();
+  await once(netSrv, "close");
+
+  t.after(() => {
+    goodServer.close();
+    secondServer.close();
+    errServer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  goodServer.listen(goodSock);
+  secondServer.listen(secondSock);
+  errServer.listen(errSock);
+  await Promise.all([
+    once(goodServer, "listening"),
+    once(secondServer, "listening"),
+    once(errServer, "listening"),
+  ]);
+
+  const { containerMounts } = await import("./containers.ts");
+
+  // Multi-socket accumulation retains mounts from both sockets.
+  const both = await containerMounts([goodSock, secondSock]);
+  assert.equal(both(targetA), true, "first socket bind must be retained");
+  assert.equal(both(targetB), true, "second socket bind must be retained");
+
+  // S16: later socket query failure (ECONNREFUSED and HTTP 500) must reject.
+  await assert.rejects(containerMounts([goodSock, stale]), (error: NodeJS.ErrnoException) => {
+    assert.equal(error.code, "ECONNREFUSED");
+    return true;
+  });
+  await assert.rejects(containerMounts([goodSock, errSock]), /HTTP status 500/u);
+
+  // S17: later socket non-ENOENT lstat error (ENOTDIR) must reject.
+  await assert.rejects(
+    containerMounts([goodSock, goodSock + "/child"]),
+    (error: NodeJS.ErrnoException) => {
+      assert.equal(error.code, "ENOTDIR");
+      return true;
+    },
+  );
+});
+
 void test(
   "WL-process-container-query-failed the supervised scan bounds a silent socket",
   { skip: process.platform !== "linux" },
