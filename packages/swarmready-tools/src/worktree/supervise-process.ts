@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readlinkSync,
   readSync,
   readdirSync,
   rmSync,
@@ -13,6 +14,7 @@ import { join } from "node:path";
 
 import type { ResolvedProgram } from "./git-program.ts";
 import { launchObserver, protectTransports } from "./git.ts";
+import { activeWitness, type HelperWitnessLaunch } from "./witness-context.ts";
 
 const limit = 16 * 1024 * 1024;
 
@@ -59,12 +61,17 @@ function contents(fd: number): Buffer | undefined {
 
 // Accept only a complete result and a successful exit within one deadline.
 // A blocked child can retain stdout after SIGKILL. Release it without waiting.
-export function superviseProcess(
+export async function superviseProcess(
   executable: ResolvedProgram,
   args: string[],
   timeout = 2000,
   native = process.argv[0] === "scriptc",
-  { input, rejectStderr = false }: { input?: Buffer; rejectStderr?: boolean } = {},
+  {
+    input,
+    rejectStderr = false,
+    keepLockEnv = false,
+    witnessed = true,
+  }: { input?: Buffer; rejectStderr?: boolean; keepLockEnv?: boolean; witnessed?: boolean } = {},
 ): Promise<Buffer | undefined> {
   const deadline = performance.now() + timeout;
   // scriptc cannot release pipes on timeout or pass a file as stdin.
@@ -77,13 +84,27 @@ export function superviseProcess(
     (input && input.length > limit) ||
     performance.now() >= deadline
   )
-    return Promise.resolve(undefined);
+    return undefined;
+  const witness = witnessed ? activeWitness() : undefined;
+  let witnessLaunch: HelperWitnessLaunch | undefined;
+  if (witness !== undefined) {
+    const prepared = await witness.prepareHelper(witness.scope);
+    if (prepared.action === "blocked") return undefined;
+    if (prepared.action === "launch") {
+      witnessLaunch = prepared.launch;
+      if (performance.now() >= deadline) {
+        await witness.finishHelper(witness.scope, witnessLaunch.file, false, undefined);
+        return undefined;
+      }
+    }
+  }
   return new Promise<Buffer | undefined>((resolve) => {
     let file: number | undefined;
     let observer: ReturnType<typeof launchObserver> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let done = false;
     let exited = false;
+    let timedOut = false;
     let ended = native;
     let silent = !rejectStderr;
     let sent = input === undefined;
@@ -95,6 +116,7 @@ export function superviseProcess(
       done = true;
       clearTimeout(timer);
       const child = observer?.child;
+      const pid = child?.pid;
       child?.stdin?.destroy();
       child?.stdout?.destroy();
       child?.stderr?.destroy();
@@ -113,7 +135,15 @@ export function superviseProcess(
       } catch {
         result = undefined;
       }
-      resolve(performance.now() < deadline ? result : undefined);
+      const value = performance.now() < deadline ? result : undefined;
+      if (witness !== undefined && witnessLaunch !== undefined) {
+        void witness
+          .finishHelper(witness.scope, witnessLaunch.file, timedOut, pid)
+          .catch(() => undefined)
+          .then(() => resolve(value));
+        return;
+      }
+      resolve(value);
     }
     function complete() {
       if (exited && ended && silent && sent) finish(true);
@@ -128,6 +158,7 @@ export function superviseProcess(
         file ?? "pipe",
         input !== undefined,
         rejectStderr,
+        witnessLaunch === undefined ? undefined : { ...witnessLaunch, keepLockEnv },
       );
     } catch {
       finish(false);
@@ -136,8 +167,14 @@ export function superviseProcess(
     const { child, stop } = observer;
     child.once("error", () => finish(false));
     const remaining = deadline - performance.now();
-    if (remaining <= 0) return finish(false);
-    timer = setTimeout(() => finish(false), remaining);
+    if (remaining <= 0) {
+      timedOut = true;
+      return finish(false);
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      finish(false);
+    }, remaining);
     child.once("exit", (code) => {
       if (done) return;
       exited = true;
@@ -188,6 +225,7 @@ export interface Descriptors {
   list: () => string[];
   flags: (fd: number) => string;
   close: (fd: number) => void;
+  target?: (fd: number) => string | undefined;
 }
 const procDescriptors: Descriptors = {
   list: () => readdirSync("/proc/self/fd"),
@@ -195,13 +233,24 @@ const procDescriptors: Descriptors = {
   close: (fd) => {
     closeSync(fd);
   },
+  target: (fd) => {
+    try {
+      return readlinkSync("/proc/self/fd/" + fd);
+    } catch {
+      return undefined;
+    }
+  },
 };
 // O_CLOEXEC in the octal flags of /proc/self/fdinfo.
 const closeOnExec = 0o2000000;
 // Both runtimes can pass through descriptors inherited by the parent.
 // On Linux, close these above stderr before decoding the scan request.
-// Leave the runtime's own close-on-exec descriptors alone.
-export function closeInherited(fds: Descriptors = procDescriptors): void {
+// Leave the runtime's own close-on-exec descriptors and the active stall
+// witness lock descriptor alone.
+export function closeInherited(fds: Descriptors = procDescriptors, keepPath?: string): void {
+  const keep = keepPath ?? process.env.SWARMREADY_WITNESS_LOCK;
+  if (keepPath === undefined && process.env.SWARMREADY_WITNESS_LOCK !== undefined)
+    delete process.env.SWARMREADY_WITNESS_LOCK;
   if (process.platform !== "linux" && fds === procDescriptors) return;
   for (const name of fds.list()) {
     const fd = Number(name);
@@ -213,6 +262,9 @@ export function closeInherited(fds: Descriptors = procDescriptors): void {
       // The listing's own directory descriptor is already closed.
       continue;
     }
-    if (flags !== undefined && (Number.parseInt(flags, 8) & closeOnExec) === 0) fds.close(fd);
+    if (flags !== undefined && (Number.parseInt(flags, 8) & closeOnExec) === 0) {
+      if (keep !== undefined && fds.target?.(fd) === keep) continue;
+      fds.close(fd);
+    }
   }
 }

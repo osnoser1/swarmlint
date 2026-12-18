@@ -16,8 +16,17 @@ import {
 import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
 import { processObservation } from "./observation.ts";
 import { ownershipPass } from "./ownership.ts";
+import type { StallWitnessProvider } from "./platform.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
+import {
+  discoverWitnessScope,
+  inventoryStallWitness,
+  pathWitnessScope,
+  repoWitnessScope,
+  StalledWitnessError,
+} from "./stall-witness.ts";
+import { withoutWitnessContext } from "./witness-context.ts";
 
 export function checkIndex(runtime = process.argv[0], dir = import.meta.dirname + "/gates"): void {
   // Builds regenerate the static imports. Direct source runs can outlive a branch switch.
@@ -57,10 +66,13 @@ export async function gateVerdicts(contexts: Context[]): Promise<Map<Context, Ga
                 reason: failure.reason,
                 next: hasUserinfo(failure.next) ? "swarmready help worktree" : failure.next,
               });
-          } catch {
+          } catch (error) {
             decisions.set(context, {
               verdict: "keep",
-              reason: "inspection-incomplete",
+              reason:
+                error instanceof StalledWitnessError
+                  ? "inspection-timeout"
+                  : "inspection-incomplete",
               next: hasUserinfo(context.retry) ? "swarmready help worktree" : context.retry,
             });
           }
@@ -91,10 +103,38 @@ type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
 };
 
 export async function inventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
-  return withGitSelection<Verdict[]>(() => inspectInventory(options, runner));
+  const witness = options.stallWitness ?? inventoryStallWitness();
+  try {
+    return await witness.wrapHelper(pathWitnessScope(process.env.PATH ?? ""), () =>
+      withGitSelection<Verdict[]>(() => inspectInventory(options, runner, witness)),
+    );
+  } catch (error) {
+    if (error instanceof StalledWitnessError)
+      throw new ToolError(
+        "WORKTREE_DISCOVERY",
+        "Git selection blocked by stalled witness (" + error.diagnostic + "). Keep all checkouts.",
+        "Run command -v git and check each directory on PATH.",
+      );
+    throw error;
+  }
 }
 
-async function inspectInventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
+async function inspectInventory(
+  options: Options,
+  runner: GitInspection | undefined,
+  witness: StallWitnessProvider,
+): Promise<Verdict[]> {
+  // pathWitnessScope(PATH) applies only to withGitSelection's git lookup.
+  // Clear it immediately so discovery, ownership claim validation and repo
+  // gates never inherit PATH scope (F14 per-repo isolation).
+  return withoutWitnessContext(() => inspectInventoryBody(options, runner, witness));
+}
+
+async function inspectInventoryBody(
+  options: Options,
+  runner: GitInspection | undefined,
+  witness: StallWitnessProvider,
+): Promise<Verdict[]> {
   const program = gitProgram();
   const git: GitInspection =
     runner ?? ((cwd, args, ceiling) => inspectGit(requireProgram(program), cwd, args, ceiling));
@@ -106,69 +146,96 @@ async function inspectInventory(options: Options, runner?: GitInspection): Promi
   let common: string;
   let cwd: string;
   try {
-    entries = registrations(await discover("registrations"));
-    // Keep the original bytes. The identity lookup compares physical paths.
-    const output = await discover("common-dir");
-    if (output[output.length - 1] !== 10) throw new Error("Incomplete Git common directory");
-    common = await outside("real", utf8.decode(output.subarray(0, -1)));
-    cwd = await outside("real", options.cwd);
-  } catch {
+    ({ entries, common, cwd } = await witness.wrapHelper(discoverWitnessScope(repo), async () => {
+      const discoveredEntries = registrations(await discover("registrations"));
+      // Keep the original bytes. The identity lookup compares physical paths.
+      const output = await discover("common-dir");
+      if (output[output.length - 1] !== 10) throw new Error("Incomplete Git common directory");
+      const discoveredCommon = await outside("real", utf8.decode(output.subarray(0, -1)));
+      const discoveredCwd = await outside("real", options.cwd);
+      return { entries: discoveredEntries, common: discoveredCommon, cwd: discoveredCwd };
+    }));
+  } catch (error) {
+    const detail = error instanceof StalledWitnessError ? " (" + error.diagnostic + ")" : "";
     throw new ToolError(
       "WORKTREE_DISCOVERY",
-      "Could not read Git registrations. Keep all checkouts.",
+      "Could not read Git registrations" + detail + ". Keep all checkouts.",
       gitRepo + " worktree list --porcelain",
     );
   }
+  const repoScope = repoWitnessScope(common);
   const ownership = await ownershipPass(
     options,
     entries.find((entry) => entry.head)?.head.length ?? 0,
+    witness,
+    repoScope,
   );
-  const processes = processObservation(options.processes);
+  const processes = processObservation(options.processes, witness);
   const effective = { ...options, cwd };
-  if (program === undefined || !(await validPolicy(effective, git))) delete effective.defaultBranch;
   const retry = policyRetry(effective);
-  const lookup = (data: string[]) => lookupIdentities(data, program ?? null);
-  const { targets, shared, identities } = await resolveIdentities(
-    entries,
-    common,
-    gitRepo,
-    program === undefined ? lookup : (options.identityLookup ?? lookup),
-  );
-  const registeredPaths = [
-    ...entries.filter((e) => e.pathValid).map((e) => e.path),
-    ...targets.filter((t) => t !== undefined),
-  ];
-  const contexts = entries.map((entry, index): Context => ({
-    ownership,
-    processes,
-    entry,
-    options: effective,
-    common,
-    git: scoped(git, entry.path, targets[index]),
-    program,
-    target: targets[index],
-    sharedTarget: shared[index] === true,
-    candidate: identities[index]?.candidate,
-    identityNext: identities[index]?.next ?? gitRepo + " worktree list --porcelain",
-    registeredPaths,
-    gitRepo,
-    retry,
-  }));
-  const decisions = await gateVerdicts(contexts);
-  return contexts.map((context) => {
-    const { id, path, head, branch } = context.entry;
-    const decision = decisions.get(context);
-    const failure = decision?.verdict === "keep" ? decision : undefined;
-    const next = failure?.next ?? "swarmready worktree contract --json";
-    return {
-      id,
-      path,
-      head,
-      branch,
-      ownership: ownership.mode,
-      verdict: "keep",
-      reason: failure?.reason ?? "inspection-incomplete",
-      next: hasUserinfo(next) ? "swarmready help worktree" : next,
-    };
-  });
+  const safeRetry = hasUserinfo(retry) ? "swarmready help worktree" : retry;
+  try {
+    return await witness.wrapHelper(repoScope, async () => {
+      if (program === undefined || !(await validPolicy(effective, git)))
+        delete effective.defaultBranch;
+      const effectiveRetry = policyRetry(effective);
+      const lookup = (data: string[]) => lookupIdentities(data, program ?? null);
+      const { targets, shared, identities } = await resolveIdentities(
+        entries,
+        common,
+        gitRepo,
+        program === undefined ? lookup : (options.identityLookup ?? lookup),
+      );
+      const registeredPaths = [
+        ...entries.filter((e) => e.pathValid).map((e) => e.path),
+        ...targets.filter((t) => t !== undefined),
+      ];
+      const contexts = entries.map((entry, index): Context => ({
+        ownership,
+        processes,
+        entry,
+        options: effective,
+        common,
+        git: scoped(git, entry.path, targets[index]),
+        program,
+        target: targets[index],
+        sharedTarget: shared[index] === true,
+        candidate: identities[index]?.candidate,
+        identityNext: identities[index]?.next ?? gitRepo + " worktree list --porcelain",
+        registeredPaths,
+        gitRepo,
+        retry: effectiveRetry,
+      }));
+      const decisions = await gateVerdicts(contexts);
+      return contexts.map((context) => {
+        const { id, path, head, branch } = context.entry;
+        const decision = decisions.get(context);
+        const failure = decision?.verdict === "keep" ? decision : undefined;
+        const next = failure?.next ?? "swarmready worktree contract --json";
+        return {
+          id,
+          path,
+          head,
+          branch,
+          ownership: ownership.mode,
+          verdict: "keep",
+          reason: failure?.reason ?? "inspection-incomplete",
+          next: hasUserinfo(next) ? "swarmready help worktree" : next,
+        };
+      });
+    });
+  } catch (error) {
+    if (error instanceof StalledWitnessError)
+      return entries.map(({ id, path, head, branch }) => ({
+        id,
+        path,
+        head,
+        branch,
+        ownership: ownership.mode,
+        verdict: "keep",
+        reason: "inspection-timeout",
+        next: safeRetry,
+      }));
+    throw error;
+  }
 }

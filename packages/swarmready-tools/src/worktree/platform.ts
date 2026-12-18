@@ -1,5 +1,10 @@
+import { createLinuxAdmissionProvider } from "./admission.ts";
 import type { Table } from "./mounts.ts";
 import type { View } from "./observation.ts";
+import { createLinuxStallWitness } from "./stall-witness.ts";
+import { noopStallWitness } from "./witness-context.ts";
+
+export { noopStallWitness };
 
 // Platform seams for worktree retire. Retirement reaches a provider only
 // through these interfaces, so a macOS provider can plug in later without
@@ -59,21 +64,19 @@ export interface PlatformSeams {
   readonly stallWitness: Seam<StallWitnessProvider>;
 }
 
-// Inventory uses this witness where flock is unavailable, including macOS.
-export const noopStallWitness: StallWitnessProvider = {
-  probeStalled: () => Promise.resolve("clear"),
-  wrapHelper: (_scope, run) => run(),
-  handleTimeout: () => Promise.resolve(),
-  gcStaleActive: () => Promise.resolve(),
-};
-
 // Linux providers land with their retire slices: admission and the stall
-// witness first, then the process and mount provider. Until then retire keeps
-// every checkout with retire-unavailable. Other platforms keep with
-// platform-unsupported.
+// witness in S2, then the process and mount provider in S4. Until processMount
+// lands and retire is wired in S5, retire keeps every checkout with
+// retire-unavailable. Other platforms keep with platform-unsupported.
 export function platformSeams(platform: NodeJS.Platform = process.platform): PlatformSeams {
-  const reason: SeamReason = platform === "linux" ? "retire-unavailable" : "platform-unsupported";
-  const missing = { supported: false, reason } as const;
+  if (platform === "linux")
+    return {
+      platform,
+      admission: { supported: true, provider: createLinuxAdmissionProvider() },
+      processMount: { supported: false, reason: "retire-unavailable" },
+      stallWitness: { supported: true, provider: createLinuxStallWitness() },
+    };
+  const missing = { supported: false, reason: "platform-unsupported" } as const;
   return { platform, admission: missing, processMount: missing, stallWitness: missing };
 }
 
