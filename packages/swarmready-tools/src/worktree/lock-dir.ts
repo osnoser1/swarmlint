@@ -7,6 +7,7 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  type BigIntStats,
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
@@ -171,23 +172,46 @@ export function verifyLockDirectory(
         detail: "Lock directory " + dir + " does not exist.",
         next: "mkdir -p -m 0700 " + shellQuote(dir),
       };
-    if (
-      code === "ELOOP" ||
-      (code === "ENOTDIR" && lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink() === true)
-    )
+    if (code === "ELOOP")
       return {
         ok: false,
         code: "symlink",
         detail: "Lock directory " + dir + " must not be a symlink.",
         next: localStateNext,
       };
-    if (code === "ENOTDIR")
+    if (code === "ENOTDIR") {
+      try {
+        if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink() === true)
+          return {
+            ok: false,
+            code: "symlink",
+            detail: "Lock directory " + dir + " must not be a symlink.",
+            next: localStateNext,
+          };
+      } catch (statError) {
+        const statCode = (statError as NodeJS.ErrnoException).code;
+        if (statCode === "ELOOP")
+          return {
+            ok: false,
+            code: "symlink",
+            detail: "Lock directory " + dir + " must not be a symlink.",
+            next: localStateNext,
+          };
+        if (statCode !== "ENOTDIR")
+          return {
+            ok: false,
+            code: "unreadable",
+            detail: "Cannot stat lock directory " + dir + ".",
+            next: localStateNext,
+          };
+      }
       return {
         ok: false,
         code: "not-directory",
         detail: "Lock path " + dir + " is not a directory.",
         next: localStateNext,
       };
+    }
     return {
       ok: false,
       code: "unreadable",
@@ -196,9 +220,10 @@ export function verifyLockDirectory(
     };
   }
   try {
-    const opened = fstatSync(fd, { bigint: true });
-    let listed: ReturnType<typeof lstatSync>;
+    let opened: BigIntStats;
+    let listed: BigIntStats;
     try {
+      opened = fstatSync(fd, { bigint: true });
       listed = lstatSync(dir, { bigint: true });
     } catch {
       return {
@@ -220,7 +245,12 @@ export function verifyLockDirectory(
         detail: "Lock directory " + dir + " changed during verification.",
         next: localStateNext,
       };
-    const uid = (options.euid ?? currentUid)();
+    let uid: number | undefined;
+    try {
+      uid = (options.euid ?? currentUid)();
+    } catch {
+      uid = undefined;
+    }
     if (uid === undefined || opened.uid !== BigInt(uid))
       return {
         ok: false,
@@ -317,7 +347,11 @@ export function verifyLockDirectory(
       };
     return { ok: true, canonical, fsType: mount.type };
   } finally {
-    closeSync(fd);
+    try {
+      closeSync(fd);
+    } catch {
+      // Ignore descriptor close errors during verification cleanup.
+    }
   }
 }
 
