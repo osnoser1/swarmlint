@@ -12,8 +12,9 @@ import {
   ToolError,
   writeRecord,
 } from "../shared/index.ts";
-import { addUsage, fold, PRODUCER, save, snapshot, threshold } from "./accounting.ts";
+import { addUsage, fold, journaled, PRODUCER, save, snapshot, threshold } from "./accounting.ts";
 import { collector, protections, shard } from "./gc.ts";
+import { markPruned, readImport } from "./import-index.ts";
 import type { Hooks } from "./ingest.ts";
 import { checkDir, discard, flush, present, refuse, repoDir, subdir, validKey } from "./layout.ts";
 import { day } from "./links.ts";
@@ -179,7 +180,7 @@ export async function maintain(
   );
   let resolution: import("./retention.ts").Resolution = { updates: new Map(), deferred: new Set() };
   const states = new Map<string, Cache>();
-  const gc = collector(base, r, hooks.checkpoint);
+  const gc = collector(base, r, hooks.checkpoint, now);
   function issue(path: string, error: unknown) {
     r.issues.push(issueFor(path, error));
   }
@@ -206,6 +207,7 @@ export async function maintain(
       "blobs",
       "blobs/sha256",
       "idempotency",
+      "import",
       "links/change-request",
       "status-deltas",
       "diagnostics",
@@ -379,7 +381,7 @@ export async function maintain(
         } else if (
           receipt?.state === "pending" &&
           !ownerAlive(receipt.owner) &&
-          ["put", "withDurableRun"].includes(receipt.command) &&
+          ["put", "withDurableRun", "import"].includes(receipt.command) &&
           applied &&
           !unsafe
         ) {
@@ -503,6 +505,27 @@ export async function maintain(
       } catch (error) {
         issue(path, error);
         rebuilt.invalid = (rebuilt.invalid ?? 0) + 1;
+      }
+    }
+    // Reconcile marks an import whose run left the store outside a finished prune.
+    if (!prune && !eviction) {
+      const gone = journaled(base);
+      for (const file of entries(join(base, "import"), /^[a-f0-9]{64}\.json$/u, r.issues)) {
+        if (Date.now() >= end) {
+          r.hasMore = true;
+          break;
+        }
+        const digest = file.slice(0, -".json".length);
+        try {
+          const found = readImport(base, digest);
+          if (!found || found.prunedAt !== undefined || gone(found.runId)) continue;
+          // A damaged run still holds its directory; only a missing one was removed.
+          if (present(join(base, "runs", found.runId))) continue;
+          if (applied) markPruned(base, digest, found.runId, new Date(now).toISOString());
+          r.repairedPointers++;
+        } catch (error) {
+          issue(join(base, "import", file), error);
+        }
       }
     }
     if (applied && rebuilt.invalid !== 0) save(base, { ...s, invalid: rebuilt.invalid ?? 0 });

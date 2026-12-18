@@ -153,6 +153,8 @@ export interface RepoEvidenceStore {
   putFiles(options: PutOptions, paths: string[]): Promise<CommittedRun>;
   /** Plan, or with `apply: true` publish, one run per entry from existing evidence. */
   import(options: ImportOptions): Promise<ImportReport>;
+  /** Where each imported source stands, read from the durable import index. */
+  findImports(sourceDigests: readonly string[]): Promise<ImportStatus[]>;
 }
 
 export interface ImportEntry {
@@ -189,7 +191,11 @@ export interface ImportOptions {
 export interface ImportPlanEntry {
   index: number;
   sourceDigest: string;
-  action: "import" | "skip-duplicate" | "reject";
+  /**
+   * `skip-duplicate`: the source's run is in the store. `skip-pruned`: it was
+   * imported and retention has since pruned it, so it is never imported again.
+   */
+  action: "import" | "skip-duplicate" | "skip-pruned" | "reject";
   /** For an import, the bounded creation time the run keeps. */
   createdAt?: string;
   /** For an import, the scheduled expiry at plan time, or null when indefinite. */
@@ -198,9 +204,23 @@ export interface ImportPlanEntry {
   prunable?: boolean;
   /** The run this import published, or the run that already holds the source. */
   runId?: string;
+  /** For a skip, whether that run is still in the store. */
+  present?: boolean;
+  /** For `skip-pruned`, when prune removed the run, if the index recorded it. */
+  prunedAt?: string;
   code?: string;
   reason?: string;
   nextAction?: string;
+}
+
+export interface ImportStatus {
+  digest: string;
+  /** The run that imported this source, or null when it was never imported. */
+  runId: string | null;
+  /** True while that run is in the store. */
+  present: boolean;
+  /** When prune removed the run, once it has. */
+  prunedAt?: string;
 }
 
 export interface ImportReport {

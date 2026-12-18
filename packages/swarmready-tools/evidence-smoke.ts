@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { runCommand } from "../../tools/git.ts";
 import { assertInside } from "../../tools/path-identity.ts";
-import type { CommittedRun, ImportReport } from "./src/evidence/index.ts";
+import type { CommittedRun, ImportReport, ImportStatus } from "./src/evidence/index.ts";
 
 // Each call runs one evidence command with storeEnv and asserts the JSON envelope.
 function checker(bin: string, project: string, evidenceEnv: string[]) {
@@ -366,7 +366,9 @@ export function evidenceSmoke(bin: string, project: string): void {
       { sourceDigest: 5, links: "x" },
     ]),
   );
-  const imports = [...scope, "--root", legacy, "--entries", entries];
+  // A repo of its own: the shared one holds a damaged run, so prune there removes nothing.
+  const owned = ["--repo", "sample/imports"];
+  const imports = [...owned, "--root", legacy, "--entries", entries];
   const plan = check<ImportReport>("import", imports).data;
   assert.deepEqual(
     plan?.entries.map(({ action, prunable }) => [action, prunable]),
@@ -382,11 +384,38 @@ export function evidenceSmoke(bin: string, project: string): void {
   assert.equal(applied.changes, 1);
   const runId = applied.entries[0]?.runId ?? "";
   assert.ok(runId.startsWith("20200101T000000Z-"));
-  assert.equal(check("verify", [...scope, runId]).data?.valid, true);
+  assert.equal(check("verify", [...owned, runId]).data?.valid, true);
+  assert.deepEqual(
+    check<ImportReport>("import", [...imports, "--apply"]).data?.entries.map(
+      ({ action, runId: id, present }) => [action, id, present],
+    ),
+    [
+      ["skip-duplicate", runId, true],
+      ["reject", undefined, undefined],
+      ["reject", undefined, undefined],
+      ["reject", undefined, undefined],
+    ],
+  );
+  // The 2020 run is past retention. Once pruned, the durable index keeps it skipped.
+  assert.equal(check("prune", [...owned, "--apply", "--offline"]).data?.removedRuns, 1);
   assert.deepEqual(
     check<ImportReport>("import", [...imports, "--apply"]).data?.entries.map(
       ({ action }) => action,
     ),
-    ["skip-duplicate", "reject", "reject", "reject"],
+    ["skip-pruned", "reject", "reject", "reject"],
   );
+  const sources = check<ImportStatus[]>("list", [
+    ...owned,
+    "--source-digest",
+    "a".repeat(64) + "," + "b".repeat(64),
+  ]).data;
+  assert.ok(sources);
+  assert.deepEqual(
+    sources.map(({ runId: id, present }) => [id, present]),
+    [
+      [runId, false],
+      [null, false],
+    ],
+  );
+  assert.equal(typeof sources[0]?.prunedAt, "string");
 }

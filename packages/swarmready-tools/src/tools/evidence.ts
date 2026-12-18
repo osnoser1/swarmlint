@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 
 import { parse, schema, usage } from "../evidence/cli-args.ts";
-import { openMetrics, planLines, schedule, snippet } from "../evidence/cli-print.ts";
+import { importLines, openMetrics, planLines, schedule, snippet } from "../evidence/cli-print.ts";
 import { loadEvidenceConfig } from "../evidence/config.ts";
 import { MAX_MANIFEST_BYTES } from "../evidence/records.ts";
 import type {
@@ -117,7 +117,7 @@ export function run(args: string[]): Promise<unknown> {
 }
 
 async function execute(args: string[], options: EvidenceCliOptions): Promise<unknown> {
-  const { command, has, need, number, json, paths, runs } = parse(args);
+  const { command, has, need, number, json, paths, runs, digests } = parse(args);
   if (command === "schema") return schema;
   if (command === "init")
     return options.commandName === undefined ? snippet : display(snippet, options.commandName);
@@ -307,6 +307,10 @@ async function execute(args: string[], options: EvidenceCliOptions): Promise<unk
       );
     }
     case "list": {
+      if (digests.length) {
+        const found = await repo.findImports(digests);
+        return new ToolResult(found, importLines(found));
+      }
       const data = await repo.query({
         ...change,
         ...worktree,

@@ -1,19 +1,20 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { fingerprint, parseReceipt, ToolError } from "../shared/index.ts";
+import { ToolError } from "../shared/index.ts";
+import { importStatus } from "./import-index.ts";
 import { guard, importFiles, type Links } from "./ingest.ts";
 import { cancelled, refuse } from "./layout.ts";
 import { changeRequestId, usage } from "./links.ts";
 import { SHA } from "./payload.ts";
-import { directory, entries, live } from "./query.ts";
-import { RUN_ID } from "./reservation.ts";
+import { live } from "./query.ts";
 import { readCache, schedule } from "./retention.ts";
 import type {
   CommittedRun,
   ImportOptions,
   ImportPlanEntry,
   ImportReport,
+  ImportStatus,
   PutOptions,
   StoreConfig,
 } from "./types.ts";
@@ -100,20 +101,38 @@ function inside(path: string, root: string): boolean {
   return path === root || path.startsWith(root === "/" ? "/" : root + "/");
 }
 
-/** The run that already holds this source, through the import index or a completed receipt. */
-function existing(base: string, digest: string) {
-  for (const name of entries(directory(base, "links", "import", digest))) {
-    const id = name.slice(0, -".json".length);
-    if (name.endsWith(".json") && RUN_ID.test(id) && live(base, id))
-      return { runId: id, indexed: true, pruned: false };
-  }
-  const receipt = parseReceipt(
-    join(base, "idempotency", fingerprint("import:" + digest) + ".json"),
-  );
-  const runId = receipt?.state === "completed" ? field(receipt.data, "runId") : undefined;
-  if (receipt?.command !== "import" || typeof runId !== "string" || !RUN_ID.test(runId))
-    return undefined;
-  return { runId, indexed: false, pruned: !live(base, runId) };
+/** A skip row for a source the durable index already holds. */
+function skipped(
+  index: number,
+  sourceDigest: string,
+  status: ImportStatus,
+  reason: string,
+): ImportPlanEntry {
+  const runId = status.runId ?? "";
+  if (status.present)
+    return {
+      index,
+      sourceDigest,
+      action: "skip-duplicate",
+      runId,
+      present: true,
+      reason: reason || "Already imported as run " + runId + ".",
+    };
+  const when = status.prunedAt === undefined ? "" : " at " + status.prunedAt;
+  const why =
+    reason ||
+    "Imported as run " + runId + ", which prune removed" + when + "; it is not imported again.";
+  return status.prunedAt === undefined
+    ? { index, sourceDigest, action: "skip-pruned", runId, present: false, reason: why }
+    : {
+        index,
+        sourceDigest,
+        action: "skip-pruned",
+        runId,
+        present: false,
+        prunedAt: status.prunedAt,
+        reason: why,
+      };
 }
 
 /** Expiry from the same schedule prune uses, for a run with no pin yet. */
@@ -175,25 +194,16 @@ async function plan(batch: Batch, index: number, entry: unknown): Promise<Import
       "Pass the lowercase hex SHA-256 of the source record as sourceDigest.",
     );
   const sourceDigest = digest;
+  // The durable index answers first: a pruned source is never imported again.
+  const status = importStatus(base, digest);
   const first = seen.get(digest);
-  if (first !== undefined)
-    return {
-      index,
-      sourceDigest,
-      action: "skip-duplicate",
-      reason: "Duplicate of entry " + first + " in this import.",
-    };
-  const prior = existing(base, digest);
-  if (prior !== undefined && (!apply || prior.indexed || prior.pruned))
-    return {
-      index,
-      sourceDigest,
-      action: "skip-duplicate",
-      runId: prior.runId,
-      reason: prior.pruned
-        ? "Imported earlier as run " + prior.runId + ", which prune has since removed."
-        : "Already imported as run " + prior.runId + ".",
-    };
+  if (first !== undefined) {
+    const reason = "Duplicate of entry " + first + " in this import.";
+    return status.runId === null
+      ? { index, sourceDigest, action: "skip-duplicate", reason }
+      : skipped(index, sourceDigest, status, reason);
+  }
+  if (status.runId !== null) return skipped(index, sourceDigest, status, "");
   const createdAt = sourceTime(field(entry, "createdAt"), now);
   const producer = optional(field(entry, "producer"), "producer");
   const changeRequest = optional(field(entry, "changeRequest"), "changeRequest");
@@ -257,14 +267,15 @@ async function plan(batch: Batch, index: number, entry: unknown): Promise<Import
   const spec: ImportSpec = { sourceDigest, createdAt, links: linked };
   const run = await writer.publish(put, files, spec);
   seen.set(digest, index);
-  if (spec.replayed === true)
-    return {
+  if (spec.replayed === true) {
+    const found = importStatus(base, digest);
+    return skipped(
       index,
       sourceDigest,
-      action: "skip-duplicate",
-      runId: run.runId,
-      reason: "Already imported as run " + run.runId + ".",
-    };
+      found.runId === null ? { digest, runId: run.runId, present: live(base, run.runId) } : found,
+      "",
+    );
+  }
   batch.warnings.push(...run.warnings);
   return {
     index,
