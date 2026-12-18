@@ -190,8 +190,14 @@ export function superviseIdentity(
   git: GitProgram,
   source: string,
   data: string[],
+  timeout = inspectionTimeout,
 ): Promise<Buffer> {
-  return superviseNode(node, source, [Buffer.from(gitProgramPath(git)).toString("hex"), ...data]);
+  return superviseNode(
+    node,
+    source,
+    [Buffer.from(gitProgramPath(git)).toString("hex"), ...data],
+    timeout,
+  );
 }
 
 // This prelude runs in the supervised worker. Its caller decodes and checks

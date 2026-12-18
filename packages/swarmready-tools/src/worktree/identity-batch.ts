@@ -139,10 +139,14 @@ export function parseBatch(
   return { ok: false, open };
 }
 
-export async function lookupIdentities(data: string[], git: GitProgram | null): Promise<Transport> {
+export async function lookupIdentities(
+  data: string[],
+  git: GitProgram | null,
+  timeoutMs?: number,
+): Promise<Transport> {
   const node = nodeProgram();
   if (node !== undefined && git !== null) {
-    const result = await superviseIdentity(node, git, worker, data);
+    const result = await superviseIdentity(node, git, worker, data, timeoutMs);
     return {
       status: 0,
       signal: null,

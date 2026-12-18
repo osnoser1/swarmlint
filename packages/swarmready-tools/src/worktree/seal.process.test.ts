@@ -14,12 +14,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { execFileSync, withTestGit } from "../test/worktree-process.ts";
+import { childProcess, execFileSync, testGitPath, withTestGit } from "../test/worktree-process.ts";
 import { adminAdmissionKey, createLinuxAdmissionProvider, pathAdmissionKey } from "./admission.ts";
 import { parseGitIndex } from "./git-index.ts";
+import { withGitSelection } from "./git-program.ts";
 import {
   dispatchRecordPath,
   readDispatchRecord,
@@ -33,7 +34,7 @@ import { createLinuxProcessMountProvider } from "./process-mount.ts";
 import { buildRecoveryRecord, maxRecoveryRecordBytes } from "./recovery-record.ts";
 import { captureCheckoutPins } from "./recovery.ts";
 import { revalidateCandidates } from "./revalidation.ts";
-import { sealCandidate } from "./seal.ts";
+import { hashIndexSnapshot, sealCandidate, type SealCandidateResult } from "./seal.ts";
 import { createLinuxStallWitness } from "./stall-witness.ts";
 
 const baseEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -833,4 +834,1094 @@ void test("Matrix (Step 6): sealCandidate fails closed on unusable journalDir, u
     assert.equal(cleanSeal.ok, true);
     assert.equal(existsSync(cacheFile), false);
   });
+});
+
+function makePassForge(head: string, releasedAt: number, now: () => number) {
+  return {
+    repository: "owner/repo",
+    maxAgeMs: 60_000,
+    now,
+    lookup: (branch: string) => ({
+      complete: true,
+      observedAt: releasedAt + 200,
+      expiresAt: releasedAt + 60_000,
+      upstream: "present" as const,
+      pulls: [
+        {
+          number: 1,
+          repository: "owner/repo",
+          branch,
+          state: "merged" as const,
+          head,
+          labels: [],
+          labelsComplete: true,
+        },
+      ],
+    }),
+  };
+}
+
+function makeCleanProcMount(mountinfo: string) {
+  return createLinuxProcessMountProvider({
+    readMountinfo: () => mountinfo,
+    processSource: () => ({
+      paths: [],
+      complete: true,
+      partial: false,
+      match: () => ({ active: false, exposed: false }),
+    }),
+  });
+}
+
+void test("r1 Item 1 (BLOCKING data loss): real git worktree remove deletes modified skip-worktree file without warning, and sealCandidate must refuse non-sparse or materialized skip-worktree", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, cfgPath, git, witness } = makeFixture(t);
+
+  // Part A: Reproduce REAL `git worktree remove` (unforced) silently deleting a modified skip-worktree file
+  const wtDemo = join(root, "wt-skip-demo");
+  git(repo, "worktree", "add", "-b", "skip-demo", wtDemo);
+  git(wtDemo, "update-index", "--skip-worktree", "tracked.txt");
+  writeFileSync(join(wtDemo, "tracked.txt"), "UNCOMMITTED SKIP-WORKTREE DATA\n");
+  const rmOut = childProcess.spawnSync("git", ["worktree", "remove", wtDemo], {
+    cwd: repo,
+    env: baseEnv,
+    encoding: "utf8",
+  });
+  assert.equal(rmOut.status, 0, "unforced git worktree remove must succeed: " + rmOut.stderr);
+  assert.equal(rmOut.stderr.trim(), "", "unforced git worktree remove prints no warning");
+  assert.equal(existsSync(wtDemo), false, "modified skip-worktree file was silently deleted");
+
+  // Part B: Pass Step 5 cleanly on wtSeal, then mark tracked.txt skip-worktree and modify it
+  const wtSeal = join(root, "wt-skip-seal");
+  git(repo, "worktree", "add", "-b", "skip-seal", wtSeal);
+  const admin = realpathSync(git(wtSeal, "rev-parse", "--absolute-git-dir"));
+  agedTree(wtSeal);
+  agedTree(admin);
+
+  const pinned = await captureCheckoutPins(utf8PathBytes(wtSeal), utf8PathBytes(admin));
+  assert.equal(pinned.ok, true);
+  const admission = createLinuxAdmissionProvider({ lockDir });
+  const hold = await admission.acquire(
+    [pathAdmissionKey(common, wtSeal), adminAdmissionKey(common, admin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold);
+  t.after(() => admission.release(hold));
+
+  const releasedAt = Date.now() - 2000;
+  const now = () => releasedAt + 500;
+  const baseMount = "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+
+  const reval = await withTestGit(() =>
+    revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      releasedAt,
+      now,
+      stallWitness: witness,
+      forge: makePassForge(head, releasedAt, now),
+      processMount: makeCleanProcMount(baseMount),
+      expectedPinsByTarget: new Map([[wtSeal, pinned.pins]]),
+    }),
+  );
+  const cand = reval.candidates.find((c) => c.target === wtSeal);
+  assert.ok(cand !== undefined && cand.decision.verdict === "pass");
+  const sealPeerBaseline = reval.peerGitBaseline;
+  assert.ok(sealPeerBaseline !== undefined);
+
+  // Mark skip-worktree and modify tracked.txt (non-sparse worktree)
+  git(wtSeal, "update-index", "--skip-worktree", "tracked.txt");
+  writeFileSync(join(wtSeal, "tracked.txt"), "VALUABLE UNCOMMITTED WORK\n");
+
+  const nonSparseRes = await withTestGit(() =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: cand,
+      pins: pinned.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: reval.processScanObservedAt,
+      peerGitBaseline: sealPeerBaseline,
+      releasedAt,
+      admission,
+      hold,
+      processMount: makeCleanProcMount(baseMount),
+      journalDir,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    }),
+  );
+  assert.equal(nonSparseRes.ok, false, "sealCandidate must NOT ok on modified skip-worktree file");
+  assert.equal(nonSparseRes.reason, "hidden-index-edits");
+
+  // Part C: Real sparse checkout where out-of-cone skip-worktree file is absent -> ok; materialized -> rejected
+  mkdirSync(join(repo, "keep"), { recursive: true });
+  mkdirSync(join(repo, "omit"), { recursive: true });
+  writeFileSync(join(repo, "keep", "in.txt"), "in\n");
+  writeFileSync(join(repo, "omit", "out.txt"), "out\n");
+  git(repo, "add", "keep/in.txt", "omit/out.txt");
+  git(
+    repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=fixture@localhost",
+    "commit",
+    "-m",
+    "add sparse dirs",
+  );
+  const sparseHead = git(repo, "rev-parse", "HEAD");
+  const wtSparse = join(root, "wt-sparse");
+  git(repo, "worktree", "add", "--no-checkout", "-b", "sparse-b", wtSparse);
+  git(wtSparse, "sparse-checkout", "init", "--cone");
+  git(wtSparse, "sparse-checkout", "set", "keep");
+  git(wtSparse, "checkout");
+  const sparseAdmin = realpathSync(git(wtSparse, "rev-parse", "--absolute-git-dir"));
+  agedTree(wtSparse);
+  agedTree(sparseAdmin);
+
+  const sparsePins = await captureCheckoutPins(utf8PathBytes(wtSparse), utf8PathBytes(sparseAdmin));
+  assert.equal(sparsePins.ok, true);
+  const sparseHold = await admission.acquire(
+    [pathAdmissionKey(common, wtSparse), adminAdmissionKey(common, sparseAdmin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(sparseHold);
+  t.after(() => admission.release(sparseHold));
+
+  const sparseReval = await withTestGit(() =>
+    revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      releasedAt,
+      now,
+      stallWitness: witness,
+      forge: makePassForge(sparseHead, releasedAt, now),
+      processMount: makeCleanProcMount(baseMount),
+      expectedPinsByTarget: new Map([[wtSparse, sparsePins.pins]]),
+    }),
+  );
+  const sparseCand = sparseReval.candidates.find((c) => c.target === wtSparse);
+  assert.ok(sparseCand !== undefined && sparseCand.decision.verdict === "pass");
+  const sparsePeerBaseline = sparseReval.peerGitBaseline;
+  assert.ok(sparsePeerBaseline !== undefined);
+  assert.equal(existsSync(join(wtSparse, "omit", "out.txt")), false);
+
+  // Absent out-of-cone skip-worktree file -> seals cleanly
+  const sparseClean = await withTestGit(() =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: sparseCand,
+      pins: sparsePins.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: sparseReval.processScanObservedAt,
+      peerGitBaseline: sparsePeerBaseline,
+      releasedAt,
+      admission,
+      hold: sparseHold,
+      processMount: makeCleanProcMount(baseMount),
+      journalDir,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    }),
+  );
+  assert.equal(
+    sparseClean.ok,
+    true,
+    sparseClean.ok ? "" : sparseClean.reason + ":" + sparseClean.detail,
+  );
+  rmSync(sparseClean.dispatchPath, { force: true });
+
+  // Materialize out-of-cone skip-worktree file on disk after Step 5 -> must fail closed!
+  mkdirSync(join(wtSparse, "omit"), { recursive: true });
+  writeFileSync(join(wtSparse, "omit", "out.txt"), "MATERIALIZED\n");
+  const sparseMat = await withTestGit(() =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: sparseCand,
+      pins: sparsePins.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: sparseReval.processScanObservedAt,
+      peerGitBaseline: sparsePeerBaseline,
+      releasedAt,
+      admission,
+      hold: sparseHold,
+      processMount: makeCleanProcMount(baseMount),
+      journalDir,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    }),
+  );
+  assert.equal(sparseMat.ok, false, "materialized skip-worktree path must not seal ok");
+  assert.equal(sparseMat.reason, "hidden-index-edits");
+});
+
+void test("r1 Item 2 (BLOCKING false-pass): Step 6.2 rejects git add of an edit and git rm --cached + rm after Step 5", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, cfgPath, git, witness } = makeFixture(t);
+  const wtAdd = join(root, "wt-staged-add");
+  const wtRm = join(root, "wt-staged-rm");
+  git(repo, "worktree", "add", "-b", "staged-add", wtAdd);
+  git(repo, "worktree", "add", "-b", "staged-rm", wtRm);
+  const adminAdd = realpathSync(git(wtAdd, "rev-parse", "--absolute-git-dir"));
+  const adminRm = realpathSync(git(wtRm, "rev-parse", "--absolute-git-dir"));
+  agedTree(wtAdd);
+  agedTree(adminAdd);
+  agedTree(wtRm);
+  agedTree(adminRm);
+
+  const pinsAdd = await captureCheckoutPins(utf8PathBytes(wtAdd), utf8PathBytes(adminAdd));
+  const pinsRm = await captureCheckoutPins(utf8PathBytes(wtRm), utf8PathBytes(adminRm));
+  assert.equal(pinsAdd.ok, true);
+  assert.equal(pinsRm.ok, true);
+
+  const admission = createLinuxAdmissionProvider({ lockDir });
+  const holdAdd = await admission.acquire(
+    [pathAdmissionKey(common, wtAdd), adminAdmissionKey(common, adminAdd)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  const holdRm = await admission.acquire(
+    [pathAdmissionKey(common, wtRm), adminAdmissionKey(common, adminRm)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(holdAdd && holdRm);
+  t.after(async () => {
+    await admission.release(holdAdd);
+    await admission.release(holdRm);
+  });
+
+  const releasedAt = Date.now() - 2000;
+  const now = () => releasedAt + 500;
+  const baseMount = "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+
+  const reval = await withTestGit(() =>
+    revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      releasedAt,
+      now,
+      stallWitness: witness,
+      forge: makePassForge(head, releasedAt, now),
+      processMount: makeCleanProcMount(baseMount),
+      expectedPinsByTarget: new Map([
+        [wtAdd, pinsAdd.pins],
+        [wtRm, pinsRm.pins],
+      ]),
+    }),
+  );
+  const candAdd = reval.candidates.find((c) => c.target === wtAdd);
+  const candRm = reval.candidates.find((c) => c.target === wtRm);
+  assert.ok(candAdd !== undefined && candAdd.decision.verdict === "pass");
+  assert.ok(candRm !== undefined && candRm.decision.verdict === "pass");
+  const item2PeerBaseline = reval.peerGitBaseline;
+  assert.ok(item2PeerBaseline !== undefined);
+  const step5DigestAdd = hashIndexSnapshot(adminAdd);
+  assert.ok(step5DigestAdd !== undefined);
+
+  // Scenario 1: `git add` of an edit after Step 5
+  writeFileSync(join(wtAdd, "tracked.txt"), "staged edit after step 5\n");
+  git(wtAdd, "add", "tracked.txt");
+  const addRes = await withTestGit(() =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: candAdd,
+      pins: pinsAdd.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: reval.processScanObservedAt,
+      peerGitBaseline: item2PeerBaseline,
+      releasedAt,
+      admission,
+      hold: holdAdd,
+      processMount: makeCleanProcMount(baseMount),
+      journalDir,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    }),
+  );
+  assert.equal(addRes.ok, false, "staged edit via git add after Step 5 must fail seal");
+  assert.equal(addRes.reason, "tracked-edits");
+
+  // Scenario 1b: Revert content to HEAD but index bytes changed vs Step 5 snapshot -> caught by step5IndexDigest
+  writeFileSync(join(wtAdd, "tracked.txt"), "hello world\n");
+  git(wtAdd, "add", "tracked.txt");
+  const digestDriftRes = await withTestGit(() =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: candAdd,
+      pins: pinsAdd.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: reval.processScanObservedAt,
+      peerGitBaseline: item2PeerBaseline,
+      step5IndexDigest: step5DigestAdd,
+      releasedAt,
+      admission,
+      hold: holdAdd,
+      processMount: makeCleanProcMount(baseMount),
+      journalDir,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    }),
+  );
+  assert.equal(digestDriftRes.ok, false, "index mutation vs Step 5 digest must fail seal");
+  assert.equal(digestDriftRes.reason, "tracked-edits");
+
+  // Scenario 2: `git rm --cached` + `rm` after Step 5
+  git(wtRm, "rm", "--cached", "tracked.txt");
+  rmSync(join(wtRm, "tracked.txt"), { force: true });
+  const rmRes = await withTestGit(() =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: candRm,
+      pins: pinsRm.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: reval.processScanObservedAt,
+      peerGitBaseline: item2PeerBaseline,
+      releasedAt,
+      admission,
+      hold: holdRm,
+      processMount: makeCleanProcMount(baseMount),
+      journalDir,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    }),
+  );
+  assert.equal(rmRes.ok, false, "git rm --cached + rm after Step 5 must fail seal");
+  assert.equal(rmRes.reason, "tracked-edits");
+});
+
+void test("r1 Items 3 & 4: lookupIdentities and stalled helpers are bounded by D_seal and return inspection-timeout", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, cfgPath, git, witness } = makeFixture(t);
+  const realGit = await testGitPath();
+  assert.ok(realGit !== undefined);
+  const wt = join(root, "wt-timeout");
+  const peer = join(root, "wt-peer-timeout");
+  git(repo, "worktree", "add", "-b", "to-b", wt);
+  git(repo, "worktree", "add", "-b", "to-peer", peer);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  agedTree(wt);
+  agedTree(admin);
+
+  const pinned = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin));
+  assert.equal(pinned.ok, true);
+  const admission = createLinuxAdmissionProvider({ lockDir });
+  const hold = await admission.acquire(
+    [pathAdmissionKey(common, wt), adminAdmissionKey(common, admin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold);
+  t.after(() => admission.release(hold));
+
+  const releasedAt = Date.now() - 2000;
+  const now = () => releasedAt + 500;
+  const baseMount = "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+
+  const reval = await withTestGit(() =>
+    revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      releasedAt,
+      now,
+      stallWitness: witness,
+      forge: makePassForge(head, releasedAt, now),
+      processMount: makeCleanProcMount(baseMount),
+      expectedPinsByTarget: new Map([[wt, pinned.pins]]),
+    }),
+  );
+  const cand = reval.candidates.find((c) => c.target === wt);
+  assert.ok(cand !== undefined && cand.decision.verdict === "pass");
+  const item34PeerBaseline = reval.peerGitBaseline;
+  assert.ok(item34PeerBaseline !== undefined);
+
+  // Item 3: Stall identity-worker's `git --no-optional-locks rev-parse --absolute-git-dir` after peer drift
+  const peerGit = join(peer, ".git");
+  const origPeerGit = readFileSync(peerGit);
+  writeFileSync(peerGit, origPeerGit.toString("utf8").trim() + "\n\n");
+
+  const stallBin = join(root, "stall-id-bin");
+  mkdirSync(stallBin, { mode: 0o700 });
+  const stallGit = join(stallBin, "git");
+  writeFileSync(
+    stallGit,
+    `#!/bin/sh\ncase "$*" in\n  *"--no-optional-locks rev-parse --absolute-git-dir"*) sleep 5; exit 1 ;;\nesac\nexec ${JSON.stringify(realGit)} "$@"\n`,
+    { mode: 0o700 },
+  );
+
+  const savedPath = process.env.PATH;
+  process.env.PATH = stallBin + ":" + (savedPath ?? "");
+  let idElapsed = 0;
+  let idRes: Awaited<ReturnType<typeof sealCandidate>>;
+  try {
+    const start = performance.now();
+    idRes = await withGitSelection(() =>
+      sealCandidate({
+        candidateIndex: 0,
+        repo,
+        common,
+        candidate: cand,
+        pins: pinned.pins,
+        baselineMountTable: parseMounts(baseMount),
+        processScanObservedAt: reval.processScanObservedAt,
+        peerGitBaseline: item34PeerBaseline,
+        releasedAt,
+        admission,
+        hold,
+        processMount: makeCleanProcMount(baseMount),
+        journalDir,
+        userConfigPath: cfgPath,
+        sealBudgetMs: 300,
+        now,
+        retryCommand: "R",
+        recoveryCommand: "H",
+        exportCommand: "E",
+      }),
+    );
+    idElapsed = performance.now() - start;
+  } finally {
+    process.env.PATH = savedPath;
+  }
+  assert.equal(idRes.ok, false);
+  assert.equal(
+    idRes.reason,
+    "inspection-timeout",
+    "stalled lookupIdentities must report inspection-timeout",
+  );
+  assert.ok(
+    idElapsed < 1100,
+    `lookupIdentities must be bounded by D_seal (300ms), took ${Math.round(idElapsed)}ms`,
+  );
+
+  // Item 4: Stalled `worktree list` helper past D_seal must report inspection-timeout (not checkout-changed)
+  writeFileSync(peerGit, origPeerGit);
+  const stallListBin = join(root, "stall-list-bin");
+  mkdirSync(stallListBin, { mode: 0o700 });
+  writeFileSync(
+    join(stallListBin, "git"),
+    `#!/bin/sh\ncase "$*" in\n  *"worktree list"*) sleep 5; exit 1 ;;\nesac\nexec ${JSON.stringify(realGit)} "$@"\n`,
+    { mode: 0o700 },
+  );
+  process.env.PATH = stallListBin + ":" + (savedPath ?? "");
+  let listRes: Awaited<ReturnType<typeof sealCandidate>>;
+  try {
+    listRes = await withGitSelection(() =>
+      sealCandidate({
+        candidateIndex: 0,
+        repo,
+        common,
+        candidate: cand,
+        pins: pinned.pins,
+        baselineMountTable: parseMounts(baseMount),
+        processScanObservedAt: reval.processScanObservedAt,
+        peerGitBaseline: item34PeerBaseline,
+        releasedAt,
+        admission,
+        hold,
+        processMount: makeCleanProcMount(baseMount),
+        journalDir,
+        userConfigPath: cfgPath,
+        sealBudgetMs: 250,
+        now,
+        retryCommand: "R",
+        recoveryCommand: "H",
+        exportCommand: "E",
+      }),
+    );
+  } finally {
+    process.env.PATH = savedPath;
+  }
+  assert.equal(listRes.ok, false);
+  assert.equal(
+    listRes.reason,
+    "inspection-timeout",
+    "stalled worktree list must report inspection-timeout",
+  );
+});
+
+void test("r1 Item 5: peer-to-peer .git swap (peer1/.git pointed at peer2's admin) fails closed with unreadable-git-identity", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, cfgPath, git, witness } = makeFixture(t);
+  const wt = join(root, "wt-self");
+  const peer1 = join(root, "wt-peer1");
+  const peer2 = join(root, "wt-peer2");
+  git(repo, "worktree", "add", "-b", "self-b", wt);
+  git(repo, "worktree", "add", "-b", "peer1-b", peer1);
+  git(repo, "worktree", "add", "-b", "peer2-b", peer2);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  const peer2Admin = realpathSync(git(peer2, "rev-parse", "--absolute-git-dir"));
+  agedTree(wt);
+  agedTree(admin);
+
+  const pinned = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin));
+  assert.equal(pinned.ok, true);
+  const admission = createLinuxAdmissionProvider({ lockDir });
+  const hold = await admission.acquire(
+    [pathAdmissionKey(common, wt), adminAdmissionKey(common, admin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold);
+  t.after(() => admission.release(hold));
+
+  const releasedAt = Date.now() - 2000;
+  const now = () => releasedAt + 500;
+  const baseMount = "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+
+  const reval = await withTestGit(() =>
+    revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      releasedAt,
+      now,
+      stallWitness: witness,
+      forge: makePassForge(head, releasedAt, now),
+      processMount: makeCleanProcMount(baseMount),
+      expectedPinsByTarget: new Map([[wt, pinned.pins]]),
+    }),
+  );
+  const cand = reval.candidates.find((c) => c.target === wt);
+  assert.ok(cand !== undefined && cand.decision.verdict === "pass");
+  const item5PeerBaseline = reval.peerGitBaseline;
+  assert.ok(item5PeerBaseline !== undefined);
+
+  // Swap peer1/.git to point at peer2's admin (self's admin is untouched!)
+  const peer1Git = join(peer1, ".git");
+  const origPeer1Git = readFileSync(peer1Git);
+  writeFileSync(peer1Git, "gitdir: " + peer2Admin + "\n");
+  try {
+    const res = await withTestGit<SealCandidateResult>(() =>
+      sealCandidate({
+        candidateIndex: 0,
+        repo,
+        common,
+        candidate: cand,
+        pins: pinned.pins,
+        baselineMountTable: parseMounts(baseMount),
+        processScanObservedAt: reval.processScanObservedAt,
+        peerGitBaseline: item5PeerBaseline,
+        releasedAt,
+        admission,
+        hold,
+        processMount: makeCleanProcMount(baseMount),
+        journalDir,
+        userConfigPath: cfgPath,
+        now,
+        retryCommand: "R",
+        recoveryCommand: "H",
+        exportCommand: "E",
+      }),
+    );
+    assert.equal(res.ok, false, "peer1 -> peer2 admin swap must fail closed");
+    assert.equal(res.reason, "unreadable-git-identity");
+  } finally {
+    writeFileSync(peer1Git, origPeer1Git);
+  }
+});
+
+void test("r1 Item 7 (mutants): D_seal budget gates, dispatch-before-diff5 with aborted, O10 6.2 16 MiB tracked-file cap, F5 peerPointsToAdmin without drift, and F30 overlapping overlay in seal", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, cfgPath, git, witness } = makeFixture(t);
+  const wt = join(root, "wt-mut");
+  const peer = join(root, "wt-mut-peer");
+  git(repo, "worktree", "add", "-b", "mut-b", wt);
+  git(repo, "worktree", "add", "-b", "mut-peer-b", peer);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  agedTree(wt);
+  agedTree(admin);
+
+  const pinned = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin));
+  assert.equal(pinned.ok, true);
+  const admission = createLinuxAdmissionProvider({ lockDir });
+  const hold = await admission.acquire(
+    [pathAdmissionKey(common, wt), adminAdmissionKey(common, admin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold);
+  t.after(() => admission.release(hold));
+
+  const releasedAt = Date.now() - 2000;
+  const now = () => releasedAt + 500;
+  const baseMount = "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+
+  const reval = await withTestGit(() =>
+    revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      releasedAt,
+      now,
+      stallWitness: witness,
+      forge: makePassForge(head, releasedAt, now),
+      processMount: makeCleanProcMount(baseMount),
+      expectedPinsByTarget: new Map([[wt, pinned.pins]]),
+    }),
+  );
+  const cand = reval.candidates.find((c) => c.target === wt);
+  assert.ok(cand !== undefined && cand.decision.verdict === "pass");
+  const item7PeerBaseline = reval.peerGitBaseline;
+  assert.ok(item7PeerBaseline !== undefined);
+
+  // 1. D_seal budget expiry at each checkpoint (6.0a, 6.2, 6.3, 6.4, 6.5) -> inspection-timeout
+  //    AND at 6.5 verifies remove-dispatched existed BEFORE diff #5 and is converted to aborted!
+  for (const expireAtEvent of ["diff:6.0a", "diff:6.2", "diff:6.4", "diff:6.5"] as const) {
+    let clockVal = 1000;
+    let dispatchExistedAtDiff5 = false;
+    const runExpiry = (): Promise<SealCandidateResult> =>
+      sealCandidate({
+        candidateIndex: 0,
+        repo,
+        common,
+        candidate: cand,
+        pins: pinned.pins,
+        baselineMountTable: parseMounts(baseMount),
+        processScanObservedAt: reval.processScanObservedAt,
+        peerGitBaseline: item7PeerBaseline,
+        releasedAt,
+        admission,
+        hold,
+        processMount: makeCleanProcMount(baseMount),
+        journalDir,
+        userConfigPath: cfgPath,
+        sealBudgetMs: 500,
+        monotonic: () => clockVal,
+        now,
+        attemptId: "att-" + expireAtEvent.replace(/[^a-z0-9]/gu, "-"),
+        retryCommand: "R",
+        recoveryCommand: "H",
+        exportCommand: "E",
+        onEvent: (ev: string) => {
+          if (ev === "diff:6.5") {
+            dispatchExistedAtDiff5 = existsSync(
+              dispatchRecordPath(journalDir, utf8PathBytes(common), utf8PathBytes(wt)),
+            );
+          }
+          if (ev === expireAtEvent) clockVal = 2000;
+        },
+      });
+    const res: SealCandidateResult = await withTestGit(runExpiry);
+    assert.equal(res.ok, false, expireAtEvent);
+    assert.equal(res.reason, "inspection-timeout", expireAtEvent);
+    if (expireAtEvent === "diff:6.5") {
+      assert.equal(
+        dispatchExistedAtDiff5,
+        true,
+        "remove-dispatched MUST be written BEFORE diff #5 runs",
+      );
+      assert.equal(
+        existsSync(dispatchRecordPath(journalDir, utf8PathBytes(common), utf8PathBytes(wt))),
+        false,
+        "expired diff #5 must clear remove-dispatched",
+      );
+      const term = readTerminalRecord(
+        terminalRecordPath(journalDir, utf8PathBytes(common), utf8PathBytes(wt), "aborted"),
+        "aborted",
+      );
+      assert.equal(term.status, "ok");
+    }
+  }
+
+  // 2. F30-ignore-all mutant killed inside sealCandidate: overlapping overlay -> mount-changed
+  const overlapOverlay =
+    baseMount +
+    `101 10 0:111 / /mnt/ov rw - overlay overlay rw,lowerdir=${wt},upperdir=/var/lib/ov/u,workdir=/var/lib/ov/w\n`;
+  const ovRes = await withTestGit(() =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: cand,
+      pins: pinned.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: reval.processScanObservedAt,
+      peerGitBaseline: item7PeerBaseline,
+      releasedAt,
+      admission,
+      hold,
+      processMount: makeCleanProcMount(overlapOverlay),
+      journalDir,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    }),
+  );
+  assert.equal(ovRes.ok, false, "F30 overlapping overlay must fail seal");
+  assert.equal(ovRes.reason, "mount-changed");
+
+  // 3. F5 peerPointsToAdmin killed even when peer/.git matches peerGitBaseline (no drift!)
+  const peerGit = join(peer, ".git");
+  const origPeerGit = readFileSync(peerGit);
+  writeFileSync(peerGit, "gitdir: " + admin + "\n");
+  try {
+    const peerSt = lstatSync(peerGit, { bigint: true });
+    const fakeBaseline = {
+      rawPaths: item7PeerBaseline.rawPaths,
+      entries: item7PeerBaseline.entries.map((ent, idx) => {
+        const rawP = item7PeerBaseline.rawPaths[idx];
+        if (rawP !== undefined && rawP.toString("utf8") === peer) {
+          return {
+            status: "file" as const,
+            dev: String(peerSt.dev),
+            ino: String(peerSt.ino),
+            size: Number(peerSt.size),
+            mode: Number(peerSt.mode),
+            contentHex: Buffer.from("gitdir: " + admin + "\n", "utf8").toString("hex"),
+          };
+        }
+        return ent;
+      }),
+    };
+    const f5NoDrift = await withTestGit(() =>
+      sealCandidate({
+        candidateIndex: 0,
+        repo,
+        common,
+        candidate: cand,
+        pins: pinned.pins,
+        baselineMountTable: parseMounts(baseMount),
+        processScanObservedAt: reval.processScanObservedAt,
+        peerGitBaseline: fakeBaseline,
+        releasedAt,
+        admission,
+        hold,
+        processMount: makeCleanProcMount(baseMount),
+        journalDir,
+        userConfigPath: cfgPath,
+        now,
+        retryCommand: "R",
+        recoveryCommand: "H",
+        exportCommand: "E",
+      }),
+    );
+    assert.equal(f5NoDrift.ok, false, "peerPointsToAdmin must trigger even without baseline drift");
+    assert.equal(f5NoDrift.reason, "unreadable-git-identity");
+  } finally {
+    writeFileSync(peerGit, origPeerGit);
+  }
+
+  // 4. O10 6.2 tracked-file 16 MiB cap: tracked file > 16 MiB needing hash fails closed with inspection-incomplete
+  const bigPath = join(repo, "big.bin");
+  writeFileSync(bigPath, Buffer.alloc(16 * 1024 * 1024 + 1, 0x61));
+  git(repo, "add", "big.bin");
+  git(
+    repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=fixture@localhost",
+    "commit",
+    "-m",
+    "big tracked file",
+  );
+  const bigHead = git(repo, "rev-parse", "HEAD");
+  const wtBig = join(root, "wt-big");
+  git(repo, "worktree", "add", "-b", "big-b", wtBig);
+  const adminBig = realpathSync(git(wtBig, "rev-parse", "--absolute-git-dir"));
+  agedTree(wtBig);
+  agedTree(adminBig);
+  const pinsBig = await captureCheckoutPins(utf8PathBytes(wtBig), utf8PathBytes(adminBig));
+  assert.equal(pinsBig.ok, true);
+  const holdBig = await admission.acquire(
+    [pathAdmissionKey(common, wtBig), adminAdmissionKey(common, adminBig)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(holdBig);
+  t.after(() => admission.release(holdBig));
+  const revalBig = await withTestGit(() =>
+    revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      releasedAt,
+      now,
+      stallWitness: witness,
+      forge: makePassForge(bigHead, releasedAt, now),
+      processMount: makeCleanProcMount(baseMount),
+      expectedPinsByTarget: new Map([[wtBig, pinsBig.pins]]),
+    }),
+  );
+  const candBig = revalBig.candidates.find((c) => c.target === wtBig);
+  assert.ok(candBig !== undefined && candBig.decision.verdict === "pass");
+  const bigPeerBaseline = revalBig.peerGitBaseline;
+  assert.ok(bigPeerBaseline !== undefined);
+  // Bump mtime of big.bin so Step 6.2 stat-cache misses and attempts bounded hash read (>16 MiB cap)
+  const bigWtFile = join(wtBig, "big.bin");
+  const bigSt = lstatSync(bigWtFile);
+  utimesSync(bigWtFile, new Date(bigSt.atimeMs), new Date(bigSt.mtimeMs + 2000));
+  const bigRes = await withTestGit(() =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: candBig,
+      pins: pinsBig.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: revalBig.processScanObservedAt,
+      peerGitBaseline: bigPeerBaseline,
+      releasedAt,
+      admission,
+      hold: holdBig,
+      processMount: makeCleanProcMount(baseMount),
+      journalDir,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    }),
+  );
+  assert.equal(bigRes.ok, false, ">16 MiB tracked file hash read must fail closed");
+  assert.equal(bigRes.reason, "inspection-incomplete");
+});
+
+void test("r1 Item 8 (unusable-environment matrix): unreadable index, unreadable sparse config, mode-000 .git file, missing git on PATH, and CLI worktree inventory --json after seal without S5", async (t) => {
+  const { root, repo, common, cfgPath, git, witness } = makeFixture(t);
+  mkdirSync(join(repo, "keep"), { recursive: true });
+  mkdirSync(join(repo, "omit"), { recursive: true });
+  writeFileSync(join(repo, "keep", "in.txt"), "in\n");
+  writeFileSync(join(repo, "omit", "out.txt"), "out\n");
+  git(repo, "add", "keep/in.txt", "omit/out.txt");
+  git(
+    repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=fixture@localhost",
+    "commit",
+    "-m",
+    "matrix commit",
+  );
+  const head = git(repo, "rev-parse", "HEAD");
+
+  const wt = join(root, "wt-mat8");
+  git(repo, "worktree", "add", "--no-checkout", "-b", "mat8-b", wt);
+  git(wt, "sparse-checkout", "init", "--cone");
+  git(wt, "sparse-checkout", "set", "keep");
+  git(wt, "checkout");
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  agedTree(wt);
+  agedTree(admin);
+
+  const stateRoot = join(root, "xdg-state");
+  const xdgLocks = join(stateRoot, "swarmready", "worktree-locks");
+  const xdgJournal = join(stateRoot, "swarmready", "journal");
+  mkdirSync(xdgLocks, { recursive: true, mode: 0o700 });
+  mkdirSync(xdgJournal, { recursive: true, mode: 0o700 });
+
+  const pinned = await captureCheckoutPins(utf8PathBytes(wt), utf8PathBytes(admin));
+  assert.equal(pinned.ok, true);
+  const admission = createLinuxAdmissionProvider({ lockDir: xdgLocks });
+  const hold = await admission.acquire(
+    [pathAdmissionKey(common, wt), adminAdmissionKey(common, admin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold);
+  let holdReleased = false;
+  t.after(async () => {
+    if (!holdReleased) await admission.release(hold);
+  });
+
+  const releasedAt = Date.now() - 2000;
+  const now = () => releasedAt + 500;
+  const baseMount = "10 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+
+  const reval = await withTestGit(() =>
+    revalidateCandidates({
+      repo,
+      cwd: repo,
+      defaultBranch: "main",
+      refs: [],
+      patterns: [],
+      ownership: "none",
+      minIdleHours: 24,
+      releasedAt,
+      now,
+      stallWitness: witness,
+      forge: makePassForge(head, releasedAt, now),
+      processMount: makeCleanProcMount(baseMount),
+      expectedPinsByTarget: new Map([[wt, pinned.pins]]),
+    }),
+  );
+  const cand = reval.candidates.find((c) => c.target === wt);
+  assert.ok(cand !== undefined && cand.decision.verdict === "pass");
+  const item8PeerBaseline = reval.peerGitBaseline;
+  assert.ok(item8PeerBaseline !== undefined);
+
+  const runSeal = () =>
+    sealCandidate({
+      candidateIndex: 0,
+      repo,
+      common,
+      candidate: cand,
+      pins: pinned.pins,
+      baselineMountTable: parseMounts(baseMount),
+      processScanObservedAt: reval.processScanObservedAt,
+      peerGitBaseline: item8PeerBaseline,
+      releasedAt,
+      admission,
+      hold,
+      processMount: makeCleanProcMount(baseMount),
+      journalDir: xdgJournal,
+      userConfigPath: cfgPath,
+      now,
+      retryCommand: "R",
+      recoveryCommand: "H",
+      exportCommand: "E",
+    });
+
+  // 1. Unreadable admin/index (mode 000) -> inspection-incomplete
+  const idxPath = join(admin, "index");
+  chmodSync(idxPath, 0o000);
+  try {
+    const res = await withTestGit(runSeal);
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "inspection-incomplete");
+  } finally {
+    chmodSync(idxPath, 0o600);
+  }
+
+  // 2. Unreadable sparse-checkout config (mode 000) -> inspection-incomplete (must NOT silently ok!)
+  const sparsePath = join(admin, "info", "sparse-checkout");
+  chmodSync(sparsePath, 0o000);
+  try {
+    const res = await withTestGit(runSeal);
+    assert.equal(res.ok, false, "unreadable sparse-checkout config must fail closed");
+    assert.equal(res.reason, "inspection-incomplete");
+  } finally {
+    chmodSync(sparsePath, 0o600);
+  }
+
+  // 3. Mode-000 `.git` file -> checkout-changed
+  const dotGit = join(wt, ".git");
+  chmodSync(dotGit, 0o000);
+  try {
+    const res = await withTestGit(runSeal);
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "checkout-changed", res.detail);
+  } finally {
+    chmodSync(dotGit, 0o644);
+  }
+
+  // 4. Missing `git` binary on PATH -> unreadable-git-identity
+  const emptyBin = join(root, "empty-bin");
+  mkdirSync(emptyBin, { mode: 0o700 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = emptyBin;
+  try {
+    const res = await withGitSelection(runSeal);
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "unreadable-git-identity");
+  } finally {
+    process.env.PATH = savedPath;
+  }
+
+  // 5. Real seal followed by CLI `worktree inventory --json` when S5 never ran (orphan remove-dispatched)
+  const sealed = await withTestGit(runSeal);
+  assert.equal(sealed.ok, true);
+  assert.equal(existsSync(wt), true);
+  await admission.release(hold);
+  holdReleased = true;
+
+  const cliPath = resolve(dirname(import.meta.filename), "../cli.ts");
+  const cliOut = childProcess.spawnSync(
+    process.execPath,
+    [
+      cliPath,
+      "worktree",
+      "inventory",
+      "--json",
+      "--repo-dir",
+      repo,
+      "--ownership",
+      "none",
+      "--default-branch",
+      "main",
+      "--min-idle-hours",
+      "24",
+    ],
+    {
+      cwd: repo,
+      env: { ...baseEnv, XDG_STATE_HOME: stateRoot },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(
+    cliOut.status,
+    0,
+    "CLI inventory after orphan seal with intact checkout exits 0: " + cliOut.stderr,
+  );
+  const env = JSON.parse(cliOut.stdout) as {
+    ok: boolean;
+    data: { path: string; verdict: string; reason: string; next: string }[];
+  };
+  assert.equal(env.ok, true);
+  const row = env.data.find((r) => r.path === wt);
+  assert.ok(row !== undefined, "sealed checkout must appear in CLI inventory");
+  assert.equal(row.verdict, "keep");
+  assert.equal(existsSync(wt), true, "CLI inventory never deletes the checkout");
 });

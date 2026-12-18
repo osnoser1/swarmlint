@@ -43,11 +43,12 @@ import {
 } from "./journal.ts";
 import { closeOnExec, type DirectoryCheckOptions } from "./lock-dir.ts";
 import { nestedMountNext, type Table } from "./mounts.ts";
-import type { AdmissionHold, StallWitnessProvider } from "./platform.ts";
+import type { AdmissionHold } from "./platform.ts";
 import type { LinuxProcessMountProvider } from "./process-mount.ts";
 import { persistRecoveryRecord } from "./recovery-record.ts";
 import { registrations } from "./registrations.ts";
 import { defaultCommitBudgetMs, defaultSealBudgetMs } from "./revalidation.ts";
+import { StalledWitnessError } from "./stall-witness.ts";
 import { readUserRetireConfig } from "./user-config.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -80,7 +81,7 @@ export interface SealCandidateOptions {
   readonly hold: AdmissionHold;
   readonly processMount: LinuxProcessMountProvider;
   readonly processAllowlist?: string[];
-  readonly stallWitness?: StallWitnessProvider;
+  readonly step5IndexDigest?: string;
   readonly journalDir?: string;
   readonly journalDirCheck?: DirectoryCheckOptions;
   readonly userConfigPath?: string;
@@ -120,7 +121,7 @@ function readRegularBounded(
   deadlineMs: number,
 ):
   | { readonly ok: true; readonly data: Buffer; readonly stat: BigIntStats }
-  | { readonly ok: false } {
+  | { readonly ok: false; readonly timedOut: boolean } {
   let fd: number;
   try {
     fd = openSync(
@@ -128,28 +129,129 @@ function readRegularBounded(
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec,
     );
   } catch {
-    return { ok: false };
+    return { ok: false, timedOut: false };
   }
   try {
     const stat = fstatSync(fd, { bigint: true });
-    if (!stat.isFile() || stat.size > BigInt(maxBytes)) return { ok: false };
+    if (!stat.isFile() || stat.size > BigInt(maxBytes)) return { ok: false, timedOut: false };
     const expectedSize = Number(stat.size);
     const buf = Buffer.alloc(expectedSize + 1);
     let len = 0;
     for (;;) {
-      if (monotonic() >= deadlineMs) return { ok: false };
+      if (monotonic() >= deadlineMs) return { ok: false, timedOut: true };
       const n = readSync(fd, buf, len, buf.length - len, null);
       if (n === 0) break;
       len += n;
-      if (len > expectedSize) return { ok: false };
+      if (len > expectedSize) return { ok: false, timedOut: false };
     }
-    if (len !== expectedSize) return { ok: false };
+    if (len !== expectedSize) return { ok: false, timedOut: false };
     return { ok: true, data: buf.subarray(0, len), stat };
   } catch {
-    return { ok: false };
+    return { ok: false, timedOut: false };
   } finally {
     closeSync(fd);
   }
+}
+
+// Compute a bounded SHA-256 snapshot of admin/index at Step 5 for Step 6.2 comparison.
+export function hashIndexSnapshot(admin: string): string | undefined {
+  const res = readRegularBounded(
+    join(admin, "index"),
+    64 * 1024 * 1024,
+    () => 0,
+    Number.POSITIVE_INFINITY,
+  );
+  if (!res.ok) return undefined;
+  return createHash("sha256").update(res.data).digest("hex");
+}
+
+interface HeadTreeEntry {
+  readonly mode: number;
+  readonly type: string;
+  readonly oid: string;
+}
+
+function normalizeGitMode(mode: number): number {
+  const type = mode & 0o170000;
+  if (type === 0o120000) return 0o120000;
+  if (type === 0o160000) return 0o160000;
+  return (mode & 0o111) !== 0 ? 0o100755 : 0o100644;
+}
+
+function parseLsTreeZ(raw: Buffer):
+  | { readonly ok: true; readonly entries: Map<string, HeadTreeEntry> }
+  | {
+      readonly ok: false;
+      readonly reason: "nested-repository" | "inspection-incomplete";
+      readonly detail: string;
+    } {
+  const entries = new Map<string, HeadTreeEntry>();
+  if (raw.length === 0) return { ok: true, entries };
+  let text: string;
+  try {
+    text = utf8.decode(raw);
+  } catch {
+    return {
+      ok: false,
+      reason: "inspection-incomplete",
+      detail: "non-UTF-8 ls-tree output at 6.2",
+    };
+  }
+  const records = text.split("\0");
+  if (records[records.length - 1] !== "") {
+    return {
+      ok: false,
+      reason: "inspection-incomplete",
+      detail: "unterminated ls-tree output at 6.2",
+    };
+  }
+  records.pop();
+  for (const rec of records) {
+    const tab = rec.indexOf("\t");
+    if (tab <= 0) {
+      return {
+        ok: false,
+        reason: "inspection-incomplete",
+        detail: "malformed ls-tree record at 6.2",
+      };
+    }
+    const meta = rec.slice(0, tab).split(" ");
+    const relPath = rec.slice(tab + 1);
+    if (meta.length !== 3 || relPath === "") {
+      return {
+        ok: false,
+        reason: "inspection-incomplete",
+        detail: "malformed ls-tree metadata at 6.2",
+      };
+    }
+    const modeStr = meta[0] ?? "";
+    const type = meta[1] ?? "";
+    const oid = meta[2] ?? "";
+    if (!/^[0-7]{6}$/u.test(modeStr) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oid)) {
+      return {
+        ok: false,
+        reason: "inspection-incomplete",
+        detail: "invalid ls-tree mode or oid at 6.2",
+      };
+    }
+    const mode = Number.parseInt(modeStr, 8);
+    if (type === "commit" || (mode & 0o170000) === 0o160000) {
+      return {
+        ok: false,
+        reason: "nested-repository",
+        detail: "gitlink in HEAD tree at 6.2: " + relPath,
+      };
+    }
+    if (type !== "blob") {
+      return {
+        ok: false,
+        reason: "inspection-incomplete",
+        detail: "unexpected HEAD tree type at 6.2: " + type,
+      };
+    }
+    entries.set(relPath, { mode: normalizeGitMode(mode), type, oid });
+  }
+  return { ok: true, entries };
 }
 
 function peerEntryEquals(a: PeerGitEntry, b: PeerGitEntry): boolean {
@@ -616,7 +718,57 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
     }
   }
 
-  // --- Step 6.2: mountinfo diff #2 -> Nanosecond index verification & F15 recheck ---
+  // --- Step 6.2: HEAD tree read -> mountinfo diff #2 -> Nanosecond index verification & F15 recheck ---
+  const lsTreeCap = remainingCap();
+  if (lsTreeCap <= 0) {
+    return {
+      ok: false,
+      reason: "inspection-timeout",
+      next: options.retryCommand,
+      detail: "D_seal expired before 6.2 ls-tree",
+    };
+  }
+  const lsTreeStart = monotonic();
+  let headTreeRaw: Buffer;
+  try {
+    headTreeRaw = await inspectGit(
+      requireProgram(program),
+      options.common,
+      ["--git-dir=" + options.common, "ls-tree", "-r", "-z", entry.head],
+      undefined,
+      lsTreeCap,
+    );
+  } catch (error) {
+    if (
+      error instanceof StalledWitnessError ||
+      monotonic() >= deadlineMs ||
+      monotonic() - lsTreeStart >= lsTreeCap - 10
+    ) {
+      return {
+        ok: false,
+        reason: "inspection-timeout",
+        next: options.retryCommand,
+        detail: "ls-tree timed out at 6.2",
+      };
+    }
+    return {
+      ok: false,
+      reason: "inspection-incomplete",
+      next: options.retryCommand,
+      detail: "ls-tree failed at 6.2",
+    };
+  }
+  const parsedHeadTree = parseLsTreeZ(headTreeRaw);
+  if (!parsedHeadTree.ok) {
+    return {
+      ok: false,
+      reason: parsedHeadTree.reason,
+      next: options.retryCommand,
+      detail: parsedHeadTree.detail,
+    };
+  }
+  const headEntries = parsedHeadTree.entries;
+
   const diff2 = runDiff("6.2");
   if (!diff2.ok) return diff2;
   if (monotonic() >= deadlineMs) {
@@ -627,16 +779,50 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
       detail: "D_seal expired at 6.2",
     };
   }
+  const sparseConfigured = ctx.treeConfig?.sparse === true;
+  let sparsePatterns: string[] | undefined;
+  if (sparseConfigured) {
+    const sparsePatternsRaw = readSmallText(join(admin, "info", "sparse-checkout"), 1024 * 1024);
+    if (sparsePatternsRaw === undefined || sparsePatternsRaw.trim() === "") {
+      return {
+        ok: false,
+        reason: "inspection-incomplete",
+        next: options.retryCommand,
+        detail: "unreadable or empty sparse-checkout config at 6.2",
+      };
+    }
+    sparsePatterns = sparsePatternsRaw.split("\n").filter((line) => line.trim() !== "");
+  }
+  const skippedPaths: string[] = [];
+  const includedPaths: string[] = [];
+  const expectedSkipWorktree =
+    ctx.sparseSkipWorktree === undefined ? undefined : new Set<string>(ctx.sparseSkipWorktree);
+
   const oidByteLength: 20 | 32 = entry.head.length === 64 ? 32 : 20;
   const indexPath = join(admin, "index");
   const indexRead = readRegularBounded(indexPath, 64 * 1024 * 1024, monotonic, deadlineMs);
   if (!indexRead.ok) {
     return {
       ok: false,
-      reason: "inspection-incomplete",
+      reason: indexRead.timedOut ? "inspection-timeout" : "inspection-incomplete",
       next: options.retryCommand,
-      detail: "unable to read admin/index at 6.2",
+      detail: indexRead.timedOut
+        ? "D_seal expired reading admin/index at 6.2"
+        : "unable to read admin/index at 6.2",
     };
+  }
+  const overrides = ctx.treeConfig?.overrides ?? [];
+  const editsNext = editsNextCommand(target, overrides);
+  if (options.step5IndexDigest !== undefined) {
+    const actualIndexDigest = createHash("sha256").update(indexRead.data).digest("hex");
+    if (actualIndexDigest !== options.step5IndexDigest) {
+      return {
+        ok: false,
+        reason: "tracked-edits",
+        next: editsNext,
+        detail: "admin/index changed since Step 5 snapshot",
+      };
+    }
   }
   const parsedIndex = parseGitIndex(indexRead.data, oidByteLength);
   if (!parsedIndex.ok) {
@@ -647,9 +833,15 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
       detail: "index parse failed at 6.2: " + parsedIndex.reason,
     };
   }
+  if (parsedIndex.entries.length !== headEntries.size) {
+    return {
+      ok: false,
+      reason: "tracked-edits",
+      next: editsNext,
+      detail: "staged index entry count differs from HEAD at 6.2",
+    };
+  }
   const indexMtimeSec = Number(indexRead.stat.mtimeNs / 1_000_000_000n);
-  const overrides = ctx.treeConfig?.overrides ?? [];
-  const editsNext = editsNextCommand(target, overrides);
 
   for (const idxEntry of parsedIndex.entries) {
     if (monotonic() >= deadlineMs) {
@@ -660,7 +852,6 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
         detail: "D_seal expired during 6.2 index check",
       };
     }
-    if (idxEntry.skipWorktree) continue;
     if (idxEntry.stage !== 0 || idxEntry.assumeValid || idxEntry.intentToAdd) {
       return {
         ok: false,
@@ -677,7 +868,45 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
         detail: "gitlink entry at 6.2: " + idxEntry.path,
       };
     }
+    const headEntry = headEntries.get(idxEntry.path);
+    if (
+      headEntry === undefined ||
+      headEntry.oid !== idxEntry.oid ||
+      headEntry.mode !== normalizeGitMode(idxEntry.mode)
+    ) {
+      return {
+        ok: false,
+        reason: "tracked-edits",
+        next: editsNext,
+        detail: "staged index differs from HEAD at 6.2: " + idxEntry.path,
+      };
+    }
     const filePath = join(target, idxEntry.path);
+    if (idxEntry.skipWorktree) {
+      if (
+        !sparseConfigured ||
+        sparsePatterns === undefined ||
+        (expectedSkipWorktree !== undefined && !expectedSkipWorktree.has(idxEntry.path))
+      ) {
+        return {
+          ok: false,
+          reason: "hidden-index-edits",
+          next: editsNext,
+          detail: "unexpected skip-worktree entry at 6.2: " + idxEntry.path,
+        };
+      }
+      if (lstatSync(filePath, { throwIfNoEntry: false }) !== undefined) {
+        return {
+          ok: false,
+          reason: "hidden-index-edits",
+          next: editsNext,
+          detail: "skip-worktree entry present on disk at 6.2: " + idxEntry.path,
+        };
+      }
+      skippedPaths.push(idxEntry.path);
+      continue;
+    }
+    includedPaths.push(idxEntry.path);
     let stBefore: ReturnType<typeof lstatSync>;
     try {
       stBefore = lstatSync(filePath, { bigint: true });
@@ -748,9 +977,11 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
         if (!readRes.ok) {
           return {
             ok: false,
-            reason: "inspection-incomplete",
+            reason: readRes.timedOut ? "inspection-timeout" : "inspection-incomplete",
             next: options.retryCommand,
-            detail: "unable to read tracked file for nsec hash at 6.2: " + idxEntry.path,
+            detail: readRes.timedOut
+              ? "D_seal expired reading tracked file at 6.2: " + idxEntry.path
+              : "unable to read tracked file for nsec hash at 6.2: " + idxEntry.path,
           };
         }
         content = readRes.data;
@@ -794,6 +1025,7 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
             detail: "D_seal expired before hash-object",
           };
         }
+        const hashStart = monotonic();
         try {
           const hashed = await inspectGitInput(
             requireProgram(program),
@@ -812,15 +1044,88 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
               detail: "tracked file content mismatch at 6.2: " + idxEntry.path,
             };
           }
-        } catch {
+        } catch (error) {
+          if (
+            error instanceof StalledWitnessError ||
+            monotonic() >= deadlineMs ||
+            monotonic() - hashStart >= cap - 10
+          ) {
+            return {
+              ok: false,
+              reason: "inspection-timeout",
+              next: options.retryCommand,
+              detail: "hash-object timed out at 6.2 for " + idxEntry.path,
+            };
+          }
           return {
             ok: false,
             reason: "inspection-incomplete",
             next: options.retryCommand,
-            detail: "hash-object failed or timed out at 6.2 for " + idxEntry.path,
+            detail: "hash-object failed at 6.2 for " + idxEntry.path,
           };
         }
       }
+    }
+  }
+
+  // Verify live sparse-checkout cone partition for any skip-worktree entries at 6.2.
+  if (skippedPaths.length > 0) {
+    if (readSmallText(join(target, ".git")) === undefined) {
+      return {
+        ok: false,
+        reason: "checkout-changed",
+        next: listNext,
+        detail: "unreadable checkout .git file before 6.2 sparse-checkout check-rules",
+      };
+    }
+    const rulesCap = remainingCap();
+    if (rulesCap <= 0) {
+      return {
+        ok: false,
+        reason: "inspection-timeout",
+        next: options.retryCommand,
+        detail: "D_seal expired before 6.2 sparse-checkout check-rules",
+      };
+    }
+    const rulesStart = monotonic();
+    const input = [...includedPaths, ...skippedPaths, ""].join("\0");
+    const expected = Buffer.from(includedPaths.map((name) => name + "\0").join(""));
+    try {
+      const actual = await inspectGitInput(
+        requireProgram(program),
+        target,
+        [...overrides, "sparse-checkout", "check-rules", "-z"],
+        input,
+        checkoutCeiling(target),
+        rulesCap,
+      );
+      if (!actual.equals(expected)) {
+        return {
+          ok: false,
+          reason: "hidden-index-edits",
+          next: editsNext,
+          detail: "skip-worktree entries do not match sparse-checkout rules at 6.2",
+        };
+      }
+    } catch (error) {
+      if (
+        error instanceof StalledWitnessError ||
+        monotonic() >= deadlineMs ||
+        monotonic() - rulesStart >= rulesCap - 10
+      ) {
+        return {
+          ok: false,
+          reason: "inspection-timeout",
+          next: options.retryCommand,
+          detail: "sparse-checkout check-rules timed out at 6.2",
+        };
+      }
+      return {
+        ok: false,
+        reason: "hidden-index-edits",
+        next: editsNext,
+        detail: "sparse-checkout check-rules failed at 6.2",
+      };
     }
   }
 
@@ -845,7 +1150,8 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
   }
 
   // --- Step 6.3: Helpers FIRST, then diff #3a -> before-reads -> rev-parse -> diff #3b -> after-reads (F29!) ---
-  if (monotonic() >= deadlineMs) {
+  const listCap = remainingCap();
+  if (listCap <= 0) {
     return {
       ok: false,
       reason: "inspection-timeout",
@@ -854,6 +1160,7 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
     };
   }
   options.onEvent?.("helper:6.3-list");
+  const listStart = monotonic();
   let currentEntries: ReturnType<typeof registrations>;
   try {
     const rawList = await inspectGit(
@@ -861,10 +1168,22 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
       options.common,
       ["--git-dir=" + options.common, "worktree", "list", "--porcelain", "-z"],
       undefined,
-      Math.max(1, remainingCap()),
+      listCap,
     );
     currentEntries = registrations(rawList);
-  } catch {
+  } catch (error) {
+    if (
+      error instanceof StalledWitnessError ||
+      monotonic() >= deadlineMs ||
+      monotonic() - listStart >= listCap - 10
+    ) {
+      return {
+        ok: false,
+        reason: "inspection-timeout",
+        next: options.retryCommand,
+        detail: "worktree list timed out at 6.3",
+      };
+    }
     return {
       ok: false,
       reason: "checkout-changed",
@@ -889,12 +1208,34 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
   }
 
   // O9 + F5: Batched peer .git swap check via one bounded Node helper.
+  const peerCap = remainingCap();
+  if (peerCap <= 0) {
+    return {
+      ok: false,
+      reason: "inspection-timeout",
+      next: options.retryCommand,
+      detail: "D_seal expired before 6.3 peer snapshot",
+    };
+  }
   options.onEvent?.("helper:6.3-peers");
+  const peerStart = monotonic();
   const currentRawPaths = currentEntries.map((e) => latin1PathBytes(e.raw));
   let currentPeerEntries: PeerGitEntry[];
   try {
-    currentPeerEntries = await peerGitSnapshot(currentRawPaths, Math.max(1, remainingCap()));
-  } catch {
+    currentPeerEntries = await peerGitSnapshot(currentRawPaths, peerCap);
+  } catch (error) {
+    if (
+      error instanceof StalledWitnessError ||
+      monotonic() >= deadlineMs ||
+      monotonic() - peerStart >= peerCap - 10
+    ) {
+      return {
+        ok: false,
+        reason: "inspection-timeout",
+        next: options.retryCommand,
+        detail: "peer .git snapshot timed out at 6.3",
+      };
+    }
     return {
       ok: false,
       reason: "unreadable-git-identity",
@@ -929,20 +1270,60 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
     }
   }
   if (peerDrift) {
-    // Re-run unscoped resolveIdentities across all registrations to fail closed on collision/unreadable.
-    const lookup = (data: string[]) => lookupIdentities(data, program);
+    // Re-run unscoped resolveIdentities across all registrations, bounded by D_seal.
+    const idCap = remainingCap();
+    if (idCap <= 0) {
+      return {
+        ok: false,
+        reason: "inspection-timeout",
+        next: options.retryCommand,
+        detail: "D_seal expired before 6.3 identity re-resolution",
+      };
+    }
+    const lookupState = { timedOut: false };
+    const lookup = async (data: string[]) => {
+      const rem = remainingCap();
+      if (rem <= 0) {
+        lookupState.timedOut = true;
+        throw new Error("D_seal expired during 6.3 identity lookup");
+      }
+      const batchStart = monotonic();
+      try {
+        const res = await lookupIdentities(data, program, rem);
+        if (monotonic() >= deadlineMs) lookupState.timedOut = true;
+        return res;
+      } catch (error) {
+        if (
+          error instanceof StalledWitnessError ||
+          monotonic() >= deadlineMs ||
+          monotonic() - batchStart >= rem - 10
+        ) {
+          lookupState.timedOut = true;
+        }
+        throw error;
+      }
+    };
     const resolved = await resolveIdentities(
       currentEntries,
       options.common,
       "git -C " + shellQuote(options.repo),
       lookup,
     );
+    if (lookupState.timedOut || monotonic() >= deadlineMs) {
+      return {
+        ok: false,
+        reason: "inspection-timeout",
+        next: options.retryCommand,
+        detail: "6.3 identity lookup exceeded D_seal",
+      };
+    }
     const selfIdx = currentEntries.findIndex((e) => e.raw === entry.raw);
     const selfId = selfIdx >= 0 ? resolved.identities[selfIdx] : undefined;
     if (
       selfId?.candidate === undefined ||
       selfId.candidate.target !== target ||
-      selfId.candidate.admin !== admin
+      selfId.candidate.admin !== admin ||
+      resolved.shared.some(Boolean)
     ) {
       return {
         ok: false,
@@ -950,6 +1331,32 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
         next: listNext,
         detail: "peer .git swap or collision detected at 6.3 (F5)",
       };
+    }
+    // Check EVERY peer's identity and linked admin/gitdir back-pointer (catches peer1 -> peer2 swaps too).
+    for (let i = 0; i < currentEntries.length; i++) {
+      if (i === selfIdx) continue;
+      const reg = currentEntries[i];
+      if (reg === undefined || reg.prunable) continue;
+      const peerCand = resolved.identities[i]?.candidate;
+      if (peerCand === undefined) {
+        return {
+          ok: false,
+          reason: "unreadable-git-identity",
+          next: listNext,
+          detail: "peer .git swap or collision detected at 6.3 (F5)",
+        };
+      }
+      if (peerCand.admin !== options.common) {
+        const peerBackPtr = readSmallText(join(peerCand.admin, "gitdir"))?.trim();
+        if (peerBackPtr !== join(peerCand.target, ".git")) {
+          return {
+            ok: false,
+            reason: "unreadable-git-identity",
+            next: listNext,
+            detail: "peer admin gitdir back-pointer mismatch at 6.3 (F5)",
+          };
+        }
+      }
     }
   }
 
@@ -970,7 +1377,17 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
   }
 
   // Scoped rev-parse bracketed by before/after reads.
+  const revCap = remainingCap();
+  if (revCap <= 0) {
+    return {
+      ok: false,
+      reason: "inspection-timeout",
+      next: options.retryCommand,
+      detail: "D_seal expired before 6.3 rev-parse",
+    };
+  }
   options.onEvent?.("helper:6.3-rev-parse");
+  const revStart = monotonic();
   try {
     const revOut = await inspectGit(
       requireProgram(program),
@@ -986,7 +1403,7 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
         "HEAD",
       ],
       checkoutCeiling(target),
-      Math.max(1, remainingCap()),
+      revCap,
     );
     const expectedRef = entry.branch === null ? "HEAD" : "refs/heads/" + entry.branch;
     const expectedRev = Buffer.from(
@@ -1000,7 +1417,19 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
         detail: "scoped rev-parse mismatch at 6.3",
       };
     }
-  } catch {
+  } catch (error) {
+    if (
+      error instanceof StalledWitnessError ||
+      monotonic() >= deadlineMs ||
+      monotonic() - revStart >= revCap - 10
+    ) {
+      return {
+        ok: false,
+        reason: "inspection-timeout",
+        next: options.retryCommand,
+        detail: "scoped rev-parse timed out at 6.3",
+      };
+    }
     return {
       ok: false,
       reason: "checkout-changed",
@@ -1045,7 +1474,17 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
   for (const ev of ctx.evidenceFiles ?? []) {
     const evPath = join(target, ev.relPath);
     const readEv = readRegularBounded(evPath, 256 * 1024 * 1024, monotonic, deadlineMs);
-    if (!readEv.ok || readEv.data.length !== ev.size) {
+    if (!readEv.ok) {
+      return {
+        ok: false,
+        reason: readEv.timedOut ? "inspection-timeout" : "tree-changed",
+        next: options.retryCommand,
+        detail: readEv.timedOut
+          ? "D_seal expired reading evidence file at 6.4: " + ev.relPath
+          : "evidence file changed before 6.4: " + ev.relPath,
+      };
+    }
+    if (readEv.data.length !== ev.size) {
       return {
         ok: false,
         reason: "tree-changed",
@@ -1091,15 +1530,6 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
   const rawTargetBytes = latin1PathBytes(entry.raw);
   const canonicalAdminBytes = utf8PathBytes(admin);
 
-  const sparsePatternsRaw =
-    ctx.treeConfig?.sparse === true
-      ? readSmallText(join(admin, "info", "sparse-checkout"), 1024 * 1024)
-      : undefined;
-  const sparsePatterns =
-    sparsePatternsRaw === undefined
-      ? undefined
-      : sparsePatternsRaw.split("\n").filter((line) => line.trim() !== "");
-
   const persisted = persistRecoveryRecord(
     {
       ...(options.generation === undefined ? {} : { generation: options.generation }),
@@ -1117,9 +1547,9 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
       branch: entry.branch,
       headOid: entry.head,
       sparseConfig: {
-        enabled: ctx.treeConfig?.sparse === true,
+        enabled: sparseConfigured,
         ...(sparsePatterns === undefined ? {} : { patterns: sparsePatterns }),
-        skipWorktree: ctx.sparseSkipWorktree ?? [],
+        skipWorktree: skippedPaths,
       },
       ignoredEntries: ctx.ignoredEntries ?? [],
       prunedDisposable: ctx.prunedDisposable ?? [],
