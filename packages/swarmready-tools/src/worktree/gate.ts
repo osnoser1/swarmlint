@@ -1,6 +1,6 @@
 import type { ProofPolicy } from "./export-proof.ts";
 import type { Forge } from "./forge.ts";
-import type { ResolvedProgram } from "./git-program.ts";
+import type { GitProgram } from "./git-program.ts";
 import type { GitInspection, RemoteLookup } from "./git.ts";
 import type { Candidate, Lookup } from "./identity-batch.ts";
 import type { IgnoredPolicy } from "./ignored-policy.ts";
@@ -37,7 +37,7 @@ export interface Context {
   options: Options;
   common: string;
   git: GitInspection;
-  program: ResolvedProgram | undefined;
+  program: GitProgram | undefined;
   target: string | undefined;
   sharedTarget: boolean;
   candidate: Candidate | undefined;

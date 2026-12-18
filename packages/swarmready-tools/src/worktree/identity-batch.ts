@@ -1,5 +1,5 @@
 import { shellQuote } from "../shared/output.ts";
-import { nodeProgram, type ResolvedProgram } from "./git-program.ts";
+import { nodeProgram, type GitProgram } from "./git-program.ts";
 import { superviseIdentity } from "./git.ts";
 import { worker } from "./identity-worker.ts";
 import type { Registration } from "./registrations.ts";
@@ -139,10 +139,7 @@ export function parseBatch(
   return { ok: false, open };
 }
 
-export async function lookupIdentities(
-  data: string[],
-  git: ResolvedProgram | null,
-): Promise<Transport> {
+export async function lookupIdentities(data: string[], git: GitProgram | null): Promise<Transport> {
   const node = nodeProgram();
   if (node !== undefined && git !== null) {
     const result = await superviseIdentity(node, git, worker, data);

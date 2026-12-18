@@ -40,3 +40,20 @@ export function rejectsProgramNames(node: ResolvedProgram): void {
   // @ts-expect-error -- The identity worker runtime also needs a handle.
   void superviseIdentity("node", node, "", []);
 }
+
+// Only a Git selection issues a Git program. A shell or a resolved program
+// that happens to run Git is not one.
+export function rejectsOtherPrograms(program: ResolvedProgram): void {
+  // @ts-expect-error -- Git inspection takes the pass's Git selection.
+  void inspectGit(program, "/", []);
+  // @ts-expect-error -- Input inspection takes the pass's Git selection.
+  void inspectGitInput(program, "/", [], "");
+  // @ts-expect-error -- Discovery takes the pass's Git selection or undefined.
+  void discoverGit(program, "/", "/", "registrations");
+  // @ts-expect-error -- Transport configuration takes the pass's Git selection.
+  void transportConfig(program, "/", []);
+  // @ts-expect-error -- Remote inspection takes the pass's Git selection.
+  void inspectRemote(program, "/", [], 2000);
+  // @ts-expect-error -- The identity worker's Git is the pass's Git selection.
+  void superviseIdentity(program, program, "", []);
+}

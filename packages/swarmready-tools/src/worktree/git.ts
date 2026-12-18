@@ -5,11 +5,13 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { readOptional } from "../shared/files.ts";
 import { shellQuote } from "../shared/output.ts";
 import {
+  gitProgramPath,
   inspectionPath,
   scannerProgram,
   programPath,
   runtimeProgram,
   shellProgram,
+  type GitProgram,
   type ResolvedProgram,
 } from "./git-program.ts";
 
@@ -94,7 +96,7 @@ export type DiscoveryQuery = "registrations" | "common-dir";
 
 // ceiling: Git does not look in or above this directory for a repository.
 export function inspectGit(
-  program: ResolvedProgram,
+  program: GitProgram,
   cwd: string,
   args: string[],
   ceiling?: string,
@@ -102,7 +104,7 @@ export function inspectGit(
   return inspectGitInput(program, cwd, args, "", ceiling);
 }
 export function inspectGitInput(
-  program: ResolvedProgram,
+  program: GitProgram,
   cwd: string,
   args: string[],
   input: string,
@@ -112,7 +114,7 @@ export function inspectGitInput(
 }
 
 export async function discoverGit(
-  program: ResolvedProgram | undefined,
+  program: GitProgram | undefined,
   repo: string,
   caller: string,
   query: DiscoveryQuery,
@@ -174,11 +176,11 @@ export function superviseNode(
 
 export function superviseIdentity(
   node: ResolvedProgram,
-  git: ResolvedProgram,
+  git: GitProgram,
   source: string,
   data: string[],
 ): Promise<Buffer> {
-  return superviseNode(node, source, [Buffer.from(programPath(git)).toString("hex"), ...data]);
+  return superviseNode(node, source, [Buffer.from(gitProgramPath(git)).toString("hex"), ...data]);
 }
 
 // This prelude runs in the supervised worker. Its caller decodes and checks
@@ -190,22 +192,19 @@ function gitLauncher(program) {
 }
 `;
 
-export function transportConfig(
-  program: ResolvedProgram,
-  cwd: string,
-  args: string[],
-): Promise<Buffer> {
+export function transportConfig(program: GitProgram, cwd: string, args: string[]): Promise<Buffer> {
   return readGit(program, cwd, args, "", true);
 }
 
-function readGit(
-  program: ResolvedProgram,
+async function readGit(
+  program: GitProgram,
   cwd: string,
   args: string[],
   input: string,
   transport: boolean,
   ceiling?: string,
 ) {
+  gitProgramPath(program);
   return run(
     program,
     [...settings, ...checkoutSettings, ...args],
@@ -481,15 +480,15 @@ export function remoteCommand(args: string[]): string {
   ].join(" ");
 }
 
-export function inspectRemote(
-  program: ResolvedProgram,
+export async function inspectRemote(
+  program: GitProgram,
   cwd: string,
   args: string[],
   timeout: number,
 ): Promise<Buffer> {
   return transport(
     program,
-    [...settings, ...remoteSettings(programPath(program)), ...args],
+    [...settings, ...remoteSettings(gitProgramPath(program)), ...args],
     cwd,
     timeout,
     {

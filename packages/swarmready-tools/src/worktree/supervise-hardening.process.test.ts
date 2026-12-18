@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { childProcess, execFileSync, spawn, testGit } from "../test/worktree-process.ts";
+import { childProcess, execFileSync, spawn, withTestGit } from "../test/worktree-process.ts";
 import { requireProgram, shellProgram } from "./git-program.ts";
 import { launchObserver, protectTransports } from "./git.ts";
 import { superviseProcess } from "./supervise-process.ts";
@@ -95,9 +95,11 @@ void test(
       assert.equal(direct.stdout.length, 0);
       assert.ok(direct.stderr.length);
       assert.equal(
-        await superviseProcess(requireProgram(await testGit()), args, 2000, false, {
-          rejectStderr: true,
-        }),
+        await withTestGit((git) =>
+          superviseProcess(requireProgram(git), args, 2000, false, {
+            rejectStderr: true,
+          }),
+        ),
         undefined,
       );
     } finally {
@@ -191,7 +193,8 @@ for (const gitChild of [false, true])
         const source = `
     const {superviseProcess}=await import(new URL("./supervise-process.ts",process.argv[1]));
     const {shellProgram,withGitSelection,gitProgram}=await import(new URL("./git-program.ts",process.argv[1]));
-    const result=await superviseProcess(${gitChild ? "await withGitSelection(gitProgram)" : "shellProgram()"},JSON.parse(process.argv[2]),${signal ? "5000" : "1000"});
+    const supervise=(program)=>superviseProcess(program,JSON.parse(process.argv[2]),${signal ? "5000" : "1000"});
+    const result=await ${gitChild ? "withGitSelection(()=>supervise(gitProgram()))" : "supervise(shellProgram())"};
     if(result!==undefined) process.exitCode=1;
   `;
         const watcher = fs.watch(dir);
