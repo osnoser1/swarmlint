@@ -996,6 +996,380 @@ void test("WL-process-unknown-mount-namespace reader PID reused before mountinfo
   assert.ok(m?.active === true || view.partial === true, "stale reader table must keep");
 });
 
+void test("WL-process-unknown-mount-namespace third foreign namespace reader goes stale, keeps (#621)", () => {
+  // Three foreign mount namespaces (mnt:[2], mnt:[3], mnt:[4]) produce four
+  // entries in snapshots (self + three foreign). The first two foreign readers
+  // stay stable while the third (pA of mnt:[4]) has its PID reused before
+  // mountinfo and then exits; re-reading only the first two snapshots misses it.
+  const [p1 = "500", p2 = "501", pA = "502", pB = "503"] = [
+    "500",
+    "501",
+    "502",
+    "503",
+    "504",
+  ].filter((p) => p !== self);
+  const d1 = "/proc/" + p1 + "/task/" + p1;
+  const d2 = "/proc/" + p2 + "/task/" + p2;
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let phase: "live" | "exited" = "live";
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc")
+        return phase === "live" ? ["1", self, p1, p2, pA, pB] : ["1", self, p1, p2, pB];
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === d1 + "/mountinfo" || path === d2 + "/mountinfo") return rootMount;
+      if (path === dA + "/mountinfo") {
+        phase = "exited";
+        return rootMount;
+      }
+      if (path === dB + "/mountinfo") return withBind;
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === d1 + "/ns/mnt") return "mnt:[2]";
+      if (path === d2 + "/ns/mnt") return "mnt:[3]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[4]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/cwd") return "/mnt/wt";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+      if (path === "/mnt/wt") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(
+    m?.active === true || view.partial === true,
+    "third foreign namespace stale reader must keep",
+  );
+});
+
+void test("WL-process-unknown-mount-namespace foreign mount table changes during task inspection, keeps (#621)", () => {
+  // Reader pA of mnt:[2] stays alive with a stable mount table through the
+  // mountinfo reads. During task inspection of pB (its fd listing), mnt:[2]
+  // mounts /ck/wt at /mnt/wt and pB holds an open fd there. Only a snapshot
+  // re-read after task inspection catches the change and triggers a second scan.
+  const [pA, pB] =
+    self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let mounted = false;
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc") return ["1", self, pA, pB];
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      if (path === dB + "/fd") {
+        mounted = true;
+        return ["3"];
+      }
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path === dA + "/mountinfo") return mounted ? withBind : rootMount;
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[2]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/fd/3") return "/mnt/wt/file";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path === "/ck/wt" || path === dB + "/fd/3" || path === dB + "/root/mnt/wt/file")
+        return wtId;
+      if (path === "/mnt/wt/file") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(
+    m?.active === true || view.partial === true,
+    "mount change during task inspection must keep",
+  );
+});
+
+void test("WL-process-unknown-mount-namespace earlier foreign namespace reader goes stale while later ones stay valid, keeps (#621)", () => {
+  // Four foreign mount namespaces (mnt:[2]..mnt:[5]) produce five entries in
+  // snapshots (self + four foreign). The earliest foreign reader (pA of mnt:[2])
+  // goes stale while mnt:[3], mnt:[4], and mnt:[5] stay valid, killing suffix
+  // slices such as slice(-1), slice(-2), and slice(-3).
+  const [pA = "500", pB = "501", p3 = "502", p4 = "503", p5 = "504"] = [
+    "500",
+    "501",
+    "502",
+    "503",
+    "504",
+    "505",
+  ].filter((p) => p !== self);
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const d3 = "/proc/" + p3 + "/task/" + p3;
+  const d4 = "/proc/" + p4 + "/task/" + p4;
+  const d5 = "/proc/" + p5 + "/task/" + p5;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let phase: "live" | "exited" = "live";
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc")
+        return phase === "live" ? ["1", self, pA, pB, p3, p4, p5] : ["1", self, pB, p3, p4, p5];
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === d3 + "/mountinfo" || path === d4 + "/mountinfo" || path === d5 + "/mountinfo")
+        return rootMount;
+      if (path === dA + "/mountinfo") {
+        phase = "exited";
+        return rootMount;
+      }
+      if (path === dB + "/mountinfo") return withBind;
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[2]";
+      if (path === d3 + "/ns/mnt") return "mnt:[3]";
+      if (path === d4 + "/ns/mnt") return "mnt:[4]";
+      if (path === d5 + "/ns/mnt") return "mnt:[5]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/cwd") return "/mnt/wt";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+      if (path === "/mnt/wt") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(
+    m?.active === true || view.partial === true,
+    "earlier foreign namespace stale reader must keep",
+  );
+});
+
+void test("WL-process-unknown-mount-namespace /proc/self/mountinfo changes during scan, keeps (#621)", () => {
+  // The inspector's own /proc/self/mountinfo (index 0 of snapshots) changes
+  // during task inspection when a bind mount of /ck/wt appears at /mnt/wt and
+  // pA holds an open fd there. Skipping index 0 (e.g. slice(1)) misses it.
+  const pA = self === "500" ? "501" : "500";
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const withBind = rootMount + procMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let mounted = false;
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc") return ["1", self, pA];
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      if (path === dA + "/fd") {
+        mounted = true;
+        return ["3"];
+      }
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return mounted ? withBind : rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dA + "/fd/3") return "/mnt/wt/file";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path === "/ck/wt" || path === dA + "/fd/3" || path === "/mnt/wt/file") return wtId;
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(m?.active === true || view.partial === true, "self mountinfo change must keep");
+});
+
+void test("WL-process-unknown-mount-namespace foreign reader exits during another task's inspection, keeps (#621)", () => {
+  // Reader pA of mnt:[2] stays alive through the mountinfo reads with a stale
+  // table lacking the bind, then exits while pB's fds are inspected. Only a
+  // snapshot re-read after task inspection catches the ENOENT and rescans.
+  const [pA, pB] =
+    self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let phase: "live" | "exited" = "live";
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc") return phase === "live" ? ["1", self, pA, pB] : ["1", self, pB];
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      if (path === dB + "/fd") {
+        phase = "exited";
+        return [];
+      }
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === dA + "/mountinfo") return rootMount;
+      if (path === dB + "/mountinfo") return withBind;
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[2]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/cwd") return "/mnt/wt";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+      if (path === "/mnt/wt") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(
+    m?.active === true || view.partial === true,
+    "foreign reader exit during task inspection must keep",
+  );
+});
+
+void test("WL-process-unknown-mount-namespace foreign mount table changes during task starttime re-check, keeps (#621)", () => {
+  // Mount table in mnt:[2] stays unchanged through mountinfo reads and task
+  // inspection, then changes when pB's stat is re-read in the starttime/ns
+  // re-check loop. Moving the snapshot re-read before the starttime/ns re-check
+  // misses the change.
+  const [pA, pB] =
+    self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let bStatReads = 0;
+  let mounted = false;
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc") return ["1", self, pA, pB];
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path === dA + "/mountinfo") return mounted ? withBind : rootMount;
+      if (path === dB + "/stat") {
+        bStatReads++;
+        if (bStatReads >= 2) mounted = true;
+        return procStat("100");
+      }
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[2]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/cwd") return "/mnt/wt";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+      if (path === "/mnt/wt") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(
+    m?.active === true || view.partial === true,
+    "mount change during starttime re-check must keep",
+  );
+});
+
 void test("WL-process-unknown-mount-namespace chrooted foreign reader never counts as full coverage (F3)", () => {
   const [pA, pB] =
     self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
