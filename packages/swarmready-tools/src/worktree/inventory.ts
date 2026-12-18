@@ -19,20 +19,6 @@ import { ownershipPass } from "./ownership.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
 
-export function contract(): {
-  version: number;
-  capabilities: string[];
-  reasons: string[];
-  invalidUtf8: string;
-} {
-  return {
-    version: 1,
-    capabilities: ["inventory"],
-    reasons: ["inspection-incomplete", ...gates.flatMap((gate) => gate.reasons)].sort(),
-    invalidUtf8: "bytes:<hex>",
-  };
-}
-
 export function checkIndex(runtime = process.argv[0], dir = import.meta.dirname + "/gates"): void {
   // Builds regenerate the static imports. Direct source runs can outlive a branch switch.
   // scriptc keeps the source URL, but its binary must not read the build checkout.

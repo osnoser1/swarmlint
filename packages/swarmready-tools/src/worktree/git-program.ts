@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, isAbsolute } from "node:path";
 
 import { ToolError } from "../shared/output.ts";
+import { supportedRuntime } from "./runtime.ts";
 
 const resolved = Symbol("resolved");
 const selected = Symbol("git");
@@ -117,9 +118,10 @@ export function runtimeProgram(): ResolvedProgram {
   return issue(process.execPath);
 }
 
+// The native build cannot interpret the worker text. Use the shared runtime
+// predicate, so a real Node.js named nodejs passes and Bun named node fails.
 export function nodeProgram(): ResolvedProgram | undefined {
-  // The packaged native binary cannot interpret the worker text.
-  return basename(process.execPath) === "node" ? runtimeProgram() : undefined;
+  return supportedRuntime() ? runtimeProgram() : undefined;
 }
 
 export function shellProgram(): ResolvedProgram {

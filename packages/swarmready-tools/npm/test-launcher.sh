@@ -16,15 +16,61 @@ fake() {
   mkdir -p "${1%/*}"
   cat > "$1" <<'SH'
 #!/bin/sh
+# Answer the runtime probe like Node.js 26, Bun named node or Node.js 20.
+if [ "${1-}" = -e ]; then
+  case ${FAKE_RUNTIME:-ok} in
+    ok)
+      printf swarmready-node-374
+      exit 0
+      ;;
+    wrong) printf swarmready-node-22*17 ;;
+    bun) printf 'Bun 1.4.3' ;;
+    old) printf 'Node.js 20.11.0' ;;
+  esac
+  exit 1
+fi
 printf '%s\0' "${0##*/}" "$@"
 echo "$$" > "$PID_FILE"
+echo "${SWARMREADY_PACKAGE_ROOT-unset}|${SWARMREADY_LAUNCHER_NODE-unset}" > "$ENV_FILE"
 exit "${FAKE_EXIT:-0}"
 SH
   chmod +x "$1"
 }
-export PID_FILE=$tmp/pid
+export PID_FILE=$tmp/pid ENV_FILE=$tmp/env
 fake "$tmp/node/node"
 fake "$tmp/bun/bun"
+fake "$tmp/nodejs/nodejs"
+ln -s nodejs "$tmp/nodejs/node"
+# Bun on PATH next to a node must never run retire.
+ln -s ../bun/bun "$tmp/node/bun"
+# route ARGS... prints node or native for the runtime the launcher picks.
+route() {
+  PATH=$tmp/node "${shell[@]}" "$bin" "$@" > "$tmp/out" 2> "$tmp/err"
+  test ! -s "$tmp/err"
+  tr '\0' '\n' < "$tmp/out" | head -n 1
+}
+# Routing cases mirror main.ts: --json anywhere is dropped, help wins.
+retire_cases=(
+  'node worktree retire'
+  'node --json worktree --json retire --json'
+  'node worktree retire --branch retire'
+  'node worktree retire -- x'
+  'node worktree retire --repo-dir /tmp/a:--help'
+  'node worktree retire --path x:--help --json'
+  'native worktree inventory --branch retire'
+  'native worktree'
+  'native worktree --json'
+  'native help worktree retire'
+  'native --help worktree retire'
+  'native worktree --help retire'
+  'native worktree retire --help'
+  'native worktree retire --json x --help'
+  'native worktree retire -- --help'
+  'native worktree retire --repo-dir /tmp/a:--help --help'
+  'native worktree -- retire'
+  'native retire worktree'
+  'native evidence worktree retire'
+)
 args=(evidence 'a b' $'a\nb' -- '' '*' 'back\slash')
 for runner in dash busybox bash; do
   shell=("$(command -v "$runner")")
@@ -70,6 +116,66 @@ for runner in dash busybox bash; do
     grep -q 'cannot find the package' "$tmp/err"
   done
 
+  for case in "${retire_cases[@]}"; do
+    read -r -a words <<< "$case"
+    picked=$(route "${words[@]:1}")
+    expected=swarmready
+    if [[ ${words[0]} == node ]]; then expected=node; fi
+    test "$picked" = "$expected" || {
+      echo "routed $case to $picked" >&2
+      false
+    }
+  done
+  # Node passes the probe: exec it silently with the original arguments.
+  route worktree retire --json 'a b' > /dev/null
+  printf '%s\0' node "$root/dist/cli.js" worktree retire --json 'a b' | cmp - "$tmp/out"
+  test "$(cat "$PID_FILE")" != ""
+  # A real Node.js named nodejs behind a node link passes.
+  PATH=$tmp/nodejs "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err"
+  test ! -s "$tmp/err"
+  printf '%s\0' node "$root/dist/cli.js" worktree retire | cmp - "$tmp/out"
+  # The alias never routes, because main.ts prepends evidence.
+  PATH=$tmp/node "${shell[@]}" "$bin-evidence" worktree retire > "$tmp/out"
+  printf '%s\0' swarmready evidence worktree retire | cmp - "$tmp/out"
+  # Bun named node and Node.js 20 reach the native build with the package root.
+  for runtime in bun old; do
+    FAKE_RUNTIME=$runtime PATH=$tmp/node "${shell[@]}" "$bin" worktree retire > "$tmp/out"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+    found='Bun 1.4.3'
+    if [[ $runtime == old ]]; then found='Node.js 20.11.0'; fi
+    test "$(cat "$ENV_FILE")" = "$root|$found at $tmp/node/node"
+  done
+  # A node that exits 0 without printing the sentinel fails closed: /bin/true,
+  # an echo of its arguments, or the wrong text with exit 0. So does one that
+  # prints the sentinel but exits 1.
+  mkdir -p "$tmp/shim"
+  for shim in true echo wrong failing; do
+    case $shim in
+      true) printf '#!/bin/sh\nexit 0\n' > "$tmp/shim/node" ;;
+      echo) printf '#!/bin/sh\necho "$@"\n' > "$tmp/shim/node" ;;
+      wrong) printf '#!/bin/sh\nprintf swarmready-node-375\n' > "$tmp/shim/node" ;;
+      failing) printf '#!/bin/sh\nprintf swarmready-node-374\nexit 1\n' > "$tmp/shim/node" ;;
+    esac
+    chmod +x "$tmp/shim/node"
+    PATH=$tmp/shim "${shell[@]}" "$bin" worktree retire > "$tmp/out"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+    test "$(cat "$ENV_FILE")" = "$root|an unrecognized runtime at $tmp/shim/node"
+  done
+  FAKE_RUNTIME=wrong PATH=$tmp/node "${shell[@]}" "$bin" worktree retire > "$tmp/out"
+  printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+  # A relative PATH entry that starts with a dash still reaches node.
+  mkdir -p "$tmp/-dashdir"
+  cp "$tmp/node/node" "$tmp/-dashdir/node"
+  (cd "$tmp" && PATH=-dashdir "${shell[@]}" "$bin" worktree retire --json > "$tmp/out" 2> "$tmp/err")
+  test ! -s "$tmp/err"
+  printf '%s\0' node "$root/dist/cli.js" worktree retire --json | cmp - "$tmp/out"
+  # No node on PATH: the native build hears that none was found.
+  PATH=$tmp/empty "${shell[@]}" "$bin" worktree retire > "$tmp/out"
+  test "$(cat "$ENV_FILE")" = "$root|"
+  # Other commands never get the retire variables.
+  PATH=$tmp/node "${shell[@]}" "$bin" worktree inventory > "$tmp/out"
+  test "$(cat "$ENV_FILE")" = "unset|unset"
+
   printf '#!/bin/sh\nkill -TERM $$\n' > "$native"
   rc=0
   { PATH=$tmp/empty "${shell[@]}" "$bin" x || rc=$?; } 2> "$tmp/err"
@@ -84,4 +190,17 @@ for runner in dash busybox bash; do
   PATH=$tmp/empty "${shell[@]}" "$bin" x 2>"$tmp/err" || rc=$?
   test "$rc" = 127
   grep -q 'install optional dependencies' "$tmp/err"
+  # Without the native build, retire never falls back to Bun or a failing node.
+  for runtime in bun old; do
+    rc=0
+    FAKE_RUNTIME=$runtime PATH=$tmp/node "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err" || rc=$?
+    test "$rc" = 127
+    test ! -s "$tmp/out"
+    grep -q "worktree retire needs Node.js 22.17.0 or later on PATH; found .* at $tmp/node/node" "$tmp/err"
+  done
+  rc=0
+  PATH=$tmp/bun "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err" || rc=$?
+  test "$rc" = 127
+  test ! -s "$tmp/out"
+  grep -q 'found no node' "$tmp/err"
 done
