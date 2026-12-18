@@ -113,6 +113,64 @@ void test("WL-process-container-mount a host-root bind after another mount expos
     assert.equal(mounts(target), true, target);
 });
 
+void test("WL-process-container-mount a host-root bind first with other mount types and on a later container exposes every checkout (#621)", async (t) => {
+  // Position-independence checks: `/` listed first alongside multiple binds,
+  // tmpfs, and a volume; and `/` appearing only on a second container.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const unrelated = join(root, "unrelated");
+  const unrelated2 = join(root, "unrelated2");
+  const dataRoot = join(root, "docker-data");
+  mkdirSync(unrelated);
+  mkdirSync(unrelated2);
+  mkdirSync(dataRoot);
+  const targets = [join(root, "work"), join(root, "work", "nested"), "/srv/checkout"];
+
+  const firstSock = join(root, "first.sock");
+  const firstServer = createServer((req, res) => {
+    const data: Record<string, unknown> = {
+      "/containers/json": [{ Id: "c1" }],
+      "/containers/c1/json": {
+        Mounts: [
+          { Type: "bind", Source: "/" },
+          { Type: "bind", Source: unrelated },
+          { Type: "bind", Source: unrelated2 },
+          { Type: "tmpfs" },
+          { Type: "volume", Name: "cache", Source: "/unreadable" },
+        ],
+      },
+      "/volumes/cache": { Driver: "local", Options: null },
+      "/info": { DockerRootDir: dataRoot },
+    };
+    res.end(JSON.stringify(data[req.url ?? ""]));
+  });
+
+  const secondSock = join(root, "second.sock");
+  const secondServer = createServer((req, res) => {
+    const data: Record<string, unknown> = {
+      "/containers/json": [{ Id: "first" }, { Id: "second" }],
+      "/containers/first/json": { Mounts: [{ Type: "bind", Source: unrelated }] },
+      "/containers/second/json": { Mounts: [{ Type: "bind", Source: "/" }] },
+    };
+    res.end(JSON.stringify(data[req.url ?? ""]));
+  });
+
+  t.after(() => {
+    firstServer.close();
+    secondServer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  firstServer.listen(firstSock);
+  secondServer.listen(secondSock);
+  await Promise.all([once(firstServer, "listening"), once(secondServer, "listening")]);
+
+  const { containerMounts } = await import("./containers.ts");
+  const firstMounts = await containerMounts([firstSock]);
+  for (const target of targets) assert.equal(firstMounts(target), true, "first-pos: " + target);
+
+  const secondMounts = await containerMounts([secondSock]);
+  for (const target of targets) assert.equal(secondMounts(target), true, "second-ctr: " + target);
+});
+
 void test("WL-process-runtime-sockets includes Unix overrides and rootless defaults", async () => {
   const { runtimeSockets } = await import("./containers.ts");
   assert.deepEqual(runtimeSockets({}), ["/var/run/docker.sock", "/run/podman/podman.sock"]);
