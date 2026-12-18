@@ -424,7 +424,6 @@ void test(
         { id: "A", item: "a", keys: keysA },
       ],
       {
-        lockDir: dir,
         admitBudgetMs: 175,
         monotonic: () => clock,
         sleep: async (ms) => {
@@ -501,7 +500,6 @@ void test(
       },
     });
     const timedOut = await acquireResourcePool(provider, poolKey, {
-      lockDir: dir,
       admitBudgetMs: 100,
       monotonic: () => clock,
     });
@@ -511,7 +509,6 @@ void test(
     await holder.stop();
 
     const acquired = await acquireResourcePool(provider, poolKey, {
-      lockDir: dir,
       admitBudgetMs: 100,
       monotonic: () => clock,
     });
@@ -616,7 +613,7 @@ void test(
 );
 
 void test(
-  "admitBatch and acquireResourcePool inherit provider.lockDir and reject a divergent lockDir",
+  "admitBatch and acquireResourcePool surface AdmissionUnavailableError when XDG_STATE_HOME and HOME are unset and use provider.lockDir in timeout diagnostics",
   { skip: process.platform !== "linux" },
   async (t) => {
     // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
@@ -624,9 +621,37 @@ void test(
       t.skip("util-linux flock unavailable");
       return;
     }
+    const k0 = pathAdmissionKey("/repo/.git", "/trees/unset-env");
+    const poolKey = resourcePoolAdmissionKey("/repo/.git", "unset-env-pool");
+
+    // (a) With XDG_STATE_HOME and HOME unset, both helpers delegate to
+    // provider.acquire() and reject with AdmissionUnavailableError (never a bare Error).
+    const prevState = process.env.XDG_STATE_HOME;
+    const prevHome = process.env.HOME;
+    delete process.env.XDG_STATE_HOME;
+    delete process.env.HOME;
+    try {
+      const unsetProvider = createLinuxAdmissionProvider();
+      assert.equal(unsetProvider.lockDir, undefined);
+      await assert.rejects(
+        () => admitBatch(unsetProvider, [{ id: "g", item: "g", keys: [k0] }]),
+        (error: unknown) =>
+          error instanceof AdmissionUnavailableError && error.next.includes("XDG_STATE_HOME"),
+      );
+      await assert.rejects(
+        () => acquireResourcePool(unsetProvider, poolKey),
+        (error: unknown) =>
+          error instanceof AdmissionUnavailableError && error.next.includes("XDG_STATE_HOME"),
+      );
+    } finally {
+      if (prevState === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = prevState;
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+
+    // (b) On timeout, diagnostics lazily read provider.lockDir.
     const dir = makeLockDir(t);
-    const k0 = pathAdmissionKey("/repo/.git", "/trees/n4");
-    const poolKey = resourcePoolAdmissionKey("/repo/.git", "n4-pool");
     const holder0 = await spawnFlockHolder(t, admissionLockPath(dir, k0), "exclusive");
     const holderPool = await spawnFlockHolder(t, admissionLockPath(dir, poolKey), "exclusive");
 
@@ -656,15 +681,6 @@ void test(
     });
     assert.equal(pool.ok, false);
     assert.equal(pool.diagnostic, admissionTimeoutDiagnostic(dir, [poolKey]));
-
-    await assert.rejects(
-      () => admitBatch(provider, [{ id: "g", item: "g", keys: [k0] }], { lockDir: "/other/locks" }),
-      /lockDir option must match provider\.lockDir/u,
-    );
-    await assert.rejects(
-      () => acquireResourcePool(provider, poolKey, { lockDir: "/other/locks" }),
-      /lockDir option must match provider\.lockDir/u,
-    );
 
     await holder0.stop();
     await holderPool.stop();
