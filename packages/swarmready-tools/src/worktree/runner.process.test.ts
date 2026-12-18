@@ -184,6 +184,8 @@ void test("WL-stalled-fuse shell treats -foo as a directory", async (t) => {
   });
   mkdirSync(join(root, "-foo"));
   process.chdir(root);
-  const git = requireProgram(await withGitSelection(gitProgram));
-  assert.match((await runner.inspectGit(git, "-foo", ["--version"])).toString(), /^git version/u);
+  const version = await withGitSelection(() =>
+    runner.inspectGit(requireProgram(gitProgram()), "-foo", ["--version"]),
+  );
+  assert.match(version.toString(), /^git version/u);
 });

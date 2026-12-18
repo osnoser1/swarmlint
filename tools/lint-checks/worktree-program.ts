@@ -19,6 +19,10 @@ const blocking = new Set([
   "execFileSync",
 ]);
 const loaders = new Set(["require", "createRequire", "getBuiltinModule", "binding", "Bun"]);
+// A Git handle lives only as long as the pass that selected it. Only these
+// entry points may start a pass. The retire slice adds its own entry point.
+const selector = "worktree/git-program.ts";
+const selectionEntries = new Set(["worktree/inventory.ts"]);
 
 // A consumer may use launch results, but must not expose the launcher
 // itself or a function that forwards its result unchanged.
@@ -66,6 +70,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     if ((file.startsWith("worktree/") || file === "tools/worktree.ts") && file !== launcher)
       reachable.add(file);
     const parsed = parseSync(file, source);
+    checkSelection(file, source, parsed.module);
     const unsafe = new Map<number, string>();
     blockingReports.set(file, unsafe);
     const scanner = file === "worktree/linux-process.ts" || file === "worktree/observation.ts";
@@ -286,6 +291,41 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     }
     for (const target of dependencies.get(file) ?? []) reachable.add(target);
     for (const start of reports.get(file) ?? []) report(file, files.get(file) ?? "", start);
+  }
+  // Reject any route to withGitSelection outside the approved entry points:
+  // a named import or re-export, a namespace, a barrel or a dynamic import.
+  function checkSelection(
+    file: string,
+    source: string,
+    module: ReturnType<typeof parseSync>["module"],
+  ) {
+    if (selectionEntries.has(file) || file === selector) return;
+    const root = "/" + src + "/";
+    const selects = (name: string) =>
+      name.startsWith(".") &&
+      fileURLToPath(new URL(name, "file://" + root + file)) === root + selector;
+    // Type-only entries carry no value. Any other non-name entry carries the whole module.
+    const reaches = (request: string, name: { kind: string; name: string | null }, type: boolean) =>
+      selects(request) && !type && (name.kind !== "Name" || name.name === "withGitSelection");
+    const starts: number[] = [];
+    for (const { moduleRequest, entries } of module.staticImports)
+      for (const { importName, isType } of entries)
+        if (reaches(moduleRequest.value, importName, isType)) starts.push(moduleRequest.start);
+    for (const { entries } of module.staticExports)
+      for (const { moduleRequest, importName, isType, start } of entries)
+        if (moduleRequest && reaches(moduleRequest.value, importName, isType)) starts.push(start);
+    for (const { moduleRequest } of module.dynamicImports) {
+      const text = source
+        .slice(moduleRequest.start, moduleRequest.end)
+        .replace(/^["'`]|["'`]$/gu, "");
+      if (selects(text)) starts.push(moduleRequest.start);
+    }
+    for (const start of starts) {
+      const line = source.slice(0, start).split("\n").length;
+      problems.add(
+        `${src}/${file}:${line}: swarmready-lint(worktree-program): Start a Git selection only in ${[...selectionEntries].join(", ")}. Read the running pass's Git with gitProgram().`,
+      );
+    }
   }
   function report(file: string, source: string, start: number) {
     const line = source.slice(0, start).split("\n").length;

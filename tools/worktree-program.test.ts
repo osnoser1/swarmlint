@@ -179,3 +179,46 @@ for (const [name, source, file = probe] of [
     assert.ok(checkProgramImports(files).length > 0);
   });
 }
+
+for (const [name, source, file = probe] of [
+  ["named", 'import { withGitSelection } from "./git-program.ts";'],
+  ["alias", 'import { withGitSelection as pass } from "./git-program.ts";'],
+  ["namespace", 'import * as gp from "./git-program.ts"; gp.withGitSelection(run);'],
+  ["query", 'import { withGitSelection } from "./git-program.ts?copy";'],
+  ["dynamic", 'const { withGitSelection } = await import("./git-program.ts");'],
+  ["re-export", 'export { withGitSelection } from "./git-program.ts";'],
+  ["barrel", 'export * from "../worktree/git-program.ts";', "shared/bridge.ts"],
+  ["namespace export", 'export * as gp from "./git-program.ts";'],
+  ["gate", 'import { withGitSelection } from "../git-program.ts";', "worktree/gates/probe.ts"],
+  [
+    "tool entry",
+    'import { withGitSelection } from "../worktree/git-program.ts";',
+    "tools/worktree.ts",
+  ],
+] as const) {
+  void test("worktree program rejects a Git selection outside inventory via " + name, () => {
+    const errors = checkProgramImports(new Map([[file, source]]));
+    assert.equal(errors.length, 1);
+    assert.match(errors[0] ?? "", /Start a Git selection only in worktree\/inventory\.ts/u);
+  });
+}
+
+void test("worktree program allows the approved Git selection entry and pass readers", () => {
+  assert.deepEqual(
+    checkProgramImports(
+      new Map([
+        [
+          "worktree/inventory.ts",
+          'import { gitProgram, withGitSelection } from "./git-program.ts";',
+        ],
+        [
+          probe,
+          'import { gitProgram, requireProgram, type ResolvedProgram } from "./git-program.ts";',
+        ],
+        ["worktree/gates/probe.ts", 'import { requireProgram } from "../git-program.ts";'],
+        ["worktree/types.ts", 'import type * as gp from "./git-program.ts";'],
+      ]),
+    ),
+    [],
+  );
+});

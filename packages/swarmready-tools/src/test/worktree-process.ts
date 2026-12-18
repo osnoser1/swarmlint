@@ -1,5 +1,6 @@
 import {
   gitProgram,
+  programPath,
   requireProgram,
   resolveProgram,
   withGitSelection,
@@ -14,12 +15,12 @@ import {
 export { default as childProcess, execFileSync, spawn } from "node:child_process";
 export type { SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
 
-export async function inspectGit(cwd: string, args: string[], ceiling?: string): Promise<Buffer> {
-  return readGit(requireProgram(await testGit()), cwd, args, ceiling);
+export function inspectGit(cwd: string, args: string[], ceiling?: string): Promise<Buffer> {
+  return withTestGit((git) => readGit(requireProgram(git), cwd, args, ceiling));
 }
 
-export async function inspectRemote(cwd: string, args: string[], timeout: number): Promise<Buffer> {
-  return readRemote(requireProgram(await testGit()), cwd, args, timeout);
+export function inspectRemote(cwd: string, args: string[], timeout: number): Promise<Buffer> {
+  return withTestGit((git) => readRemote(requireProgram(git), cwd, args, timeout));
 }
 
 export async function inspectGithub(args: string[], timeout: number): Promise<string> {
@@ -28,6 +29,16 @@ export async function inspectGithub(args: string[], timeout: number): Promise<st
 
 export { gitProgram as pickGit, resolveProgram as pickProgram } from "../worktree/git-program.ts";
 
-export async function testGit(): Promise<ResolvedProgram | undefined> {
-  return withGitSelection(gitProgram);
+// A Git handle is valid only inside its pass. Launch inside the callback: it
+// joins the running pass, or starts one when none is running.
+export async function withTestGit<T>(
+  run: (git: ResolvedProgram | undefined) => T | Promise<T>,
+): Promise<T> {
+  const current = gitProgram();
+  if (current !== undefined) return run(current);
+  return withGitSelection(() => run(gitProgram()));
+}
+
+export function testGitPath(): Promise<string | undefined> {
+  return withTestGit((git) => (git === undefined ? undefined : programPath(git)));
 }

@@ -5,24 +5,35 @@ import { ToolError } from "../shared/output.ts";
 
 const resolved = Symbol("resolved");
 export type ResolvedProgram = { readonly [resolved]: true };
-const programs = new WeakMap<ResolvedProgram, string>();
+// A Git handle belongs to the pass that selected it. Other programs carry no pass.
+type Issued =
+  | { readonly kind: "program"; readonly path: string }
+  | { readonly kind: "git"; readonly path: string; readonly pass: Selection };
+const programs = new WeakMap<ResolvedProgram, Issued>();
 
-function issue(path: string): ResolvedProgram {
+function issue(path: string, pass?: Selection): ResolvedProgram {
   const handle = Object.freeze({ [resolved]: true } as const);
-  programs.set(handle, path);
+  programs.set(
+    handle,
+    pass === undefined ? { kind: "program", path } : { kind: "git", path, pass },
+  );
   return handle;
 }
 
+// Accept a Git handle only in the async context of its own pass, and only
+// until that pass returns. A copied store or a continuation that outlived
+// the pass fails here.
 export function programPath(program: ResolvedProgram): string {
-  const path = programs.get(program);
-  if (path === undefined) throw new Error("Use a resolver-issued program.");
-  return path;
+  const issued = programs.get(program);
+  if (issued === undefined) throw new Error("Use a resolver-issued program.");
+  if (issued.kind === "git" && (selection.getStore() !== issued.pass || !open.has(issued.pass)))
+    throw new Error("Use the Git selection of the current inventory pass.");
+  return issued.path;
 }
 
 async function findProgram(name: string, path = process.env.PATH ?? "") {
   const { outside } = await import("./git.ts");
-  const found = await outside("program", name, path);
-  return found ? issue(found) : undefined;
+  return outside("program", name, path);
 }
 export function scannerProgram(name: "getfacl" | "/bin/ps" | "/usr/sbin/lsof"): ResolvedProgram {
   if (!["getfacl", "/bin/ps", "/usr/sbin/lsof"].includes(name)) throw new Error("Unknown scanner");
@@ -31,7 +42,7 @@ export function scannerProgram(name: "getfacl" | "/bin/ps" | "/usr/sbin/lsof"): 
 
 export function resolveProgram(name: string, path?: string): Promise<ResolvedProgram | undefined> {
   if (basename(name) === "git") throw new Error("Use the Git selection from inventory.");
-  return findProgram(name, path);
+  return findProgram(name, path).then((found) => (found ? issue(found) : undefined));
 }
 
 // Share the pass across module copies, but keep each issuer's WeakMap private.
@@ -40,12 +51,21 @@ type Selection = { readonly program: ResolvedProgram | undefined };
 const key = Symbol.for("@swarm-ax/swarmready-tools/worktree/git-selection");
 const registry = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<Selection> };
 const selection = (registry[key] ??= new AsyncLocalStorage<Selection>());
+// Passes of this module copy that have not returned yet.
+const open = new WeakSet<Selection>();
 
+// One selection per pass. Only approved entry points start one (see the
+// worktree-program lint); everything else reads it with gitProgram().
 export async function withGitSelection<T>(run: () => T | Promise<T>): Promise<T> {
-  if (selection.getStore() !== undefined) return run();
-  let program: ResolvedProgram | undefined;
+  if (selection.getStore() !== undefined)
+    throw new ToolError(
+      "WORKTREE_DISCOVERY",
+      "A Git selection is already active. Use one Git selection per pass. Keep all checkouts.",
+      "Read the running pass's Git with gitProgram() instead of starting another selection.",
+    );
+  let found: string;
   try {
-    program = await findProgram("git");
+    found = await findProgram("git");
   } catch {
     throw new ToolError(
       "WORKTREE_DISCOVERY",
@@ -53,7 +73,14 @@ export async function withGitSelection<T>(run: () => T | Promise<T>): Promise<T>
       "Run command -v git and check each directory on PATH.",
     );
   }
-  return selection.run({ program }, run);
+  const pass: { program: ResolvedProgram | undefined } = { program: undefined };
+  if (found) pass.program = issue(found, pass);
+  open.add(pass);
+  try {
+    return await selection.run(pass, run);
+  } finally {
+    open.delete(pass);
+  }
 }
 
 export function gitProgram(): ResolvedProgram | undefined {

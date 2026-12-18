@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { execFileSync, inspectGit, testGit } from "../test/worktree-process.ts";
+import { execFileSync, inspectGit, withTestGit } from "../test/worktree-process.ts";
 import { gates } from "./gates.generated.ts";
 import { gate as treeWalk } from "./gates/tree-walk.ts";
 import { outside } from "./git.ts";
@@ -179,8 +179,8 @@ void test("WL-registered-path-symlink", async (t) => {
   // Both spellings reach one physical checkout and one admin directory.
   const { classifyAll, lookupIdentities } = await import("./identity-batch.ts");
   const common = join(repo, ".git");
-  const { rows: spellings } = await classifyAll([topic, target], common, async (data) =>
-    lookupIdentities(data, (await testGit()) ?? null),
+  const { rows: spellings } = await classifyAll([topic, target], common, (data) =>
+    withTestGit((git) => lookupIdentities(data, git ?? null)),
   );
   assert.equal(spellings.length, 2);
   for (const row of spellings) assert.deepEqual(row, spellings[0]);
@@ -484,9 +484,9 @@ void test("WL-unreadable-git-identity fails discovery when the listing loses one
     defaultBranch: "main",
     refs: [],
     patterns: [],
-    identityLookup: async (data: string[]) => {
+    identityLookup: (data: string[]) => {
       lookups++;
-      return lookupIdentities(data, (await testGit()) ?? null);
+      return withTestGit((git) => lookupIdentities(data, git ?? null));
     },
   };
   await inventory(options);
