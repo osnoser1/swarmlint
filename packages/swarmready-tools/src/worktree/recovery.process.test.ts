@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { childProcess, execFileSync } from "../test/worktree-process.ts";
@@ -1307,10 +1307,151 @@ void test(
           unreadableEnv.data.some((row) => row.reason === "recovery-required"),
           false,
         );
+        assert.equal(
+          readDispatchRecord(dispatchRecordPath(f.journalDir, commonBytes, targetBytes)).status,
+          "ok",
+        );
       } finally {
         chmodSync(gitFile, 0o600);
       }
     }
+  },
+);
+
+void test(
+  "#635: admin-unverified with replaced target and mode-000 .git reports Branch 4 recovery-required (exit 1) and keeps record",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const isRoot = (process.geteuid?.() ?? process.getuid?.()) === 0;
+    // capability: requires non-root euid so mode 000 blocks reading .git.
+    if (isRoot) {
+      t.skip("running as root bypasses mode 000 on .git");
+      return;
+    }
+    const f = makeFixture(t, "sr-635-");
+    const commonBytes = utf8PathBytes(f.common);
+    const wtA = join(f.trees, "wt-a");
+    f.git("worktree", "add", "-b", "branch-wt-a", wtA);
+    const adminA = realpathSync(
+      execFileSync("git", ["-C", wtA, "rev-parse", "--path-format=absolute", "--git-dir"], {
+        env: gitEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+        .toString()
+        .trim(),
+    );
+    const targetBytes = utf8PathBytes(wtA);
+    const adminBytes = utf8PathBytes(adminA);
+    const pins = await captureCheckoutPins(targetBytes, adminBytes);
+    assert.equal(pins.ok, true);
+
+    const rec = createDispatchRecord({
+      attemptId: "issue-635-replaced-target",
+      commonBytes,
+      canonicalTargetBytes: targetBytes,
+      rawTargetBytes: targetBytes,
+      canonicalAdminBytes: adminBytes,
+      branch: "branch-wt-a",
+      headOid: f.head,
+      pins: pins.pins,
+    });
+    assert.equal(writeDispatchRecord(f.journalDir, rec).ok, true);
+
+    // Add a peer worktree whose path is not UTF-8 so global identity lookup clears candidate.admin.
+    const addPeer = childProcess.spawnSync(
+      "/bin/sh",
+      ["-c", 'git worktree add --detach "$1/peer-$(printf "\\377\\376")"', "sh", f.trees],
+      { cwd: f.repo, env: gitEnv, encoding: "utf8" },
+    );
+    assert.equal(addPeer.status, 0, addPeer.stderr);
+
+    // Replace wt-a with a new directory whose .git is mode 000, keeping the old admin directory.
+    rmSync(wtA, { recursive: true, force: true });
+    mkdirSync(wtA, { mode: 0o700 });
+    const newGitFile = join(wtA, ".git");
+    writeFileSync(newGitFile, "gitdir: " + adminA + "\n", { mode: 0o600 });
+    f.restoreModes.push(newGitFile);
+    chmodSync(newGitFile, 0o000);
+    assert.equal(existsSync(adminA), true);
+
+    try {
+      const cli = runInventoryCli(f.repo, { XDG_STATE_HOME: f.stateDir });
+      assert.equal(cli.status, 1, cli.stderr || cli.stdout);
+      const env = JSON.parse(cli.stdout) as {
+        ok: boolean;
+        data: { path: string; reason: string; next: string }[];
+        error: { code: string; nextAction: string } | null;
+      };
+      assert.equal(env.ok, false);
+      assert.equal(env.error?.code, "WORKTREE_ACTION_REQUIRED");
+      const wtARow = env.data.find((row) => row.path === wtA);
+      assert.ok(wtARow, "expected inventory row for wt-a");
+      assert.equal(wtARow.reason, "recovery-required");
+      assert.ok(wtARow.next.includes(builtInRecoveryGuide.branch4), wtARow.next);
+      assert.ok(wtARow.next.includes("; cat "), wtARow.next);
+      assert.equal(
+        readDispatchRecord(dispatchRecordPath(f.journalDir, commonBytes, targetBytes)).status,
+        "ok",
+      );
+    } finally {
+      chmodSync(newGitFile, 0o600);
+    }
+
+    // When admin is unverified and pins cannot be read (lstat error), stay admin-unverified (exit 0).
+    const unreadablePinsScan = await scanOrphanJournal({
+      repo: f.repo,
+      commonBytes,
+      registered: [
+        {
+          index: 1,
+          entry: {
+            id: "wt-a",
+            path: wtA,
+            raw: wtA,
+            branch: "branch-wt-a",
+            head: f.head,
+            primary: false,
+            pathValid: true,
+            valid: true,
+            locked: false,
+            prunable: false,
+          },
+          canonicalTarget: wtA,
+        },
+      ],
+      retry: "R",
+      journalDir: f.journalDir,
+      lockDir: f.lockDir,
+      resolveAdmin: () => Promise.resolve({ ok: false, kind: "unknown", code: "EACCES" }),
+      lstatBatch: () =>
+        Promise.resolve([
+          {
+            status: "present",
+            kind: "dir",
+            dev: pins.pins.target.dev,
+            ino: pins.pins.target.ino,
+            birthtimeNs: pins.pins.target.birthtimeNs,
+          },
+          { status: "error", code: "EACCES" },
+          {
+            status: "present",
+            kind: "dir",
+            dev: pins.pins.admin.dev,
+            ino: pins.pins.admin.ino,
+            birthtimeNs: pins.pins.admin.birthtimeNs,
+          },
+        ]),
+    });
+    assert.equal(unreadablePinsScan.findings.length, 1);
+    const [unreadableFinding] = unreadablePinsScan.findings;
+    assert.ok(unreadableFinding !== undefined);
+    assert.equal(unreadableFinding.kind, "admin-unverified");
+    assert.equal(unreadableFinding.exitCode, 0);
   },
 );
 
@@ -1401,6 +1542,86 @@ void test(
           }
         },
       );
+    }
+  },
+);
+
+void test(
+  "#634: moved admin directory keeping its inode with recreated target and .git stays Branch 4 (not superseded) and keeps record",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const f = makeFixture(t, "sr-634-");
+    const commonBytes = utf8PathBytes(f.common);
+    const admission = createLinuxAdmissionProvider({ lockDir: f.lockDir });
+
+    const wt = join(f.trees, "wt-moved-admin");
+    f.git("worktree", "add", "-b", "branch-moved-admin", wt);
+    const oldAdmin = realpathSync(
+      execFileSync("git", ["-C", wt, "rev-parse", "--path-format=absolute", "--git-dir"], {
+        env: gitEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+        .toString()
+        .trim(),
+    );
+    const tBytes = utf8PathBytes(wt);
+    const oldAdminBytes = utf8PathBytes(oldAdmin);
+    const oldPins = await captureCheckoutPins(tBytes, oldAdminBytes);
+    assert.equal(oldPins.ok, true);
+
+    const rec = createDispatchRecord({
+      attemptId: "issue-634-moved-admin",
+      commonBytes,
+      canonicalTargetBytes: tBytes,
+      rawTargetBytes: tBytes,
+      canonicalAdminBytes: oldAdminBytes,
+      branch: "branch-moved-admin",
+      headOid: f.head,
+      pins: oldPins.pins,
+    });
+    assert.equal(writeDispatchRecord(f.journalDir, rec).ok, true);
+
+    // Move the admin directory to a new path (preserving dev/ino/birthtimeNs),
+    // recreate target and .git inodes, and point .git to the moved admin path.
+    const movedAdmin = join(dirname(oldAdmin), basename(oldAdmin) + "-moved");
+    renameSync(oldAdmin, movedAdmin);
+    rmSync(wt, { recursive: true, force: true });
+    mkdirSync(wt, { mode: 0o700 });
+    writeFileSync(join(wt, ".git"), "gitdir: " + movedAdmin + "\n", { mode: 0o600 });
+    const movedAdminBytes = utf8PathBytes(movedAdmin);
+
+    const hold = await admission.acquire(
+      [pathAdmissionKey(commonBytes, tBytes), adminAdmissionKey(commonBytes, movedAdminBytes)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold);
+    try {
+      const res = await reconcileJournalUnderAdmission({
+        repo: f.repo,
+        commonBytes,
+        canonicalTargetBytes: tBytes,
+        registered: true,
+        liveAdminBytes: movedAdminBytes,
+        admission,
+        hold,
+        journalDir: f.journalDir,
+      });
+      assert.equal(res.outcome, "recovery-required");
+      assert.equal(res.branch, 4);
+      assert.equal(res.exitCode, 1);
+      // dispatched-*.json MUST be retained, never deleted.
+      assert.equal(
+        readDispatchRecord(dispatchRecordPath(f.journalDir, commonBytes, tBytes)).status,
+        "ok",
+      );
+    } finally {
+      await admission.release(hold);
     }
   },
 );
