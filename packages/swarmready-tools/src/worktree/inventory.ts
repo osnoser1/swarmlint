@@ -33,10 +33,11 @@ export function contract(): {
   };
 }
 
-export function checkIndex(): void {
+export function checkIndex(runtime = process.argv[0], dir = import.meta.dirname + "/gates"): void {
   // Builds regenerate the static imports. Direct source runs can outlive a branch switch.
-  if (!import.meta.url.endsWith(".ts")) return;
-  const files = readdirSync(import.meta.dirname + "/gates")
+  // scriptc keeps the source URL, but its binary must not read the build checkout.
+  if (runtime === "scriptc" || !import.meta.url.endsWith(".ts")) return;
+  const files = readdirSync(dir)
     .filter((file) => file.endsWith(".ts"))
     .sort();
   if (gates.length !== files.length || JSON.stringify(files) !== JSON.stringify(gateFiles))

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   openSync,
   closeSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -19,9 +20,10 @@ import { evidenceSmoke } from "./evidence-smoke.ts";
 
 const cwd = import.meta.dirname;
 const dir = mkdtempSync(join(tmpdir(), "native-"));
-function run(command: string, args: string[], status = 0) {
-  const result = runCommand(command, args, cwd);
-  assert.equal(result.status, status, command + " " + args.join(" ") + "\n" + result.stderr);
+function run(command: string, args: string[], status = 0, at = cwd) {
+  const result = runCommand(command, args, at);
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, status, command + " " + args.join(" ") + "\n" + output);
   return result;
 }
 async function holderPid(path: string, held: Promise<{ stderr: string }>) {
@@ -72,8 +74,23 @@ try {
     [0, fromNode.stdout, fromNode.stderr],
     "native-config-probe.ts differs from Node. Reproduce: pnpm --filter @swarm-ax/swarmready-tools exec node native-smoke.ts",
   );
-  run("scriptc", ["build", "src/cli.ts", ...native, "-o", bin]);
+  // Installed binaries run without their build checkout. Build from a copy and
+  // delete it, so no check below can read the sources.
+  const source = join(dir, "source");
+  const pkg = join(source, "packages", "swarmready-tools");
+  cpSync(join(cwd, "src"), join(pkg, "src"), { recursive: true });
+  cpSync(join(cwd, "package.json"), join(pkg, "package.json"));
+  cpSync(join(cwd, "..", "..", "tsconfig.json"), join(source, "tsconfig.json"));
+  symlinkSync(join(cwd, "node_modules"), join(pkg, "node_modules"));
+  symlinkSync(join(cwd, "..", "..", "node_modules"), join(source, "node_modules"));
+  run("scriptc", ["build", "src/cli.ts", ...native, "-o", bin], 0, pkg);
+  rmSync(source, { recursive: true });
   symlinkSync(bin, bin + "-evidence");
+  assert.equal(
+    run(bin, ["worktree", "contract", "--json"]).stdout,
+    run(process.execPath, ["src/cli.ts", "worktree", "contract", "--json"]).stdout,
+    "The native worktree contract differs from Node without the build checkout.",
+  );
   for (const args of [[], ["{"], ["{}"], ["[1]"], ["null", "relative"]]) {
     const result = run(bin, ["--worktree-process-scan", ...args], 2);
     assert.equal(result.stdout, "");

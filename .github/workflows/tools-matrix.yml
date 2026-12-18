@@ -67,6 +67,9 @@ jobs:
         env:
           RUNTIME: ${{ matrix.node == 'bun' && 'bun' || 'node' }}
         run: |
+          # On Linux the build job used this checkout's path. Remove the sources
+          # so the native binaries run as they do from an installed package.
+          rm -rf packages/swarmready-tools/src
           target=$(node -p 'process.platform+"-"+process.arch+(process.platform==="linux"?"-gnu":"")')
           sh "$TOOLS/smoke.sh" npm "$target" "$RUNTIME"
           if [[ $RUNTIME == node ]]; then sh "$TOOLS/smoke.sh" pnpm "$target" node; fi
