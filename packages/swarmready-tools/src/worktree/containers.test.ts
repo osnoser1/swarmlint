@@ -79,6 +79,40 @@ void test("WL-process-container-mount a host-root bind exposes every checkout (#
     assert.equal(mounts(target), true, target);
 });
 
+void test("WL-process-container-mount a host-root bind after another mount exposes every checkout (#621)", async (t) => {
+  // Listing an unrelated bind before `{ Type: "bind", Source: "/" }` checks that
+  // containerMounts inspects every mount and applies the host-root rule even
+  // when a container has multiple mount sources.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const socket = join(root, "docker.sock");
+  const unrelated = join(root, "unrelated");
+  mkdirSync(unrelated);
+  const server = createServer((req, res) =>
+    res.end(
+      JSON.stringify(
+        req.url === "/containers/json"
+          ? [{ Id: "abc" }]
+          : {
+              Mounts: [
+                { Type: "bind", Source: unrelated },
+                { Type: "bind", Source: "/" },
+              ],
+            },
+      ),
+    ),
+  );
+  t.after(() => {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  server.listen(socket);
+  await once(server, "listening");
+  const { containerMounts } = await import("./containers.ts");
+  const mounts = await containerMounts([socket]);
+  for (const target of [join(root, "work"), join(root, "work", "nested"), "/srv/checkout"])
+    assert.equal(mounts(target), true, target);
+});
+
 void test("WL-process-runtime-sockets includes Unix overrides and rootless defaults", async () => {
   const { runtimeSockets } = await import("./containers.ts");
   assert.deepEqual(runtimeSockets({}), ["/var/run/docker.sock", "/run/podman/podman.sock"]);

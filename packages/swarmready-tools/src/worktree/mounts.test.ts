@@ -996,6 +996,136 @@ void test("WL-process-unknown-mount-namespace reader PID reused before mountinfo
   assert.ok(m?.active === true || view.partial === true, "stale reader table must keep");
 });
 
+void test("WL-process-unknown-mount-namespace third foreign namespace reader goes stale, keeps (#621)", () => {
+  // Three foreign mount namespaces (mnt:[2], mnt:[3], mnt:[4]) produce four
+  // entries in snapshots (self + three foreign). The first two foreign readers
+  // stay stable while the third (pA of mnt:[4]) has its PID reused before
+  // mountinfo and then exits; re-reading only the first two snapshots misses it.
+  const [p1 = "500", p2 = "501", pA = "502", pB = "503"] = [
+    "500",
+    "501",
+    "502",
+    "503",
+    "504",
+  ].filter((p) => p !== self);
+  const d1 = "/proc/" + p1 + "/task/" + p1;
+  const d2 = "/proc/" + p2 + "/task/" + p2;
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let phase: "live" | "exited" = "live";
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc")
+        return phase === "live" ? ["1", self, p1, p2, pA, pB] : ["1", self, p1, p2, pB];
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === d1 + "/mountinfo" || path === d2 + "/mountinfo") return rootMount;
+      if (path === dA + "/mountinfo") {
+        phase = "exited";
+        return rootMount;
+      }
+      if (path === dB + "/mountinfo") return withBind;
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === d1 + "/ns/mnt") return "mnt:[2]";
+      if (path === d2 + "/ns/mnt") return "mnt:[3]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[4]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/cwd") return "/mnt/wt";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+      if (path === "/mnt/wt") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(
+    m?.active === true || view.partial === true,
+    "third foreign namespace stale reader must keep",
+  );
+});
+
+void test("WL-process-unknown-mount-namespace foreign mount table changes during task inspection, keeps (#621)", () => {
+  // Reader pA of mnt:[2] stays alive with a stable mount table through the
+  // mountinfo reads. During task inspection of pB (its fd listing), mnt:[2]
+  // mounts /ck/wt at /mnt/wt and pB holds an open fd there. Only a snapshot
+  // re-read after task inspection catches the change and triggers a second scan.
+  const [pA, pB] =
+    self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let mounted = false;
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc") return ["1", self, pA, pB];
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      if (path === dB + "/fd") {
+        mounted = true;
+        return ["3"];
+      }
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path === dA + "/mountinfo") return mounted ? withBind : rootMount;
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[2]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/fd/3") return "/mnt/wt/file";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path === "/ck/wt" || path === dB + "/fd/3" || path === dB + "/root/mnt/wt/file")
+        return wtId;
+      if (path === "/mnt/wt/file") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(
+    m?.active === true || view.partial === true,
+    "mount change during task inspection must keep",
+  );
+});
+
 void test("WL-process-unknown-mount-namespace chrooted foreign reader never counts as full coverage (F3)", () => {
   const [pA, pB] =
     self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
