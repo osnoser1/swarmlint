@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { readOptional } from "../shared/files.ts";
 import { shellQuote } from "../shared/output.ts";
 import {
+  flockProgram,
   gitProgramPath,
   inspectionPath,
   scannerProgram,
@@ -14,6 +15,7 @@ import {
   type GitProgram,
   type ResolvedProgram,
 } from "./git-program.ts";
+import { withoutWitnessContext, type HelperWitnessLaunch } from "./witness-context.ts";
 
 const settings = [
   "--no-optional-locks",
@@ -337,14 +339,16 @@ export async function adapter(
   native = process.argv[0] === "scriptc",
 ): Promise<unknown> {
   const deadline = performance.now() + timeout;
-  const result = await run(
-    program,
-    args,
-    deadline - performance.now(),
-    { ...callerEnvironment(), GIT_OPTIONAL_LOCKS: "0" },
-    process.cwd(),
-    undefined,
-    native,
+  const result = await withoutWitnessContext(() =>
+    run(
+      program,
+      args,
+      deadline - performance.now(),
+      { ...callerEnvironment(), GIT_OPTIONAL_LOCKS: "0" },
+      process.cwd(),
+      undefined,
+      native,
+    ),
   );
   const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result));
   if (performance.now() >= deadline) throw new Error("Ownership inspection exceeded its deadline");
@@ -458,7 +462,7 @@ function transport(
   timeout: number,
   env: NodeJS.ProcessEnv,
 ) {
-  return run(program, args, timeout, env, cwd);
+  return withoutWitnessContext(() => run(program, args, timeout, env, cwd));
 }
 function remoteSettings(program: string): string[] {
   // Only the nested get operation may see configured credential helpers.
@@ -550,20 +554,92 @@ export function observe(
   };
 }
 
+// Resolve flock strictly from fixed system locations, never PATH.
+export function resolveFlock(
+  candidates: readonly ("/usr/bin/flock" | "/bin/flock")[] = ["/usr/bin/flock", "/bin/flock"],
+): ResolvedProgram | undefined {
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return flockProgram(candidate);
+    } catch {
+      // Try the next fixed path.
+    }
+  }
+  return undefined;
+}
+
+export type FlockOutcome = "ok" | "busy" | "error";
+
+// Run a non-blocking flock(2) operation against an already-open descriptor
+// passed on fd 1 so the 3-slot stdio tuple works in both Node and scriptc.
+export function flockFd(
+  program: ResolvedProgram,
+  fd: number,
+  mode: "shared" | "exclusive",
+  timeoutMs = inspectionTimeout,
+): Promise<FlockOutcome> {
+  const path = programPath(program);
+  if (!Number.isInteger(fd) || fd < 0 || !(timeoutMs > 0) || timeoutMs > 2147483647)
+    return Promise.resolve("error");
+  const args = mode === "shared" ? ["-s", "-n", "1"] : ["-n", "1"];
+  return new Promise<FlockOutcome>((resolve) => {
+    let settled = false;
+    let child: ChildProcess;
+    try {
+      child = spawn(path, args, {
+        cwd: "/",
+        env: { LC_ALL: "C" },
+        stdio: ["ignore", fd, "ignore"],
+      });
+    } catch {
+      resolve("error");
+      return;
+    }
+    const finish = (outcome: FlockOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore already exited child.
+      }
+      child.unref();
+      finish("error");
+    }, timeoutMs);
+    child.once("error", () => finish("error"));
+    child.once("exit", (code, signal) => {
+      if (signal !== null) finish("error");
+      else if (code === 0) finish("ok");
+      else if (code === 1) finish("busy");
+      else finish("error");
+    });
+  });
+}
+
 export function launchObserver(
   executable: ResolvedProgram,
   args: string[],
   output: number | "pipe",
   input = false,
   rejectStderr = false,
+  witness?: HelperWitnessLaunch & { readonly keepLockEnv?: boolean },
 ): { child: ChildProcess; stop: () => boolean } {
   const path = programPath(executable);
   const launch = launches.get(args);
-  const env = launch?.env ?? { LC_ALL: "C", PATH: inspectionPath };
+  const baseEnv = launch?.env ?? { LC_ALL: "C", PATH: inspectionPath };
+  const env =
+    witness?.keepLockEnv === true ? { ...baseEnv, SWARMREADY_WITNESS_LOCK: witness.file } : baseEnv;
+  const spawnPath = witness === undefined ? path : programPath(witness.flock);
+  const spawnArgs = witness === undefined ? args : ["-n", "-F", "--", witness.file, path, ...args];
   // scriptc requires literal stdin and stderr slots.
   let child: ChildProcess;
   if (output !== "pipe")
-    child = spawn(path, args, {
+    child = spawn(spawnPath, spawnArgs, {
       cwd: "/",
       env,
       detached: true,
@@ -571,13 +647,33 @@ export function launchObserver(
     });
   else if (input) {
     child = rejectStderr
-      ? spawn(path, args, { cwd: "/", env, detached: true, stdio: ["pipe", "pipe", "pipe"] })
-      : spawn(path, args, { cwd: "/", env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+      ? spawn(spawnPath, spawnArgs, {
+          cwd: "/",
+          env,
+          detached: true,
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+      : spawn(spawnPath, spawnArgs, {
+          cwd: "/",
+          env,
+          detached: true,
+          stdio: ["pipe", "pipe", "ignore"],
+        });
   } else
     child =
       rejectStderr || launch?.diagnostic !== undefined
-        ? spawn(path, args, { cwd: "/", env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
-        : spawn(path, args, { cwd: "/", env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+        ? spawn(spawnPath, spawnArgs, {
+            cwd: "/",
+            env,
+            detached: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+        : spawn(spawnPath, spawnArgs, {
+            cwd: "/",
+            env,
+            detached: true,
+            stdio: ["ignore", "pipe", "ignore"],
+          });
   if (launch?.diagnostic !== undefined) {
     child.stderr?.on("error", () => {
       launch.diagnostic = "";

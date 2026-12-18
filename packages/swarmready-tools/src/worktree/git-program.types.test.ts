@@ -4,6 +4,7 @@ import {
   inspectGitInput,
   inspectGithub,
   discoverGit,
+  flockFd,
   observe,
   launchObserver,
   inspectRemote,
@@ -39,6 +40,8 @@ export function rejectsProgramNames(node: ResolvedProgram): void {
   void superviseIdentity(node, "git", "", []);
   // @ts-expect-error -- The identity worker runtime also needs a handle.
   void superviseIdentity("node", node, "", []);
+  // @ts-expect-error -- flock takes a fixed-path resolver-issued program.
+  void flockFd("/usr/bin/flock", 3, "exclusive");
 }
 
 // Only a Git selection issues a Git program. A shell or a resolved program

@@ -56,6 +56,11 @@ export function scannerProgram(name: "getfacl" | "/bin/ps" | "/usr/sbin/lsof"): 
   return issue(name === "getfacl" ? "/usr/bin/getfacl" : name);
 }
 
+export function flockProgram(path: "/usr/bin/flock" | "/bin/flock"): ResolvedProgram {
+  if (!["/usr/bin/flock", "/bin/flock"].includes(path)) throw new Error("Unknown flock path");
+  return issue(path);
+}
+
 export function resolveProgram(name: string, path?: string): Promise<ResolvedProgram | undefined> {
   if (basename(name) === "git") throw new Error("Use the Git selection from inventory.");
   return findProgram(name, path).then((found) => (found ? issue(found) : undefined));

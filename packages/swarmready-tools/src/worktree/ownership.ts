@@ -5,6 +5,8 @@ import { shellQuote } from "../shared/output.ts";
 import type { Options, Context } from "./gate.ts";
 import { requireProgram, resolveProgram } from "./git-program.ts";
 import { adapter, outside } from "./git.ts";
+import type { StallWitnessProvider } from "./platform.ts";
+import { configWitnessScope } from "./stall-witness.ts";
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
@@ -115,15 +117,23 @@ export interface Ownership {
   ): "active" | "unknown" | "clear";
 }
 
-export async function ownershipPass(options: Options, length: number): Promise<Ownership> {
+export async function ownershipPass(
+  options: Options,
+  length: number,
+  witness?: StallWitnessProvider,
+): Promise<Ownership> {
   const { ownership } = options;
   if (ownership === "none") return { mode: "none", next: "", check: () => "clear" };
   let next = "swarmready help worktree";
   const unknown = (): Ownership => ({ mode: "unknown", next, check: () => "unknown" });
   if (ownership === undefined) return unknown();
+  const readConfig = (path: string) =>
+    witness === undefined
+      ? read(path)
+      : witness.wrapHelper(configWitnessScope(path), () => read(path));
   try {
     next = "cat " + shellQuote(ownership);
-    const config = await read(ownership);
+    const config = await readConfig(ownership);
     if (!record(config)) return unknown();
     const { repo, requiredSources, maxAgeMs, command, file, timeoutMs } = config;
     if (
@@ -138,7 +148,7 @@ export async function ownershipPass(options: Options, length: number): Promise<O
     if (text(file) && command === undefined) {
       const path = resolve(file);
       next = "cat " + shellQuote(path);
-      data = await read(path);
+      data = await readConfig(path);
     } else if (
       file === undefined &&
       Array.isArray(command) &&

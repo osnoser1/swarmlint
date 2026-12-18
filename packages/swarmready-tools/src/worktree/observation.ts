@@ -6,6 +6,8 @@ import { scanTool } from "./git.ts";
 import { canonicalPath, linuxPaths } from "./linux-process.ts";
 import { nestedMount, parseMounts } from "./mounts.ts";
 import type { Match } from "./mounts.ts";
+import type { StallWitnessProvider } from "./platform.ts";
+import { procWitnessScope, StalledWitnessError } from "./stall-witness.ts";
 import { closeInherited, superviseProcess, type Descriptors } from "./supervise-process.ts";
 export { linuxPaths };
 export interface View {
@@ -159,6 +161,7 @@ async function batch(
   targets: string[],
   admins: (string | null)[],
   allow?: string[],
+  witness?: StallWitnessProvider,
 ): Promise<View> {
   const data = [
     JSON.stringify(allow ?? null),
@@ -171,7 +174,22 @@ async function batch(
     process.argv[0] === "scriptc"
       ? [scanFlag, ...data]
       : ["-e", nodeWorker, "--", import.meta.url, ...data];
-  const output = await superviseProcess(runtimeProgram(), args, deadline);
+  let output: Buffer | undefined;
+  try {
+    const launch = () =>
+      superviseProcess(runtimeProgram(), args, deadline, undefined, { keepLockEnv: true });
+    output = await (witness === undefined
+      ? launch()
+      : witness.wrapHelper(procWitnessScope, launch));
+  } catch (error) {
+    if (error instanceof StalledWitnessError)
+      return {
+        paths: [],
+        complete: false,
+        failure: "Process scan blocked by stalled witness (" + error.diagnostic + ")",
+      };
+    throw error;
+  }
   if (!output)
     return {
       paths: [],
@@ -194,6 +212,7 @@ async function batch(
 type Candidates = { admin?: string | undefined; target: string | undefined }[];
 export function processObservation(
   source?: () => string[] | View,
+  witness?: StallWitnessProvider,
 ): (candidates: Candidates, allow?: string[]) => Promise<View> {
   let result: Promise<View> | undefined;
   async function collect(candidates: Candidates, allow?: string[]): Promise<View> {
@@ -203,6 +222,7 @@ export function processObservation(
           candidates.flatMap(({ target }) => (target === undefined ? [] : [target])),
           candidates.flatMap(({ target, admin }) => (target === undefined ? [] : [admin ?? null])),
           allow,
+          witness,
         );
       const view = source();
       return Array.isArray(view) ? { paths: view, complete: true } : view;
