@@ -48,6 +48,25 @@ export interface Options {
   deadlineMs?: number;
   containersConfig?: "default" | "none";
 }
+export interface EvidenceFileSummary {
+  readonly relPath: string;
+  readonly size: number;
+  readonly sha256?: string;
+  readonly proofRef?: string;
+}
+export interface IgnoredEntrySummary {
+  readonly path: string;
+  readonly kind: string;
+  readonly size: number;
+  readonly classification: string;
+  readonly proofRef?: string;
+}
+export interface PrunedDisposableSummary {
+  readonly prefix: string;
+  readonly rule: string;
+  readonly dev: string;
+  readonly ino: string;
+}
 export interface Context {
   admin?: string;
   treeConfig?: import("./tree-config.ts").TreeConfig;
@@ -74,6 +93,10 @@ export interface Context {
   processScanObservedAt?: number;
   mountTable?: import("./mounts.ts").Table;
   containerInspection?: "skipped-by-config";
+  evidenceFiles?: EvidenceFileSummary[];
+  ignoredEntries?: IgnoredEntrySummary[];
+  prunedDisposable?: PrunedDisposableSummary[];
+  sparseSkipWorktree?: string[];
 }
 export interface Gate {
   order: number;
