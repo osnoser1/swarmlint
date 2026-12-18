@@ -3,7 +3,7 @@ import { gates } from "./gates.generated.ts";
 
 // Gate reasons declared before their gate module lands. Inventory and retire
 // share every gate, so these exit 0 like every other gate Keep.
-const declaredGateReasons = ["inspection-timeout", "unremovable-entry"];
+const declaredGateReasons = ["inspection-timeout"];
 
 // Reasons only retire reports. Inventory and retire both report every reason
 // in contract().reasons. The value is the exit code before any mutation.

@@ -1,7 +1,7 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 import { shellQuote, ToolError } from "../shared/output.ts";
-import type { Options, Context, Failure, Pass } from "./gate.ts";
+import type { Options, Context, Failure, Pass, ProcessMountSnapshotter } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { gitProgram, requireProgram, withGitSelection } from "./git-program.ts";
@@ -15,6 +15,7 @@ import {
 } from "./git.ts";
 import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
 import { utf8PathBytes } from "./journal.ts";
+import { parseMounts, type Table } from "./mounts.ts";
 import { processObservation } from "./observation.ts";
 import { ownershipPass } from "./ownership.ts";
 import type { StallWitnessProvider } from "./platform.ts";
@@ -225,8 +226,46 @@ async function inspectInventoryBody(
     witness,
     repoScope,
   );
-  const processes = processObservation(options.processes, witness);
-  const effective = { ...options, cwd };
+  let mountTable: Table | undefined = options.mountTable;
+  let activeContexts: Context[] = [];
+  let effectiveOptions: Options | undefined;
+  let processes: Context["processes"];
+  if (options.processMount !== undefined) {
+    let scanPromise: ReturnType<ProcessMountSnapshotter["scanBatchWithSnapshot"]> | undefined;
+    const processMount = options.processMount;
+    processes = async (candidates, allow) => {
+      scanPromise ??= processMount.scanBatchWithSnapshot(candidates, allow);
+      const scanned = await scanPromise;
+      if (options.mountTable === undefined) {
+        mountTable = scanned.mountTable;
+        if (mountTable !== undefined) {
+          if (effectiveOptions !== undefined) effectiveOptions.mountTable = mountTable;
+          for (const ctx of activeContexts) ctx.mountTable = mountTable;
+        }
+      }
+      if (process.platform === "linux" && mountTable === undefined) {
+        return {
+          paths: [],
+          complete: false,
+          partial: true,
+          failure: "Unreadable or invalid /proc/self/mountinfo",
+        };
+      }
+      return scanned.view;
+    };
+  } else {
+    if (mountTable === undefined && process.platform === "linux") {
+      try {
+        mountTable = parseMounts(readFileSync("/proc/self/mountinfo", "latin1"));
+      } catch {
+        // Gate 50 (processObservation) handles unreadable /proc/self/mountinfo on Linux.
+      }
+    }
+    processes = processObservation(options.processes, witness);
+  }
+  const effective: Options = { ...options, cwd };
+  if (mountTable !== undefined) effective.mountTable = mountTable;
+  effectiveOptions = effective;
   const retry = policyRetry(effective);
   const safeRetry = hasUserinfo(retry) ? "swarmready help worktree" : retry;
   try {
@@ -245,22 +284,27 @@ async function inspectInventoryBody(
         ...entries.filter((e) => e.pathValid).map((e) => e.path),
         ...targets.filter((t) => t !== undefined),
       ];
-      const contexts = entries.map((entry, index): Context => ({
-        ownership,
-        processes,
-        entry,
-        options: effective,
-        common,
-        git: scoped(git, entry.path, targets[index]),
-        program,
-        target: targets[index],
-        sharedTarget: shared[index] === true,
-        candidate: identities[index]?.candidate,
-        identityNext: identities[index]?.next ?? gitRepo + " worktree list --porcelain",
-        registeredPaths,
-        gitRepo,
-        retry: effectiveRetry,
-      }));
+      const contexts = entries.map((entry, index): Context => {
+        const ctx: Context = {
+          ownership,
+          processes,
+          entry,
+          options: effective,
+          common,
+          git: scoped(git, entry.path, targets[index]),
+          program,
+          target: targets[index],
+          sharedTarget: shared[index] === true,
+          candidate: identities[index]?.candidate,
+          identityNext: identities[index]?.next ?? gitRepo + " worktree list --porcelain",
+          registeredPaths,
+          gitRepo,
+          retry: effectiveRetry,
+        };
+        if (mountTable !== undefined) ctx.mountTable = mountTable;
+        return ctx;
+      });
+      activeContexts = contexts;
       const decisions = await gateVerdicts(contexts);
       const secondaryReasons = await secondaryWorkingTreeReasons(contexts, decisions);
       const rows: Verdict[] = contexts.map((context): Verdict => {
