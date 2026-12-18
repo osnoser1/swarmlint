@@ -146,13 +146,15 @@ for runner in dash busybox bash; do
     test "$(cat "$ENV_FILE")" = "$root|$found at $tmp/node/node"
   done
   # A node that exits 0 without printing the sentinel fails closed: /bin/true,
-  # an echo of its arguments, or the wrong text with exit 0.
+  # an echo of its arguments, or the wrong text with exit 0. So does one that
+  # prints the sentinel but exits 1.
   mkdir -p "$tmp/shim"
-  for shim in true echo wrong; do
+  for shim in true echo wrong failing; do
     case $shim in
       true) printf '#!/bin/sh\nexit 0\n' > "$tmp/shim/node" ;;
       echo) printf '#!/bin/sh\necho "$@"\n' > "$tmp/shim/node" ;;
       wrong) printf '#!/bin/sh\nprintf swarmready-node-375\n' > "$tmp/shim/node" ;;
+      failing) printf '#!/bin/sh\nprintf swarmready-node-374\nexit 1\n' > "$tmp/shim/node" ;;
     esac
     chmod +x "$tmp/shim/node"
     PATH=$tmp/shim "${shell[@]}" "$bin" worktree retire > "$tmp/out"

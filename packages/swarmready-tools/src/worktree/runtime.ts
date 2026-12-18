@@ -20,19 +20,34 @@ export function currentRuntime(): RuntimeFacts {
   };
 }
 
-// Only a plain release version counts, such as 22.17.0 or 26.0.0-rc.1.
-const versionPattern = /^(\d+)\.(\d+)\.\d+(?:[-+][\w.-]*)?$/u;
+// A SemVer 2.0.0 version: integers without leading zeros, an optional
+// -prerelease and an optional +build. Shared with the launcher probe.
+const identifier = "(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)";
+const versionSource =
+  "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)" +
+  "(?:-(" +
+  identifier +
+  "(?:\\." +
+  identifier +
+  ")*))?" +
+  "(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$";
+const versionPattern = new RegExp(versionSource, "u");
 
+// 22.17.0 or later. A prerelease ranks below its release (SemVer section 11),
+// so 22.17.0-rc.1 fails while 22.17.1-rc.1 passes. Build metadata is ignored.
 export function supportedRuntime(facts: RuntimeFacts = currentRuntime()): boolean {
   const { argv0, versions } = facts;
   const match = versionPattern.exec(String(versions.node));
-  const major = Number(match?.[1] ?? NaN),
-    minor = Number(match?.[2] ?? NaN);
+  const major = Number(match?.[1] ?? NaN);
+  const minor = Number(match?.[2] ?? NaN);
+  const patch = Number(match?.[3] ?? NaN);
+  const release = match?.[4] === undefined;
   return (
     argv0 !== "scriptc" &&
     versions.bun === undefined &&
     versions.deno === undefined &&
-    (major > 22 || (major === 22 && minor >= 17))
+    [major, minor, patch].every(Number.isSafeInteger) &&
+    (major > 22 || (major === 22 && (minor > 17 || (minor === 17 && (patch > 0 || release)))))
   );
 }
 
@@ -57,9 +72,12 @@ export const runtimeSentinel = "swarmready-node-374";
 // carries this exact text and that it agrees with supportedRuntime() and
 // describeRuntime().
 export const runtimeProbe =
-  "const v=process.versions,m=/^(\\d+)\\.(\\d+)\\.\\d+(?:[-+][\\w.-]*)?$/u.exec(String(v.node))," +
-  "a=Number(m?m[1]:NaN),b=Number(m?m[2]:NaN)," +
-  'ok=process.argv[0]!=="scriptc"&&v.bun===undefined&&v.deno===undefined&&(a>22||a===22&&b>=17);' +
+  "const v=process.versions,m=/" +
+  versionSource +
+  "/u.exec(String(v.node))," +
+  "a=m?Number(m[1]):NaN,b=m?Number(m[2]):NaN,c=m?Number(m[3]):NaN," +
+  'ok=process.argv[0]!=="scriptc"&&v.bun===undefined&&v.deno===undefined&&' +
+  "[a,b,c].every(Number.isSafeInteger)&&(a>22||a===22&&(b>17||b===17&&(c>0||m[4]===undefined)));" +
   'process.stdout.write(ok?"swarmready-node-"+22*17:process.argv[0]==="scriptc"?"the native build":' +
   'v.bun!==undefined?"Bun "+v.bun:v.deno!==undefined?"Deno "+v.deno:"Node.js "+v.node);' +
   "process.exitCode=ok?0:1";
