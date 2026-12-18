@@ -133,7 +133,16 @@ export async function run([command, ...args]: string[], json = true): Promise<un
     const error = rowsError(rows.map((row): ExitRow => ({ reason: row.reason, next: row.next })));
     if (json || error !== null) return error === null ? rows : new ToolResult(rows, "", error);
     return rows.map((row) =>
-      [row.verdict, row.id, row.reason, "ownership=" + row.ownership, row.next].join(" "),
+      [
+        row.verdict,
+        row.id,
+        row.reason,
+        "ownership=" + row.ownership,
+        row.next,
+        ...(row.secondary === undefined
+          ? []
+          : ["secondary=" + row.secondary.reason, row.secondary.next]),
+      ].join(" "),
     );
   } finally {
     cleanup();

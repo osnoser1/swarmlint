@@ -22,7 +22,7 @@ function valid(p: Pull) {
 export const gate: Gate = {
   order: 200,
   reasons: ["unknown-pr", "open-pr", "unpublished-head"],
-  async check({ options: { forge }, entry: { branch, head }, gitRepo }) {
+  async check({ options: { forge, releasedAt }, entry: { branch, head }, gitRepo }) {
     if (branch === null) return undefined;
     const next = forge
       ? "gh pr list --repo " +
@@ -43,6 +43,7 @@ export const gate: Gate = {
         !Number.isFinite(forge.maxAgeMs) ||
         forge.maxAgeMs <= 0 ||
         !Number.isFinite(now) ||
+        (releasedAt !== undefined && result.observedAt < releasedAt) ||
         result.observedAt > now ||
         now - result.observedAt > forge.maxAgeMs ||
         result.expiresAt <= now ||

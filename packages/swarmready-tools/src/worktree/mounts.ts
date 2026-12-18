@@ -1,10 +1,12 @@
+import { shellQuote } from "../shared/output.ts";
+
 // mountinfo uses paths relative to the reader's root. Bind sources are
 // identified by filesystem device and root, never by the source label.
-interface Layer {
+export interface Layer {
   key: string;
   path: string;
 }
-interface Mount {
+export interface Mount {
   id: string;
   parent: string;
   device: string;
@@ -12,12 +14,46 @@ interface Mount {
   point: string;
   type: string;
   source: string;
+  flags: string;
+  sbOptions: string;
+  readOnly: boolean;
   // Stacked filesystems expose other directories. Opaque ones do not list them.
   stacked: boolean;
   layers: Layer[];
   opaque: boolean;
 }
 export type Table = Mount[];
+
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// #581: escape non-UTF-8 or control-character mountpoints into a single-line,
+// lossless shell token (ANSI-C $'...' with 3-digit octal escapes) so next
+// hints never contain U+FFFD or split across lines.
+export function formatMountTarget(rawLatin1: string): string {
+  const bytes = Buffer.from(rawLatin1, "latin1");
+  try {
+    const decoded = utf8Fatal.decode(bytes);
+    if (Buffer.from(decoded, "utf8").equals(bytes) && !/[\p{Cc}]/u.test(decoded))
+      return shellQuote(decoded);
+  } catch {
+    // Non-UTF-8 bytes fall through to ANSI-C byte quoting.
+  }
+  let out = "$'";
+  for (const b of bytes) {
+    if (b === 0x5c) out += "\\\\";
+    else if (b === 0x27) out += "\\'";
+    else if (b === 0x0a) out += "\\n";
+    else if (b === 0x0d) out += "\\r";
+    else if (b === 0x09) out += "\\t";
+    else if (b >= 0x20 && b <= 0x7e) out += String.fromCharCode(b);
+    else out += "\\" + b.toString(8).padStart(3, "0");
+  }
+  return out + "'";
+}
+
+export function nestedMountNext(rawLatin1: string): string {
+  return "findmnt --target " + formatMountTarget(rawLatin1);
+}
 function decode(s: string) {
   return s.replace(/\\([0-7]{3})/gu, (_match, octal: string) =>
     String.fromCharCode(Number.parseInt(octal, 8)),
@@ -118,6 +154,7 @@ export function parseMounts(data: string, root = "/"): Table {
       throw new Error("Invalid mountinfo entry");
     ids.add(id);
     const decoded = decode(source);
+    const readOnly = flags.split(",").includes("ro") || options.split(",").includes("ro");
     mounts.push({
       id,
       parent,
@@ -126,6 +163,9 @@ export function parseMounts(data: string, root = "/"): Table {
       point: append(root, decode(point)),
       type,
       source: decoded,
+      flags,
+      sbOptions: options,
+      readOnly,
       ...stacking(type, decoded, options),
     });
   }
@@ -357,4 +397,205 @@ export function mountMatcher(
     for (const m of unknown) opaque(m);
     return match;
   };
+}
+
+export type MountDiffMode = "pre-git" | "post-git";
+
+export type DetailedMountDiff =
+  | { readonly status: "unchanged" }
+  | { readonly status: "nested-mount"; readonly mountpoint: string; readonly next: string }
+  | { readonly status: "mount-changed"; readonly detail: string };
+
+function toMountPath(path: string | Buffer): string | null {
+  const latin1 = Buffer.isBuffer(path)
+    ? path.toString("latin1")
+    : Buffer.from(path, "utf8").toString("latin1");
+  return lexical(latin1);
+}
+
+function ancestorChain(path: string): string[] {
+  const list: string[] = [path];
+  let current = path;
+  while (current !== "/") {
+    const slash = current.lastIndexOf("/");
+    current = slash <= 0 ? "/" : current.slice(0, slash);
+    list.push(current);
+  }
+  return list;
+}
+
+function mountIdentity(m: Mount): string {
+  return [m.id, m.parent, m.device, m.root, m.point, m.type, m.readOnly ? "ro" : "rw"].join("\0");
+}
+
+function fullMountSignature(m: Mount): string {
+  return [m.id, m.parent, m.device, m.root, m.point, m.type, m.source, m.flags, m.sbOptions].join(
+    "\0",
+  );
+}
+
+function isNetworkOrNonOverlayStacking(type: string): boolean {
+  return (
+    fuse(type) ||
+    type === "ecryptfs" ||
+    type === "shiftfs" ||
+    type === "aufs" ||
+    type === "nfs" ||
+    type === "nfs4" ||
+    type === "cifs" ||
+    type === "smb3"
+  );
+}
+
+export function resolveMountForPath(table: Table, path: string | Buffer): Mount | undefined {
+  const normalized = toMountPath(path);
+  if (normalized === null) return undefined;
+  return resolver(table)(normalized);
+}
+
+// F15: check if the selected mount for path has `ro` in either per-mount flags
+// or superblock options. Unresolvable paths fail closed (true).
+export function mountReadOnly(table: Table, path: string | Buffer): boolean {
+  const mount = resolveMountForPath(table, path);
+  return mount === undefined ? true : mount.readOnly;
+}
+
+// Shared mountinfo diff rule (Step 6 diffs #1-#5 and F28 baseline diff) plus
+// the post-Git variant (Step 7 diff #6, B14).
+export function diffMounts(
+  before: Table,
+  after: Table,
+  targets: { readonly target: string | Buffer; readonly admin?: string | Buffer },
+  mode: MountDiffMode = "pre-git",
+): DetailedMountDiff {
+  const targetPath = toMountPath(targets.target);
+  const adminPath = targets.admin === undefined ? undefined : toMountPath(targets.admin);
+  if (targetPath === null || (targets.admin !== undefined && adminPath === null))
+    return { status: "mount-changed", detail: "unresolvable target or admin path" };
+
+  // 1. Any nested mount strictly under target or at/under admin in `after`.
+  const nested = nestedMount(after, targetPath, adminPath ?? undefined);
+  if (nested !== undefined)
+    return { status: "nested-mount", mountpoint: nested, next: nestedMountNext(nested) };
+
+  const resolveBefore = resolver(before);
+  const resolveAfter = resolver(after);
+  const watchedPaths =
+    adminPath !== undefined && adminPath !== null ? [targetPath, adminPath] : [targetPath];
+
+  // 2. Any new/changed mount placed directly AT target or admin (F28 / B14).
+  const beforeFull = new Set(before.map(fullMountSignature));
+  const newOrChanged = after.filter((m) => !beforeFull.has(fullMountSignature(m)));
+  for (const m of newOrChanged) {
+    if (
+      m.point === targetPath ||
+      (adminPath !== undefined && adminPath !== null && m.point === adminPath)
+    )
+      return {
+        status: "mount-changed",
+        detail: "mount added or changed directly at " + formatMountTarget(m.point),
+      };
+  }
+
+  // 3. Any change to the mount containing target, admin, or any of their parent directories.
+  const watchedMounts: { path: string; mount: Mount; fsRoot: string }[] = [];
+  for (const watchPath of watchedPaths) {
+    for (const ancestor of ancestorChain(watchPath)) {
+      const mBefore = resolveBefore(ancestor);
+      const mAfter = resolveAfter(ancestor);
+      if (mBefore === undefined || mAfter === undefined)
+        return {
+          status: "mount-changed",
+          detail: "unresolvable mount for " + formatMountTarget(ancestor),
+        };
+      if (mountIdentity(mBefore) !== mountIdentity(mAfter))
+        return {
+          status: "mount-changed",
+          detail: "mount changed for " + formatMountTarget(ancestor),
+        };
+      if (ancestor === watchPath) {
+        if (!mAfter.root.startsWith("/"))
+          return {
+            status: "mount-changed",
+            detail: "non-absolute mount root for " + formatMountTarget(watchPath),
+          };
+        watchedMounts.push({
+          path: watchPath,
+          mount: mAfter,
+          fsRoot: append(mAfter.root, suffix(watchPath, mAfter.point)),
+        });
+      }
+    }
+  }
+
+  // 4. Any new or changed same-device overlapping mount.
+  for (const m of newOrChanged) {
+    for (const watched of watchedMounts) {
+      if (m.device !== watched.mount.device) continue;
+      if (!m.root.startsWith("/"))
+        return {
+          status: "mount-changed",
+          detail: "opaque same-device mount at " + formatMountTarget(m.point),
+        };
+      if (translate(watched.fsRoot, m.root, m.point) !== undefined)
+        return {
+          status: "mount-changed",
+          detail: "same-device overlapping mount at " + formatMountTarget(m.point),
+        };
+    }
+  }
+
+  // B14: post-Git variant drops the global stacking/network/FUSE clause.
+  if (mode === "post-git") return { status: "unchanged" };
+
+  // 5. Pre-Git stacking/network/FUSE clause with F30 overlay layer scoping.
+  for (const m of newOrChanged) {
+    if (m.type === "overlay" || m.type === "overlayfs") {
+      if (m.opaque || m.layers.length === 0)
+        return {
+          status: "mount-changed",
+          detail: "opaque overlay mount at " + formatMountTarget(m.point),
+        };
+      for (const layer of m.layers) {
+        if (!layer.path.startsWith("/"))
+          return {
+            status: "mount-changed",
+            detail: "overlay mount with non-absolute layer at " + formatMountTarget(m.point),
+          };
+        const layerPath = lexical(layer.path);
+        if (layerPath === null)
+          return {
+            status: "mount-changed",
+            detail: "overlay mount with unresolvable layer at " + formatMountTarget(m.point),
+          };
+        const layerMount = resolveAfter(layerPath);
+        if (layerMount === undefined || !layerMount.root.startsWith("/"))
+          return {
+            status: "mount-changed",
+            detail: "overlay mount layer outside mount table at " + formatMountTarget(m.point),
+          };
+        const layerFsRoot = append(layerMount.root, suffix(layerPath, layerMount.point));
+        for (const watched of watchedMounts) {
+          if (
+            under(watched.path, layerPath) ||
+            under(layerPath, watched.path) ||
+            (layerMount.device === watched.mount.device &&
+              (under(watched.fsRoot, layerFsRoot) || under(layerFsRoot, watched.fsRoot)))
+          )
+            return {
+              status: "mount-changed",
+              detail: "overlapping overlay mount at " + formatMountTarget(m.point),
+            };
+        }
+      }
+      continue;
+    }
+    if (isNetworkOrNonOverlayStacking(m.type))
+      return {
+        status: "mount-changed",
+        detail: "stacking/network/fuse mount changed: " + m.type,
+      };
+  }
+
+  return { status: "unchanged" };
 }

@@ -1,6 +1,7 @@
 import { createLinuxAdmissionProvider } from "./admission.ts";
 import type { Table } from "./mounts.ts";
 import type { View } from "./observation.ts";
+import { createLinuxProcessMountProvider } from "./process-mount.ts";
 import { createLinuxStallWitness } from "./stall-witness.ts";
 import { noopStallWitness } from "./witness-context.ts";
 
@@ -65,15 +66,15 @@ export interface PlatformSeams {
 }
 
 // Linux providers land with their retire slices: admission and the stall
-// witness in S2, then the process and mount provider in S4. Until processMount
-// lands and retire is wired in S5, retire keeps every checkout with
-// retire-unavailable. Other platforms keep with platform-unsupported.
+// witness in S2, then the process and mount provider in S4. Until retire is
+// wired in S5, worktree retire keeps returning retire-unavailable so deletion
+// stays unreachable. Other platforms keep with platform-unsupported.
 export function platformSeams(platform: NodeJS.Platform = process.platform): PlatformSeams {
   if (platform === "linux")
     return {
       platform,
       admission: { supported: true, provider: createLinuxAdmissionProvider() },
-      processMount: { supported: false, reason: "retire-unavailable" },
+      processMount: { supported: true, provider: createLinuxProcessMountProvider() },
       stallWitness: { supported: true, provider: createLinuxStallWitness() },
     };
   const missing = { supported: false, reason: "platform-unsupported" } as const;

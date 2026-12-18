@@ -37,7 +37,7 @@ export function treeGate(
       } catch (error) {
         if (error instanceof InvalidFilter)
           return {
-            ...incomplete,
+            reason: "inspection-incomplete",
             next: "LC_ALL=C git -C " + shellQuote(target) + " config --get-regexp '^filter\\.'",
           };
         return incomplete;
