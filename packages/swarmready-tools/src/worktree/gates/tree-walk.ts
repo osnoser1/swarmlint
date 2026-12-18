@@ -1,7 +1,8 @@
-import { lstatSync, readdirSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 
 import { shellQuote } from "../../shared/output.ts";
+import type { TreeStat } from "../gate.ts";
 import { mountReadOnly } from "../mounts.ts";
 import { treeGate } from "../tree.ts";
 
@@ -9,34 +10,69 @@ export function unremovableNext(target: string): string {
   return "chmod -R u+rwX " + shellQuote(target) + " # or fix ownership/mount before retrying";
 }
 
-function ownedWritableDir(stat: Stats, euid: number | undefined): boolean {
-  if (!stat.isDirectory()) return false;
+export function moveUnderOwnedDirNext(target: string): string {
+  return (
+    "git worktree move " +
+    shellQuote(target) +
+    " <dir-you-own> # move the worktree under a directory you own before retrying"
+  );
+}
+
+export type RemovabilityRootResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly next: string };
+
+function ownedWritableDir(stat: TreeStat, euid: number | undefined): boolean {
+  if (!stat.isDir) return false;
   if (euid !== undefined && stat.uid !== euid) return false;
   return (stat.mode & 0o700) === 0o700;
 }
 
+function readTreeStat(path: string, lstat?: (path: string) => TreeStat): TreeStat {
+  if (lstat !== undefined) return lstat(path);
+  const st = lstatSync(path);
+  return { isDir: st.isDirectory(), uid: st.uid, mode: st.mode, mtimeMs: st.mtimeMs };
+}
+
 // F15 best-effort removability precheck for parent dirs and mount read-only status.
+// Sticky parents not owned by euid are accepted only when owned by root (e.g. /tmp,
+// with world write+search) AND the entry itself is owned by euid with u+rwx.
+// A sticky parent owned by another non-root user advises moving the worktree.
 export function checkRemovabilityRoot(
   target: string,
   admin: string,
   mountTable?: import("../mounts.ts").Table,
-): boolean {
+  lstat?: (path: string) => TreeStat,
+): RemovabilityRootResult {
   const euid = process.geteuid?.();
   if (mountTable !== undefined) {
-    if (mountReadOnly(mountTable, target) || mountReadOnly(mountTable, admin)) return false;
+    if (mountReadOnly(mountTable, target) || mountReadOnly(mountTable, admin)) {
+      return { ok: false, next: unremovableNext(target) };
+    }
   }
-  for (const [dir, entry] of [
+  for (const [parentDir, rootEntry] of [
     [dirname(target), target],
     [dirname(admin), admin],
   ] as const) {
-    const parentStat = lstatSync(dir);
-    if (!ownedWritableDir(parentStat, euid)) return false;
-    const entryStat = lstatSync(entry);
-    if ((parentStat.mode & 0o1000) !== 0 && euid !== undefined && entryStat.uid !== euid)
-      return false;
-    if (!ownedWritableDir(entryStat, euid)) return false;
+    const parentStat = readTreeStat(parentDir, lstat);
+    if (!parentStat.isDir) return { ok: false, next: unremovableNext(target) };
+    const entryStat = readTreeStat(rootEntry, lstat);
+    if (euid === undefined || parentStat.uid === euid) {
+      if ((parentStat.mode & 0o700) !== 0o700) return { ok: false, next: unremovableNext(target) };
+      if (!ownedWritableDir(entryStat, euid)) return { ok: false, next: unremovableNext(target) };
+    } else if ((parentStat.mode & 0o1000) !== 0) {
+      if (parentStat.uid === 0) {
+        if ((parentStat.mode & 0o003) !== 0o003)
+          return { ok: false, next: unremovableNext(target) };
+        if (!ownedWritableDir(entryStat, euid)) return { ok: false, next: unremovableNext(target) };
+      } else {
+        return { ok: false, next: moveUnderOwnedDirNext(target) };
+      }
+    } else {
+      return { ok: false, next: unremovableNext(target) };
+    }
   }
-  return true;
+  return { ok: true };
 }
 
 function insideExcluded(path: string, excluded: readonly string[]): boolean {
@@ -74,20 +110,8 @@ export const gate = treeGate(64, ["recent-activity", "unremovable-entry"], (cont
   const unremovable = { reason: "unremovable-entry", next: unremovableNext(target) };
   const euid = process.geteuid?.();
   const mountTable = context.mountTable ?? options.mountTable;
-  if (mountTable !== undefined) {
-    if (mountReadOnly(mountTable, target) || mountReadOnly(mountTable, admin)) return unremovable;
-  }
-  for (const [parentDir, rootEntry] of [
-    [dirname(target), target],
-    [dirname(admin), admin],
-  ] as const) {
-    const parentStat = lstatSync(parentDir);
-    if (!ownedWritableDir(parentStat, euid)) return unremovable;
-    if ((parentStat.mode & 0o1000) !== 0) {
-      const entryStat = lstatSync(rootEntry);
-      if (euid !== undefined && entryStat.uid !== euid) return unremovable;
-    }
-  }
+  const rootCheck = checkRemovabilityRoot(target, admin, mountTable, options.treeLstat);
+  if (!rootCheck.ok) return { reason: "unremovable-entry", next: rootCheck.next };
   const stack = [target, admin];
   const recent = { reason: "recent-activity", next: retry };
   while (stack.length) {
@@ -95,9 +119,9 @@ export const gate = treeGate(64, ["recent-activity", "unremovable-entry"], (cont
     const path = stack.pop();
     if (path === undefined) return incomplete;
     if (insideExcluded(path, excluded)) continue;
-    const stat = lstatSync(path);
+    const stat = readTreeStat(path, options.treeLstat);
     if (stat.mtimeMs > cutoff) return recent;
-    if (!stat.isDirectory()) continue;
+    if (!stat.isDir) continue;
     if (!(stat.mode & 0o444)) return incomplete;
     if (!ownedWritableDir(stat, euid)) return unremovable;
     const sticky = (stat.mode & 0o1000) !== 0;
@@ -120,7 +144,7 @@ export const gate = treeGate(64, ["recent-activity", "unremovable-entry"], (cont
       entries.add(name);
       if (item.isDirectory()) stack.push(child);
       else {
-        const childStat = lstatSync(child);
+        const childStat = readTreeStat(child, options.treeLstat);
         if (childStat.mtimeMs > cutoff) return recent;
         if (sticky && euid !== undefined && childStat.uid !== euid) return unremovable;
       }

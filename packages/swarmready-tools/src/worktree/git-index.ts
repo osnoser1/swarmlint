@@ -95,22 +95,28 @@ export function parseGitIndex(data: Buffer, oidByteLength: 20 | 32): ParseGitInd
     let path: string;
     if (version === 4) {
       // Git offset varint encoding for number of bytes stripped from previous path.
+      // Use BigInt and cap byte count so strip counts >= 2^31 cannot wrap in int32.
       if (offset >= bodyEnd) return { ok: false, reason: "truncated v4 varint" };
       let byte = data[offset++] ?? 0;
-      let stripCount = byte & 0x7f;
+      let stripCount = BigInt(byte & 0x7f);
+      let varintBytes = 1;
       while ((byte & 0x80) !== 0) {
+        if (varintBytes >= 10) return { ok: false, reason: "over-long v4 varint" };
         if (offset >= bodyEnd) return { ok: false, reason: "truncated v4 varint continuation" };
         byte = data[offset++] ?? 0;
-        stripCount = ((stripCount + 1) << 7) | (byte & 0x7f);
+        varintBytes += 1;
+        stripCount = ((stripCount + 1n) << 7n) | BigInt(byte & 0x7f);
       }
       const nul = data.indexOf(0, offset);
       if (nul < 0 || nul >= bodyEnd) return { ok: false, reason: "unterminated v4 path" };
       const suffixBytes = data.subarray(offset, nul);
       offset = nul + 1;
       const prevBytes = Buffer.from(prevPath, "utf8");
-      if (stripCount > prevBytes.length) return { ok: false, reason: "invalid v4 strip count" };
+      if (stripCount > BigInt(prevBytes.length))
+        return { ok: false, reason: "invalid v4 strip count" };
+      const strip = Number(stripCount);
       const combined = Buffer.concat([
-        prevBytes.subarray(0, prevBytes.length - stripCount),
+        prevBytes.subarray(0, prevBytes.length - strip),
         suffixBytes,
       ]);
       try {

@@ -6,6 +6,27 @@ import type { Candidate, Lookup } from "./identity-batch.ts";
 import type { IgnoredPolicy } from "./ignored-policy.ts";
 import type { Registration } from "./registrations.ts";
 
+export interface TreeStat {
+  readonly isDir: boolean;
+  readonly uid: number;
+  readonly mode: number;
+  readonly mtimeMs: number;
+}
+
+export interface ProcessMountSnapshotter {
+  scanBatchWithSnapshot(
+    candidates: readonly {
+      readonly target: string | undefined;
+      readonly admin?: string | undefined;
+    }[],
+    allowlist?: string[],
+  ): Promise<{
+    readonly view: import("./observation.ts").View;
+    readonly observedAt: number;
+    readonly mountTable: import("./mounts.ts").Table | undefined;
+  }>;
+}
+
 export interface Options {
   ignored?: IgnoredPolicy;
   proof?: ProofPolicy;
@@ -44,6 +65,8 @@ export interface Options {
   optOutLabels?: readonly string[];
   singlePathRetry?: (context: Context) => string;
   mountTable?: import("./mounts.ts").Table;
+  processMount?: ProcessMountSnapshotter;
+  treeLstat?: (path: string) => TreeStat;
   excludedSubtrees?: ReadonlyMap<string, readonly string[]>;
   deadlineMs?: number;
   containersConfig?: "default" | "none";
