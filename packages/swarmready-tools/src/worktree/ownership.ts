@@ -34,7 +34,11 @@ interface Claim {
   branch?: string;
   pr?: { repo: string; head_sha: string };
 }
-async function validClaim(value: unknown, length: number) {
+async function validClaim(
+  value: unknown,
+  length: number,
+  realPath: (path: string) => Promise<string>,
+) {
   if (
     !record(value) ||
     !text(value.owner_ref) ||
@@ -46,7 +50,7 @@ async function validClaim(value: unknown, length: number) {
   const [key] = keys;
   if (key === "path" || key === "admin_dir") {
     const path = value[key];
-    return text(path) && (await outside("real", path)) === path;
+    return text(path) && (await realPath(path)) === path;
   }
   if (key === "branch") {
     if (!text(value.branch) || !value.branch.startsWith("refs/heads/")) return false;
@@ -77,7 +81,13 @@ async function validClaim(value: unknown, length: number) {
   );
 }
 
-async function validate(data: unknown, repo: string, required: string[], length: number) {
+async function validate(
+  data: unknown,
+  repo: string,
+  required: string[],
+  length: number,
+  realPath: (path: string) => Promise<string>,
+) {
   if (
     !record(data) ||
     data.repo !== repo ||
@@ -103,7 +113,7 @@ async function validate(data: unknown, repo: string, required: string[], length:
   if (!required.every((id) => ids.has(id))) return;
   const claims: Claim[] = [];
   for (const claim of data.claims) {
-    if (!(await validClaim(claim, length))) return;
+    if (!(await validClaim(claim, length, realPath))) return;
     claims.push(claim as Claim);
   }
   return { claims, observed: Date.parse(data.observed_at), until: Date.parse(data.valid_until) };
@@ -121,16 +131,28 @@ export async function ownershipPass(
   options: Options,
   length: number,
   witness?: StallWitnessProvider,
+  repoScope?: string,
 ): Promise<Ownership> {
   const { ownership } = options;
   if (ownership === "none") return { mode: "none", next: "", check: () => "clear" };
   let next = "swarmready help worktree";
   const unknown = (): Ownership => ({ mode: "unknown", next, check: () => "unknown" });
   if (ownership === undefined) return unknown();
+  const claimScope = repoScope ?? configWitnessScope(ownership);
   const readConfig = (path: string) =>
     witness === undefined
       ? read(path)
       : witness.wrapHelper(configWitnessScope(path), () => read(path));
+  const resolveClaimPath = (path: string) =>
+    witness === undefined
+      ? outside("real", path)
+      : witness.wrapHelper(claimScope, () => outside("real", path));
+  const resolveAdapter = (commandName: string) => {
+    const scope = commandName.includes("/") ? configWitnessScope(commandName) : claimScope;
+    return witness === undefined
+      ? resolveProgram(commandName)
+      : witness.wrapHelper(scope, () => resolveProgram(commandName));
+  };
   try {
     next = "cat " + shellQuote(ownership);
     const config = await readConfig(ownership);
@@ -158,10 +180,10 @@ export async function ownershipPass(
     ) {
       const argv = command.map((arg) => (arg === "{repo-dir}" ? options.repo : arg));
       next = argv.map(shellQuote).join(" ");
-      const program = requireProgram(await resolveProgram(argv[0] ?? ""));
+      const program = requireProgram(await resolveAdapter(argv[0] ?? ""));
       data = await adapter(program, argv.slice(1), timeoutMs);
     } else return unknown();
-    const snapshot = await validate(data, repo, requiredSources, length);
+    const snapshot = await validate(data, repo, requiredSources, length, resolveClaimPath);
     if (!snapshot) return unknown();
     const { claims, observed, until } = snapshot;
     const clock = options.now ?? Date.now;

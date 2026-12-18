@@ -2,17 +2,21 @@ import assert from "node:assert/strict";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { childProcess, execFileSync } from "../test/worktree-process.ts";
@@ -300,12 +304,12 @@ void test(
     const youngBusyPath = join(dir, youngBusyName);
     const youngHolder = await spawnWitnessHolder(t, youngBusyPath);
 
-    // 3. Free old active-* (> 5 min) must be unlinked, NOT promoted.
+    // 3. Free active-* aged 15 s (past helper cap + grace) is unlinked on the same pass (N3).
     const freeOldName = "active-" + scopeA + "-4242-3-c3d4e5f6.lock";
     const freeOldPath = join(dir, freeOldName);
     writeFileSync(freeOldPath, "", { mode: 0o600 });
-    const sixMinutesAgo = (Date.now() - 6 * 60 * 1000) / 1000;
-    utimesSync(freeOldPath, sixMinutesAgo, sixMinutesAgo);
+    const fifteenSecondsAgo = (Date.now() - 15_000) / 1000;
+    utimesSync(freeOldPath, fifteenSecondsAgo, fifteenSecondsAgo);
 
     const witness = createLinuxStallWitness({ witnessDir: dir });
     const gc = await witness.gcStaleActiveDetail("*");
@@ -630,6 +634,247 @@ void test(
 
     await discoverHolder.stop();
     await holder.stop();
+  },
+);
+
+void test(
+  "B1: sameInode refuses to unlink or rename a replacement file (new inode) at the same witness path",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const dir = makeWitnessDir(t);
+    const scopeA = repoWitnessScope("/repos/b1-same-inode/.git");
+
+    // Case A: probeStalled -> unlinkIfSame must not unlink a recreated inode.
+    const stalledPath = join(dir, "stalled-" + scopeA + "-999-1-swap.lock");
+    writeFileSync(stalledPath, "original", { mode: 0o600 });
+    let swappedStalled = false;
+    let replacementIno = 0n;
+    const probeWitness = createLinuxStallWitness({
+      witnessDir: dir,
+      flockRunner: async (program, fd, mode) => {
+        const outcome = await flockFd(program, fd, mode);
+        if (!swappedStalled && outcome === "ok") {
+          swappedStalled = true;
+          unlinkSync(stalledPath);
+          writeFileSync(stalledPath, "replacement", { mode: 0o600 });
+          replacementIno = lstatSync(stalledPath, { bigint: true }).ino;
+        }
+        return outcome;
+      },
+    });
+    assert.equal(await probeWitness.probeStalled(scopeA), "clear");
+    assert.equal(swappedStalled, true);
+    assert.equal(existsSync(stalledPath), true, "replacement inode must not be unlinked");
+    assert.equal(lstatSync(stalledPath, { bigint: true }).ino, replacementIno);
+    assert.equal(readFileSync(stalledPath, "utf8"), "replacement");
+    unlinkSync(stalledPath);
+
+    // Case B: gcStaleActiveDetail (F32) -> sameInode must not rename a recreated inode.
+    const activeName = "active-" + scopeA + "-999-2-swap.lock";
+    const activePath = join(dir, activeName);
+    const expectedStalled = join(dir, "stalled-" + scopeA + "-999-2-swap.lock");
+    const holder = await spawnWitnessHolder(t, activePath);
+    const elevenSecondsAgo = (Date.now() - 11_000) / 1000;
+    utimesSync(activePath, elevenSecondsAgo, elevenSecondsAgo);
+
+    let swappedActive = false;
+    let freshActiveIno = 0n;
+    const gcWitness = createLinuxStallWitness({
+      witnessDir: dir,
+      flockRunner: async (program, fd, mode) => {
+        const outcome = await flockFd(program, fd, mode);
+        if (!swappedActive && outcome === "busy") {
+          swappedActive = true;
+          unlinkSync(activePath);
+          writeFileSync(activePath, "fresh-active", { mode: 0o600 });
+          freshActiveIno = lstatSync(activePath, { bigint: true }).ino;
+        }
+        return outcome;
+      },
+    });
+    const gc = await gcWitness.gcStaleActiveDetail(scopeA);
+    assert.equal(swappedActive, true);
+    assert.equal(gc.promoted, 0, "replacement inode must not be renamed to stalled-*");
+    assert.equal(existsSync(activePath), true);
+    assert.equal(lstatSync(activePath, { bigint: true }).ino, freshActiveIno);
+    assert.equal(readFileSync(activePath, "utf8"), "fresh-active");
+    assert.equal(existsSync(expectedStalled), false);
+    await holder.stop();
+  },
+);
+
+void test(
+  "F2: ownership claim validation and adapter lookup never inherit pathWitnessScope, isolating repo A from repo B",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const dir = makeWitnessDir(t);
+    const repoA = makeGitRepo(t);
+    const repoB = makeGitRepo(t);
+    const cfgDir = mkdtempSync(join(nonTmpRoot(), "sr-f2-cfg-"));
+    t.after(() => rmSync(cfgDir, { recursive: true, force: true }));
+
+    // Snapshot with a real path claim belonging to repo A.
+    const nowMs = Date.now();
+    const snapshotPath = join(cfgDir, "snapshot-a.json");
+    writeFileSync(
+      snapshotPath,
+      JSON.stringify({
+        repo: "test/repo-a",
+        complete: true,
+        observed_at: new Date(nowMs - 1000).toISOString(),
+        valid_until: new Date(nowMs + 60_000).toISOString(),
+        sources: [{ id: "s1", status: "ok" }],
+        claims: [{ owner_ref: "agent-1", state: "active", path: repoA.linked }],
+      }),
+    );
+    const configFile = join(cfgDir, "ownership-a.json");
+    writeFileSync(
+      configFile,
+      JSON.stringify({
+        repo: "test/repo-a",
+        requiredSources: ["s1"],
+        maxAgeMs: 60_000,
+        file: snapshotPath,
+      }),
+    );
+
+    // 1. Track every active witness file created during inventory of repo A:
+    //    only withGitSelection's git lookup may use pathWitnessScope(PATH);
+    //    validClaim's outside("real", claimPath) must use repoWitnessScope(repoA.common).
+    const pathScope = pathWitnessScope(process.env.PATH ?? "");
+    const repoAScope = repoWitnessScope(repoA.common);
+    const seenScopes: string[] = [];
+    const activeFiles: string[] = [];
+    const realWitness = createLinuxStallWitness({
+      witnessDir: dir,
+      degradeOnError: true,
+      flockRunner: async (program, fd, mode) => {
+        try {
+          activeFiles.push(basename(readlinkSync("/proc/self/fd/" + String(fd))));
+        } catch {
+          // Ignore unreadable descriptor.
+        }
+        return flockFd(program, fd, mode);
+      },
+    });
+    const spyWitness: StallWitnessProvider = {
+      probeStalled: (scope) => realWitness.probeStalled(scope),
+      handleTimeout: (scope) => realWitness.handleTimeout(scope),
+      gcStaleActive: (scope) => realWitness.gcStaleActive(scope),
+      wrapHelper: (scope, run) => {
+        seenScopes.push(scope);
+        return realWitness.wrapHelper(scope, run);
+      },
+    };
+
+    const rowsClean = await inventory({
+      repo: repoA.repo,
+      cwd: repoA.repo,
+      defaultBranch: "main",
+      ownership: configFile,
+      refs: [],
+      patterns: [],
+      stallWitness: spyWitness,
+    });
+    const linkedClean = rowsClean.find((row) => row.path === repoA.linked);
+    assert.ok(linkedClean);
+    assert.equal(linkedClean.ownership, "snapshot");
+    assert.equal(seenScopes.filter((s) => s === pathScope).length, 1);
+    assert.equal(
+      activeFiles.filter((name) => name.startsWith("active-" + pathScope + "-")).length,
+      1,
+      "only withGitSelection's git lookup may create an active-path-* witness file",
+    );
+    assert.ok(
+      seenScopes.filter((s) => s === repoAScope).length >= 2,
+      "repoAScope should wrap both validClaim and repo inspection",
+    );
+
+    // 2. Also verify adapter command lookup does NOT run under pathWitnessScope.
+    const adapterScript = join(cfgDir, "adapter-a.sh");
+    writeFileSync(adapterScript, "#!/bin/sh\ncat " + JSON.stringify(snapshotPath) + "\n", {
+      mode: 0o700,
+    });
+    const adapterConfig = join(cfgDir, "ownership-adapter-a.json");
+    writeFileSync(
+      adapterConfig,
+      JSON.stringify({
+        repo: "test/repo-a",
+        requiredSources: ["s1"],
+        maxAgeMs: 60_000,
+        command: [adapterScript],
+        timeoutMs: 2000,
+      }),
+    );
+    const adapterScopes: string[] = [];
+    const adapterSpy: StallWitnessProvider = {
+      probeStalled: (scope) => realWitness.probeStalled(scope),
+      handleTimeout: (scope) => realWitness.handleTimeout(scope),
+      gcStaleActive: (scope) => realWitness.gcStaleActive(scope),
+      wrapHelper: (scope, run) => {
+        adapterScopes.push(scope);
+        return realWitness.wrapHelper(scope, run);
+      },
+    };
+    const rowsAdapter = await inventory({
+      repo: repoA.repo,
+      cwd: repoA.repo,
+      defaultBranch: "main",
+      ownership: adapterConfig,
+      refs: [],
+      patterns: [],
+      stallWitness: adapterSpy,
+    });
+    assert.equal(rowsAdapter.find((row) => row.path === repoA.linked)?.ownership, "snapshot");
+    assert.ok(adapterScopes.includes(configWitnessScope(adapterScript)));
+
+    // 3. Simulate a stalled claim path for repo A: repo A's claim validation
+    //    hits the repo-A stall witness (never creating stalled-path-*), while
+    //    unrelated repo B still runs inventory cleanly (no WORKTREE_DISCOVERY).
+    const stalledRepoA = join(dir, "stalled-" + repoAScope + "-8888-1-f2aabbcc.lock");
+    const holderA = await spawnWitnessHolder(t, stalledRepoA);
+
+    const rowsA = await inventory({
+      repo: repoA.repo,
+      cwd: repoA.repo,
+      defaultBranch: "main",
+      ownership: configFile,
+      refs: [],
+      patterns: [],
+      stallWitness: realWitness,
+    });
+    assert.equal(rowsA.length, 2);
+    assert.ok(rowsA.every((row) => row.ownership === "unknown"));
+    assert.ok(rowsA.every((row) => row.reason === "inspection-timeout"));
+    assert.deepEqual(
+      readdirSync(dir).filter((name) => name.startsWith("stalled-path-")),
+      [],
+      "stalled repo A claim must never promote stalled-path-*",
+    );
+
+    const rowsB = await inventory({
+      repo: repoB.repo,
+      cwd: repoB.repo,
+      defaultBranch: "main",
+      ownership: "none",
+      refs: [],
+      patterns: [],
+      stallWitness: realWitness,
+    });
+    assert.equal(rowsB.length, 2);
+    assert.equal(rowsB[0]?.reason, "primary-checkout");
+
+    await holderA.stop();
   },
 );
 

@@ -26,6 +26,7 @@ import {
   repoWitnessScope,
   StalledWitnessError,
 } from "./stall-witness.ts";
+import { withoutWitnessContext } from "./witness-context.ts";
 
 export function checkIndex(runtime = process.argv[0], dir = import.meta.dirname + "/gates"): void {
   // Builds regenerate the static imports. Direct source runs can outlive a branch switch.
@@ -123,6 +124,17 @@ async function inspectInventory(
   runner: GitInspection | undefined,
   witness: StallWitnessProvider,
 ): Promise<Verdict[]> {
+  // pathWitnessScope(PATH) applies only to withGitSelection's git lookup.
+  // Clear it immediately so discovery, ownership claim validation and repo
+  // gates never inherit PATH scope (F14 per-repo isolation).
+  return withoutWitnessContext(() => inspectInventoryBody(options, runner, witness));
+}
+
+async function inspectInventoryBody(
+  options: Options,
+  runner: GitInspection | undefined,
+  witness: StallWitnessProvider,
+): Promise<Verdict[]> {
   const program = gitProgram();
   const git: GitInspection =
     runner ?? ((cwd, args, ceiling) => inspectGit(requireProgram(program), cwd, args, ceiling));
@@ -151,17 +163,19 @@ async function inspectInventory(
       gitRepo + " worktree list --porcelain",
     );
   }
+  const repoScope = repoWitnessScope(common);
   const ownership = await ownershipPass(
     options,
     entries.find((entry) => entry.head)?.head.length ?? 0,
     witness,
+    repoScope,
   );
   const processes = processObservation(options.processes, witness);
   const effective = { ...options, cwd };
   const retry = policyRetry(effective);
   const safeRetry = hasUserinfo(retry) ? "swarmready help worktree" : retry;
   try {
-    return await witness.wrapHelper(repoWitnessScope(common), async () => {
+    return await witness.wrapHelper(repoScope, async () => {
       if (program === undefined || !(await validPolicy(effective, git)))
         delete effective.defaultBranch;
       const effectiveRetry = policyRetry(effective);
