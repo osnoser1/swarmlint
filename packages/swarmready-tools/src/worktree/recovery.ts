@@ -1718,7 +1718,10 @@ export async function scanOrphanJournal(
         !pinMatches(targetStat, entry.item.record.pins.target, "dir");
       const gitProvesReplacement =
         gitStat.status !== "error" && !pinMatches(gitStat, entry.item.record.pins.gitFile, "file");
-      if (!targetProvesReplacement && !gitProvesReplacement) {
+      const adminProvesReplacement =
+        recordedAdminStat.status !== "error" &&
+        !pinMatches(recordedAdminStat, entry.item.record.pins.admin, "dir");
+      if (!targetProvesReplacement && !gitProvesReplacement && !adminProvesReplacement) {
         findings.push({
           kind: "admin-unverified",
           targetHash: entry.item.targetHash,

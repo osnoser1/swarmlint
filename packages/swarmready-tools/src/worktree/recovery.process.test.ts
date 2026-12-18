@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -1452,6 +1453,356 @@ void test(
     assert.ok(unreadableFinding !== undefined);
     assert.equal(unreadableFinding.kind, "admin-unverified");
     assert.equal(unreadableFinding.exitCode, 0);
+  },
+);
+
+void test(
+  "#635 r1: admin-unverified checks recordedAdminStat (admin replaced or deleted) and pins every target/.git/admin condition",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const isRoot = (process.geteuid?.() ?? process.getuid?.()) === 0;
+    // capability: requires non-root euid so mode 000 blocks reading .git.
+    if (isRoot) {
+      t.skip("running as root bypasses mode 000 on .git");
+      return;
+    }
+
+    // 1. CLI end-to-end: target and .git intact (.git mode 000), admin replaced at same path + non-UTF-8 peer -> Branch 4 (exit 1), record kept.
+    await t.test(
+      "CLI e2e: intact target/.git (mode 000) with admin replaced at same path + non-UTF-8 peer reports Branch 4 recovery-required (exit 1)",
+      async () => {
+        const f = makeFixture(t, "sr-635-adm-rep-");
+        const commonBytes = utf8PathBytes(f.common);
+        const wtA = join(f.trees, "wt-a");
+        f.git("worktree", "add", "-b", "branch-adm-rep", wtA);
+        const adminA = realpathSync(
+          execFileSync("git", ["-C", wtA, "rev-parse", "--path-format=absolute", "--git-dir"], {
+            env: gitEnv,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+            .toString()
+            .trim(),
+        );
+        const targetBytes = utf8PathBytes(wtA);
+        const adminBytes = utf8PathBytes(adminA);
+        const pins = await captureCheckoutPins(targetBytes, adminBytes);
+        assert.equal(pins.ok, true);
+
+        const rec = createDispatchRecord({
+          attemptId: "issue-635-admin-replaced",
+          commonBytes,
+          canonicalTargetBytes: targetBytes,
+          rawTargetBytes: targetBytes,
+          canonicalAdminBytes: adminBytes,
+          branch: "branch-adm-rep",
+          headOid: f.head,
+          pins: pins.pins,
+        });
+        assert.equal(writeDispatchRecord(f.journalDir, rec).ok, true);
+
+        const addPeer = childProcess.spawnSync(
+          "/bin/sh",
+          ["-c", 'git worktree add --detach "$1/peer-$(printf "\\377\\376")"', "sh", f.trees],
+          { cwd: f.repo, env: gitEnv, encoding: "utf8" },
+        );
+        assert.equal(addPeer.status, 0, addPeer.stderr);
+
+        // Replace adminA at the exact same path (copy -> remove -> copy => new inode).
+        const adminBackup = join(f.root, "admin-copy");
+        cpSync(adminA, adminBackup, { recursive: true });
+        rmSync(adminA, { recursive: true, force: true });
+        cpSync(adminBackup, adminA, { recursive: true });
+        rmSync(adminBackup, { recursive: true, force: true });
+
+        // Keep target and .git intact, make .git mode 000 so resolveAdmin returns unknown.
+        const gitFile = join(wtA, ".git");
+        f.restoreModes.push(gitFile);
+        chmodSync(gitFile, 0o000);
+        try {
+          const cli = runInventoryCli(f.repo, { XDG_STATE_HOME: f.stateDir });
+          assert.equal(cli.status, 1, cli.stderr || cli.stdout);
+          const env = JSON.parse(cli.stdout) as {
+            ok: boolean;
+            data: { path: string; reason: string; next: string }[];
+            error: { code: string } | null;
+          };
+          assert.equal(env.ok, false);
+          assert.equal(env.error?.code, "WORKTREE_ACTION_REQUIRED");
+          const wtARow = env.data.find((row) => row.path === wtA);
+          assert.ok(wtARow, "expected inventory row for wt-a");
+          assert.equal(wtARow.reason, "recovery-required");
+          assert.ok(wtARow.next.includes(builtInRecoveryGuide.branch4), wtARow.next);
+          assert.ok(wtARow.next.includes("; cat "), wtARow.next);
+          assert.equal(
+            readDispatchRecord(dispatchRecordPath(f.journalDir, commonBytes, targetBytes)).status,
+            "ok",
+          );
+        } finally {
+          chmodSync(gitFile, 0o600);
+        }
+      },
+    );
+
+    // 2. CLI end-to-end: target and .git intact (.git mode 000), admin deleted + non-UTF-8 peer -> recovery-required (exit 1), record kept.
+    await t.test(
+      "CLI e2e: intact target/.git (mode 000) with admin deleted + non-UTF-8 peer reports recovery-required (exit 1) and keeps record",
+      async () => {
+        const f = makeFixture(t, "sr-635-adm-del-");
+        const commonBytes = utf8PathBytes(f.common);
+        const wtA = join(f.trees, "wt-a");
+        f.git("worktree", "add", "-b", "branch-adm-del", wtA);
+        const adminA = realpathSync(
+          execFileSync("git", ["-C", wtA, "rev-parse", "--path-format=absolute", "--git-dir"], {
+            env: gitEnv,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+            .toString()
+            .trim(),
+        );
+        const targetBytes = utf8PathBytes(wtA);
+        const adminBytes = utf8PathBytes(adminA);
+        const pins = await captureCheckoutPins(targetBytes, adminBytes);
+        assert.equal(pins.ok, true);
+
+        const rec = createDispatchRecord({
+          attemptId: "issue-635-admin-deleted",
+          commonBytes,
+          canonicalTargetBytes: targetBytes,
+          rawTargetBytes: targetBytes,
+          canonicalAdminBytes: adminBytes,
+          branch: "branch-adm-del",
+          headOid: f.head,
+          pins: pins.pins,
+        });
+        assert.equal(writeDispatchRecord(f.journalDir, rec).ok, true);
+
+        const addPeer = childProcess.spawnSync(
+          "/bin/sh",
+          ["-c", 'git worktree add --detach "$1/peer-$(printf "\\377\\376")"', "sh", f.trees],
+          { cwd: f.repo, env: gitEnv, encoding: "utf8" },
+        );
+        assert.equal(addPeer.status, 0, addPeer.stderr);
+
+        rmSync(adminA, { recursive: true, force: true });
+        const gitFile = join(wtA, ".git");
+        f.restoreModes.push(gitFile);
+        chmodSync(gitFile, 0o000);
+        try {
+          const cli = runInventoryCli(f.repo, { XDG_STATE_HOME: f.stateDir });
+          assert.equal(cli.status, 1, cli.stderr || cli.stdout);
+          const env = JSON.parse(cli.stdout) as {
+            ok: boolean;
+            data: { path: string; reason: string; next: string }[];
+            error: { code: string } | null;
+          };
+          assert.equal(env.ok, false);
+          assert.equal(env.error?.code, "WORKTREE_ACTION_REQUIRED");
+          const wtARow = env.data.find((row) => row.path === wtA);
+          assert.ok(wtARow, "expected inventory row for wt-a");
+          assert.equal(wtARow.reason, "recovery-required");
+          assert.ok(wtARow.next.includes("; cat "), wtARow.next);
+          assert.equal(
+            readDispatchRecord(dispatchRecordPath(f.journalDir, commonBytes, targetBytes)).status,
+            "ok",
+          );
+        } finally {
+          chmodSync(gitFile, 0o600);
+        }
+      },
+    );
+
+    // 3. Individual pin-condition tests on scanOrphanJournal when admin is unverified.
+    await t.test("scanOrphanJournal pin-gate matrix when admin is unverified", async () => {
+      const f = makeFixture(t, "sr-635-pins-");
+      const commonBytes = utf8PathBytes(f.common);
+      const wtA = join(f.trees, "wt-a");
+      f.git("worktree", "add", "-b", "branch-pins", wtA);
+      const adminA = realpathSync(
+        execFileSync("git", ["-C", wtA, "rev-parse", "--path-format=absolute", "--git-dir"], {
+          env: gitEnv,
+          stdio: ["ignore", "pipe", "pipe"],
+        })
+          .toString()
+          .trim(),
+      );
+      const targetBytes = utf8PathBytes(wtA);
+      const adminBytes = utf8PathBytes(adminA);
+      const pins = await captureCheckoutPins(targetBytes, adminBytes);
+      assert.equal(pins.ok, true);
+
+      const rec = createDispatchRecord({
+        attemptId: "issue-635-pin-matrix",
+        commonBytes,
+        canonicalTargetBytes: targetBytes,
+        rawTargetBytes: targetBytes,
+        canonicalAdminBytes: adminBytes,
+        branch: "branch-pins",
+        headOid: f.head,
+        pins: pins.pins,
+      });
+      assert.equal(writeDispatchRecord(f.journalDir, rec).ok, true);
+
+      const matchTarget = {
+        status: "present" as const,
+        kind: "dir" as const,
+        dev: pins.pins.target.dev,
+        ino: pins.pins.target.ino,
+        birthtimeNs: pins.pins.target.birthtimeNs,
+      };
+      const replacedTarget = {
+        ...matchTarget,
+        ino: String(BigInt(pins.pins.target.ino) + 1n),
+      };
+      const matchGit = {
+        status: "present" as const,
+        kind: "file" as const,
+        dev: pins.pins.gitFile.dev,
+        ino: pins.pins.gitFile.ino,
+        birthtimeNs: pins.pins.gitFile.birthtimeNs,
+      };
+      const replacedGit = {
+        ...matchGit,
+        ino: String(BigInt(pins.pins.gitFile.ino) + 1n),
+      };
+      const matchAdmin = {
+        status: "present" as const,
+        kind: "dir" as const,
+        dev: pins.pins.admin.dev,
+        ino: pins.pins.admin.ino,
+        birthtimeNs: pins.pins.admin.birthtimeNs,
+      };
+      const replacedAdmin = {
+        ...matchAdmin,
+        ino: String(BigInt(pins.pins.admin.ino) + 1n),
+      };
+      const errStat = { status: "error" as const, code: "EACCES" };
+      const missingStat = { status: "missing" as const };
+
+      const runWithStats = async (
+        stats: readonly [
+          typeof matchTarget | typeof errStat | typeof missingStat,
+          typeof matchGit | typeof errStat | typeof missingStat,
+          typeof matchAdmin | typeof errStat | typeof missingStat,
+        ],
+      ) =>
+        scanOrphanJournal({
+          repo: f.repo,
+          commonBytes,
+          registered: [
+            {
+              index: 1,
+              entry: {
+                id: "wt-a",
+                path: wtA,
+                raw: wtA,
+                branch: "branch-pins",
+                head: f.head,
+                primary: false,
+                pathValid: true,
+                valid: true,
+                locked: false,
+                prunable: false,
+              },
+              canonicalTarget: wtA,
+            },
+          ],
+          retry: "R",
+          journalDir: f.journalDir,
+          lockDir: f.lockDir,
+          resolveAdmin: () => Promise.resolve({ ok: false, kind: "unknown", code: "EACCES" }),
+          lstatBatch: () => Promise.resolve(stats),
+        });
+
+      // Every readable pin matches -> admin-unverified (exit 0).
+      {
+        const scan = await runWithStats([matchTarget, matchGit, matchAdmin]);
+        assert.equal(scan.findings.length, 1);
+        const [finding] = scan.findings;
+        assert.ok(finding !== undefined);
+        assert.equal(finding.kind, "admin-unverified");
+        assert.equal(finding.exitCode, 0);
+      }
+
+      // Target pin error (EACCES), .git and admin match -> admin-unverified (exit 0).
+      {
+        const scan = await runWithStats([errStat, matchGit, matchAdmin]);
+        assert.equal(scan.findings.length, 1);
+        const [finding] = scan.findings;
+        assert.ok(finding !== undefined);
+        assert.equal(finding.kind, "admin-unverified");
+        assert.equal(finding.exitCode, 0);
+      }
+
+      // Admin pin error (EACCES), target and .git match -> admin-unverified (exit 0).
+      {
+        const scan = await runWithStats([matchTarget, matchGit, errStat]);
+        assert.equal(scan.findings.length, 1);
+        const [finding] = scan.findings;
+        assert.ok(finding !== undefined);
+        assert.equal(finding.kind, "admin-unverified");
+        assert.equal(finding.exitCode, 0);
+      }
+
+      // Target replaced with .git pin unreadable (EACCES) and admin intact -> Branch 4 recovery-required (exit 1).
+      {
+        const scan = await runWithStats([replacedTarget, errStat, matchAdmin]);
+        assert.equal(scan.findings.length, 1);
+        const [finding] = scan.findings;
+        assert.ok(finding !== undefined);
+        assert.equal(finding.kind, "recovery-required");
+        assert.equal(finding.branch, 4);
+        assert.equal(finding.exitCode, 1);
+      }
+
+      // .git replaced with target and admin intact -> Branch 4 recovery-required (exit 1).
+      {
+        const scan = await runWithStats([matchTarget, replacedGit, matchAdmin]);
+        assert.equal(scan.findings.length, 1);
+        const [finding] = scan.findings;
+        assert.ok(finding !== undefined);
+        assert.equal(finding.kind, "recovery-required");
+        assert.equal(finding.branch, 4);
+        assert.equal(finding.exitCode, 1);
+      }
+
+      // Target pin error (EACCES) with .git changed and admin intact -> Branch 4 recovery-required (exit 1).
+      {
+        const scan = await runWithStats([errStat, replacedGit, matchAdmin]);
+        assert.equal(scan.findings.length, 1);
+        const [finding] = scan.findings;
+        assert.ok(finding !== undefined);
+        assert.equal(finding.kind, "recovery-required");
+        assert.equal(finding.branch, 4);
+        assert.equal(finding.exitCode, 1);
+      }
+
+      // Admin replaced (new inode) with target and .git intact -> Branch 4 recovery-required (exit 1).
+      {
+        const scan = await runWithStats([matchTarget, matchGit, replacedAdmin]);
+        assert.equal(scan.findings.length, 1);
+        const [finding] = scan.findings;
+        assert.ok(finding !== undefined);
+        assert.equal(finding.kind, "recovery-required");
+        assert.equal(finding.branch, 4);
+        assert.equal(finding.exitCode, 1);
+      }
+
+      // Admin missing while still registered with target and .git intact -> Branch 4 recovery-required (exit 1).
+      {
+        const scan = await runWithStats([matchTarget, matchGit, missingStat]);
+        assert.equal(scan.findings.length, 1);
+        const [finding] = scan.findings;
+        assert.ok(finding !== undefined);
+        assert.equal(finding.kind, "recovery-required");
+        assert.equal(finding.branch, 4);
+        assert.equal(finding.exitCode, 1);
+      }
+    });
   },
 );
 
