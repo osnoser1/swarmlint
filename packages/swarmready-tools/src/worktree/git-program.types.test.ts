@@ -10,6 +10,7 @@ import {
   launchObserver,
   inspectRemote,
   superviseIdentity,
+  superviseMutator,
   superviseNode,
   transportConfig,
 } from "./git.ts";
@@ -49,6 +50,14 @@ export function rejectsProgramNames(node: ResolvedProgram): void {
   void superviseIdentity("node", node, "", []);
   // @ts-expect-error -- flock takes a fixed-path resolver-issued program.
   void flockFd("/usr/bin/flock", 3, "exclusive");
+  // @ts-expect-error -- superviseMutator takes a resolver-issued program.
+  void superviseMutator("git", [], { cwd: "/", env: process.env, timeoutMs: 1000 });
+  // @ts-expect-error -- superviseMutator rejects forged handles.
+  void superviseMutator({ [forgedSymbol]: true as const }, [], {
+    cwd: "/",
+    env: process.env,
+    timeoutMs: 1000,
+  });
 }
 
 // Only a Git selection issues a Git program. A shell or a resolved program
