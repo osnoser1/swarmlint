@@ -44,6 +44,14 @@ for (const [name, source] of Object.entries({
     'import type * as gp from "./git-program.ts"; inspectGit("git" as unknown as gp.ResolvedProgram, "/", []);',
   neverCast: 'import {inspectGit} from "./git.ts"; inspectGit("git" as never, "/", []);',
   cast: 'inspectGit("git" as unknown as ResolvedProgram, "/", []);',
+  doubleSlashLauncher: 'export { inspectGit } from ".//git.ts";',
+  fileUrlLauncher:
+    'export { inspectGit } from "file:///x/packages/swarmready-tools/src/worktree/git.ts";',
+  absoluteLauncher:
+    'export { inspectGit } from "/x/packages/swarmready-tools/src/worktree/git.ts";',
+  computedBuiltin: '(process as any)["getBuiltin" + "Module"]("node:module");',
+  aliasedProcess: 'const p = globalThis.process; p[key]("node:module");',
+  passedProcess: 'Reflect.get(process, key)("node:module");',
 })) {
   void test("worktree program rejects " + name, () => {
     assert.equal(checkProgramImports(new Map([[probe, source]])).length, 1);
@@ -179,3 +187,237 @@ for (const [name, source, file = probe] of [
     assert.ok(checkProgramImports(files).length > 0);
   });
 }
+
+for (const [name, source, file = probe] of [
+  ["named", 'import { withGitSelection } from "./git-program.ts";'],
+  ["alias", 'import { withGitSelection as pass } from "./git-program.ts";'],
+  ["namespace", 'import * as gp from "./git-program.ts"; gp.withGitSelection(run);'],
+  ["query", 'import { withGitSelection } from "./git-program.ts?copy";'],
+  ["dynamic", 'const { withGitSelection } = await import("./git-program.ts");'],
+  ["re-export", 'export { withGitSelection } from "./git-program.ts";'],
+  ["barrel", 'export * from "../worktree/git-program.ts";', "shared/bridge.ts"],
+  ["namespace export", 'export * as gp from "./git-program.ts";'],
+  ["gate", 'import { withGitSelection } from "../git-program.ts";', "worktree/gates/probe.ts"],
+  [
+    "tool entry",
+    'import { withGitSelection } from "../worktree/git-program.ts";',
+    "tools/worktree.ts",
+  ],
+] as const) {
+  void test("worktree program rejects a Git selection outside inventory via " + name, () => {
+    const errors = checkProgramImports(new Map([[file, source]]));
+    assert.equal(errors.length, 1);
+    assert.match(errors[0] ?? "", /Start a Git selection only in worktree\/inventory\.ts/u);
+  });
+}
+
+void test("worktree program allows the approved Git selection entry and pass readers", () => {
+  assert.deepEqual(
+    checkProgramImports(
+      new Map([
+        [
+          "worktree/inventory.ts",
+          'import { gitProgram, withGitSelection } from "./git-program.ts";',
+        ],
+        [
+          probe,
+          'import { gitProgram, requireProgram, type ResolvedProgram } from "./git-program.ts";',
+        ],
+        ["worktree/gates/probe.ts", 'import { requireProgram } from "../git-program.ts";'],
+        ["worktree/types.ts", 'import type * as gp from "./git-program.ts";'],
+      ]),
+    ),
+    [],
+  );
+});
+
+const inventoryEntry = "worktree/inventory.ts";
+const gate = "worktree/gates/probe.ts";
+for (const [name, files] of [
+  ["hex escape", [[probe, 'const m = await import("./git-\\x70rogram.ts");']]],
+  ["unicode escape", [[probe, 'const m = await import("./git-\\u0070rogram.ts");']]],
+  ["unicode brace", [[probe, 'const m = await import("./git-\\u{70}rogram.ts");']]],
+  [
+    "file URL",
+    [
+      [
+        probe,
+        'import { withGitSelection } from "file:///x/packages/swarmready-tools/src/worktree/git-program.ts";',
+      ],
+    ],
+  ],
+  [
+    "dynamic file URL",
+    [[probe, 'await import("file:///packages/swarmready-tools/src/worktree/git-program.ts");']],
+  ],
+  [
+    "absolute path",
+    [[probe, 'await import("/x/packages/swarmready-tools/src/worktree/git-program.ts");']],
+  ],
+  ["encoded slash", [[probe, 'await import("./%2f");']]],
+  ["escaped encoded slash", [[probe, 'await import("./git\\x252fprogram.ts");']]],
+  ["parenthesized", [["tools/other.ts", 'await import(("../worktree/git-program.ts"));']]],
+  [
+    "computed outside worktree",
+    [["tools/other.ts", 'await import("../worktree/git-" + "program.ts");']],
+  ],
+  ["template", [["tools/other.ts", "await import(`../worktree/git-program.ts`);"]]],
+  [
+    "require",
+    [["tools/other.ts", 'const { withGitSelection } = require("../worktree/git-program.ts");']],
+  ],
+  [
+    "createRequire",
+    [
+      [
+        "tools/other.ts",
+        'import { createRequire } from "node:module"; createRequire(import.meta.url)("../worktree/git-program.ts");',
+      ],
+    ],
+  ],
+  ["URL", [[probe, 'new URL("./git-program.ts", import.meta.url);']]],
+  ["entry re-export", [[inventoryEntry, 'export { withGitSelection } from "./git-program.ts";']]],
+  ["entry barrel", [[inventoryEntry, 'export * from "./git-program.ts";']]],
+  [
+    "entry export",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; export { withGitSelection };',
+      ],
+    ],
+  ],
+  [
+    "entry default",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; export default withGitSelection;',
+      ],
+    ],
+  ],
+  [
+    "entry alias",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; export const start = withGitSelection;',
+      ],
+    ],
+  ],
+  [
+    "entry forward",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; export function start(f) { return withGitSelection(f); }',
+      ],
+    ],
+  ],
+  [
+    "entry wrapped callback",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; export function start(f) { return withGitSelection(() => f()); }',
+      ],
+    ],
+  ],
+  ["double slash", [[probe, 'import { withGitSelection } from ".//git-program.ts";']]],
+  ["dynamic double slash", [[probe, 'await import(".//git-program.ts");']]],
+  [
+    "double slash after parent",
+    [[probe, 'import { withGitSelection } from "./gates/..//git-program.ts";']],
+  ],
+  ["triple slash", [[probe, 'import { withGitSelection } from ".///git-program.ts";']]],
+  [
+    "double slash file URL",
+    [
+      [
+        probe,
+        'import { withGitSelection } from "file:///x/packages/swarmready-tools/src/worktree//git-program.ts";',
+      ],
+    ],
+  ],
+  [
+    "double slash absolute path",
+    [[probe, 'await import("/x/packages/swarmready-tools/src/worktree//git-program.ts");']],
+  ],
+  ["double slash re-export", [[probe, 'export { withGitSelection } from ".//git-program.ts";']]],
+  ["double slash URL", [[probe, 'new URL(".//git-program.ts", import.meta.url);']]],
+  [
+    "entry double slash alias",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from ".//git-program.ts"; export const leak = withGitSelection;',
+      ],
+    ],
+  ],
+  [
+    "entry callee shadowed by a parameter",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; function inspect() { return 1; } export function start(inspect) { return withGitSelection(() => inspect()); }',
+      ],
+    ],
+  ],
+  [
+    "entry callee shadowed by a local",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; function inspect() { return 1; } export function start(cb) { const inspect = cb; return withGitSelection(() => inspect()); }',
+      ],
+    ],
+  ],
+  [
+    "entry callback argument call",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; function inspect(x) { return x; } export function start(cb) { return withGitSelection(() => inspect(cb())); }',
+      ],
+    ],
+  ],
+  [
+    "entry callback parameter",
+    [
+      [
+        inventoryEntry,
+        'import { withGitSelection } from "./git-program.ts"; function inspect(x) { return x; } export function start() { return withGitSelection((x) => inspect(x)); }',
+      ],
+    ],
+  ],
+  [
+    "entry namespace",
+    [[inventoryEntry, 'import * as gp from "./git-program.ts"; gp.withGitSelection(() => run());']],
+  ],
+] as const) {
+  void test("worktree program rejects a Git selection route via " + name, () => {
+    const errors = checkProgramImports(new Map(files));
+    assert.ok(
+      errors.some((e) => /withGitSelection|Git selection/u.test(e)),
+      name + ": " + errors.join("\n"),
+    );
+  });
+}
+
+void test("the entry point may start a pass that calls its own function", () => {
+  assert.deepEqual(
+    checkProgramImports(
+      new Map([
+        [
+          inventoryEntry,
+          'import { withGitSelection } from "./git-program.ts"; async function inspect(o, r) { return [o, r]; } export async function inventory(o, r) { return withGitSelection(() => inspect(o, r)); }',
+        ],
+        [
+          gate,
+          'import { gitProgram } from "../git-program.ts"; export const g = () => gitProgram();',
+        ],
+      ]),
+    ),
+    [],
+  );
+});

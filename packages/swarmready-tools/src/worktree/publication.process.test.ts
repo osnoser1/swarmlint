@@ -25,18 +25,18 @@ import {
   inspectRemote,
   pickGit,
   pickProgram,
-  testGit,
+  testGitPath,
+  withTestGit,
   spawn,
 } from "../test/worktree-process.ts";
 import type { Observation, Pull } from "./forge.ts";
 import type { Options } from "./gate.ts";
 import {
   gitProgram,
-  programPath,
   requireProgram,
   resolveProgram,
   withGitSelection,
-  type ResolvedProgram,
+  type GitProgram,
 } from "./git-program.ts";
 import { inspectGit as readWithProgram, remoteCommand } from "./git.ts";
 import { inventory } from "./inventory.ts";
@@ -192,7 +192,7 @@ void test("WL-unreadable-git-identity keeps the selected Git for sparse index an
   const first = join(f.root, "first");
   const second = join(f.root, "second");
   const original = process.env.PATH ?? "";
-  const real = requireProgram(await testGit());
+  const real = (await testGitPath()) ?? assert.fail("Git is required");
   for (const bin of [first, second]) {
     mkdirSync(bin);
     writeFileSync(
@@ -200,17 +200,18 @@ void test("WL-unreadable-git-identity keeps the selected Git for sparse index an
       "#!/bin/sh\nprintf '%s\\n' \"$*\" >>" +
         shellQuote(join(bin, "calls")) +
         "\nexec " +
-        shellQuote(programPath(real)) +
+        shellQuote(real) +
         ' "$@"\n',
       { mode: 0o755 },
     );
   }
   process.env.PATH = first + ":" + original;
   try {
-    const selected = requireProgram(await testGit());
+    const selected = (await testGitPath()) ?? assert.fail("Git is required");
+    // The runner reads the running pass's Git. Changing PATH cannot move it.
     const rows = await inventory(f.options, (cwd, args, ceiling) => {
       if (args[0] === "worktree") process.env.PATH = second + ":" + original;
-      return readWithProgram(selected, cwd, args, ceiling);
+      return readWithProgram(requireProgram(pickGit()), cwd, args, ceiling);
     });
     assert.equal(rows.find(({ path }) => path === f.topic)?.reason, pending);
     const calls = readFileSync(join(first, "calls"), "utf8");
@@ -218,9 +219,7 @@ void test("WL-unreadable-git-identity keeps the selected Git for sparse index an
     assert.match(calls, /config --null --name-only --list/u);
     assert.match(calls, /ls-remote --refs/u);
     assert.ok(
-      calls.includes(
-        shellQuote(programPath(selected)) + " -c credential.interactive=false credential fill",
-      ),
+      calls.includes(shellQuote(selected) + " -c credential.interactive=false credential fill"),
     );
     assert.throws(() => readFileSync(join(second, "calls")), { code: "ENOENT" });
   } finally {
@@ -1504,18 +1503,20 @@ void test("WL-untracked-files inventory ignores a second Git on PATH after selec
 
 void test("a cast cannot issue a Git program", async () => {
   await assert.rejects(
-    () => readWithProgram("git" as unknown as ResolvedProgram, "/", ["--version"]),
+    () => readWithProgram("git" as unknown as GitProgram, "/", ["--version"]),
     /resolver-issued/u,
   );
 });
 
 void test("copying a resolved program does not copy its registration", async () => {
-  const copy = { ...requireProgram(await testGit()) };
-  await assert.rejects(() => readWithProgram(copy, "/", ["--version"]), /resolver-issued/u);
+  await withTestGit(async (git) => {
+    const copy = { ...requireProgram(git) };
+    await assert.rejects(() => readWithProgram(copy, "/", ["--version"]), /resolver-issued/u);
+  });
 });
 
 void test("resolver freezes the issued handle", async () => {
-  assert.ok(Object.isFrozen(requireProgram(await testGit())));
+  assert.ok(await withTestGit((git) => Object.isFrozen(requireProgram(git))));
 });
 
 void test("WL-untracked-files aliases and duplicate modules share the pass selection", async (t) => {
@@ -1558,10 +1559,10 @@ for (const [name, resolve] of Object.entries({
   reexport: pickProgram,
 })) {
   void test("rejects a second Git lookup via " + name, async () => {
-    const selected = requireProgram(await testGit());
+    const selected = (await testGitPath()) ?? assert.fail("Git is required");
     assert.throws(() => resolve("git"), /inventory/u);
     assert.throws(() => resolve("git"), /inventory/u);
-    assert.throws(() => resolve(programPath(selected)), /inventory/u);
+    assert.throws(() => resolve(selected), /inventory/u);
   });
 }
 
@@ -1577,7 +1578,7 @@ void test("overlapping Git selections preserve both confirmed and unconfirmed re
     const unconfirmed = withGitSelection(async () => {
       assert.equal(gitProgram(), undefined);
       await Promise.resolve();
-      assert.equal(await withGitSelection(pickGit), undefined);
+      await assert.rejects(withGitSelection(pickGit), /one Git selection per pass/u);
     });
     process.env.PATH = original;
     await Promise.all([confirmed, unconfirmed]);

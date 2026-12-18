@@ -29,20 +29,48 @@ export function hostId(root: string): string {
   return id;
 }
 
-export function uuidv7(now = Date.now()): string {
-  const bytes = randomBytes(16);
-  bytes.writeUIntBE(now, 0, 6);
-  bytes[6] = 0x70 | (bytes.readUInt8(6) & 0x0f);
-  bytes[8] = 0x80 | (bytes.readUInt8(8) & 0x3f);
-  const hex = bytes.toString("hex");
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20),
-  ].join("-");
+// RFC 9562 section 6.2 method 1: rand_a and the top 30 bits of rand_b hold a
+// 42-bit counter. A new millisecond seeds it randomly with the top bit clear;
+// the same or an earlier millisecond reuses the last one and increments it,
+// so IDs from one generator never decrease even when the clock goes back.
+// On counter overflow the timestamp advances by one millisecond.
+const counterBits = 2 ** 42;
+const lowBits = 2 ** 30;
+const seedBits = 2 ** 41;
+
+export function uuidv7Generator(
+  random: (size: number) => Uint8Array = randomBytes,
+  state = { lastMs: -1, counter: 0 },
+): (now?: number) => string {
+  let { lastMs, counter } = state;
+  return (now = Date.now()) => {
+    const bytes = Buffer.from(random(16));
+    if (now > lastMs) {
+      lastMs = now;
+      counter = bytes.readUIntBE(0, 6) % seedBits;
+    } else if (++counter === counterBits) {
+      lastMs += 1;
+      counter = bytes.readUIntBE(0, 6) % seedBits;
+    }
+    const high = Math.floor(counter / lowBits);
+    const low = counter % lowBits;
+    bytes.writeUIntBE(lastMs, 0, 6);
+    bytes[6] = 0x70 | (high >>> 8);
+    bytes[7] = high & 0xff;
+    bytes.writeUInt32BE(0x80 * 2 ** 24 + low, 8);
+    const hex = bytes.toString("hex");
+    return [
+      hex.slice(0, 8),
+      hex.slice(8, 12),
+      hex.slice(12, 16),
+      hex.slice(16, 20),
+      hex.slice(20),
+    ].join("-");
+  };
 }
+
+// Monotonic within the process; the embedded time is never below the last ID's.
+export const uuidv7: (now?: number) => string = uuidv7Generator();
 
 export function pinId(host: string, now = Date.now()): string {
   return uuidv7(now) + "-" + host.slice(0, 8);
