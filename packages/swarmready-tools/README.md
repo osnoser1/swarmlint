@@ -138,8 +138,10 @@ answer must have the admin path and identity the pointer names. Git skips a
 the inventory itself set `GIT_CEILING_DIRECTORIES` to its parent, so they
 never look above it. Any other failure, a refused or mismatched Git answer, a
 timeout, or invalid UTF-8 in any registered path keeps every registration, and
-`next` names the checkout to inspect. A runtime other than
-the `node` executable, including the native build, keeps every registration.
+`next` names the checkout to inspect. A runtime that fails the shared runtime
+check keeps every registration: it needs Node.js 22.17.0 or later and rejects
+the native build, Bun and Deno, even behind a `node` name. A real Node.js named
+`nodejs` passes.
 Inventory and the child use the same absolute Git executable. A relative or
 empty `PATH` entry before the first executable `git` in an absolute entry
 leaves the Git selection unconfirmed. Inventory can list the checkouts and
@@ -155,6 +157,31 @@ Invalid path or branch bytes appear as `bytes:<hex>` for display only.
 A future retirement command must use the canonical checkout path and Git admin
 directory identity, with HEAD revalidated against a fresh inspection.
 Every verdict is `keep`, including `inspection-incomplete`.
+
+The contract also lists the exit code of every reason in `exit.byReason`.
+`reasons` holds every reason inventory reports, and `retire.reasons` the
+reasons only retire reports. A result exits with the highest exit code of its
+rows. Exit 1 sets `error.code` to `WORKTREE_ACTION_REQUIRED` and
+`error.nextAction` to the first such row's `next`, with the rows still in
+`data`. Gate keeps exit 0. Inventory exits 1 only when it lists a
+`recovery-required` row. Any retire keep after a mutation, such as a
+resource release, exits 1, whatever its reason. Invalid flags and flag
+combinations exit 2 with `WORKTREE_USAGE` and no rows. `exit.errors` lists every
+error code and its exit code. Warnings, such as `advisory-unavailable`, never
+change a verdict or the exit code.
+
+## Worktree retire
+
+`swarmready worktree retire` runs only on Linux under Node.js 22.17.0 or
+later. The launcher runs it with the first `node` on `PATH` when that binary
+passes the same runtime check, and never with Bun. Help and every other command
+keep the native build. On macOS, retire keeps with `platform-unsupported` and
+exit 1, and `next` runs `worktree inventory` instead. Under any other runtime
+it keeps with `runtime-unsupported` and exit 1. Its `next` runs the package's
+`dist/cli.js` with the Node.js binary in `SWARMREADY_NODE`. This release never
+removes a checkout: on Linux under Node.js, retire keeps with
+`retire-unavailable` and exit 1, and `next` runs `worktree inventory`. It
+accepts only `--repo-dir`.
 
 ## Development
 

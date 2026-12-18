@@ -73,12 +73,32 @@ for mode in native fallback; do
   # Ignore the host's Git configuration: signing or hooks must not break the smoke.
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main repo
   check_worktree contract
-  if [ "$mode" = native ]; then
-    # The native binary finds Git on PATH. Warm that Git first: a cold macOS
-    # /usr/bin/git shim can exceed the inspection timeout.
-    path=$PWD/runtime:/usr/bin:/bin
-    PATH=$path GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-      git -C repo -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty
-    check_worktree inventory --default-branch main --ownership none
+  # Warm Git with the same PATH that inventory uses: a cold macOS /usr/bin/git
+  # shim can exceed the 2 s inspection timeout.
+  path=$PWD/runtime:/usr/bin:/bin
+  PATH=$path GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C repo -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty
+  check_worktree inventory --default-branch main --ownership none
+  # npm bins are links, so PATH holds only the selected runtime. Retire keeps
+  # and exits 1: platform-unsupported on macOS, runtime-unsupported for the
+  # native build and retire-unavailable for Node.js. Without Node.js or the
+  # native build it exits 127 and never runs Bun.
+  if [ "$manager" = npm ]; then
+    rc=0
+    PATH=$PWD/runtime node_modules/.bin/swarmready worktree retire --repo-dir repo --json >retire.json 2>messages || rc=$?
+    if [ "$mode" = fallback ] && [ "$runtime" = bun ]; then
+      test "$rc" = 127
+      grep -q 'worktree retire needs Node.js' messages
+    else
+      test "$rc" = 1 || { cat messages >&2; exit 1; }
+      expected=retire-unavailable
+      if [ "$mode" = native ]; then expected=runtime-unsupported; fi
+      MODE=$mode EXPECTED=$expected node -e '
+        const r = require("./retire.json"), row = r.data[0];
+        const reason = process.platform === "darwin" ? "platform-unsupported" : process.env.EXPECTED;
+        const script = "/node_modules/@swarm-ax/swarmready-tools/dist/cli.js";
+        if (r.error.code !== "WORKTREE_ACTION_REQUIRED" || row.reason !== reason) process.exit(1);
+        if (reason === "runtime-unsupported" && !row.next.includes(script)) process.exit(1);'
+    fi
   fi
 done
