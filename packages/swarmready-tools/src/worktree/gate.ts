@@ -27,6 +27,7 @@ export interface Options {
   minIdleHours?: number;
   walkBudgetMs?: number;
   monotonic?: () => number;
+  stallWitness?: import("./platform.ts").StallWitnessProvider;
 }
 export interface Context {
   admin?: string;
