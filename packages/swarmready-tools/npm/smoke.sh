@@ -60,9 +60,22 @@ for mode in native fallback; do
   diag "pwd=$PWD uname=$(uname -sm) git=$(command -v git) runtime-dir=$(ls -A runtime | tr '\n' ' ')"
   # Inventory stays read-only on every platform and runtime.
   git init -q repo || { diag "FAIL git init: expected rc 0"; exit 1; }
+  ms() { node -p 'Date.now()'; }
   irc=0
+  t0=$(ms)
   PATH=$PWD/runtime:/usr/bin:/bin node_modules/.bin/swarmready worktree inventory --repo-dir repo --json >inventory.json 2>messages || irc=$?
-  diag "inventory rc=$irc (expected 0)"
+  diag "inventory rc=$irc (expected 0) elapsed=$(($(ms) - t0))ms"
+  if [ "$irc" != 0 ]; then
+    for step in 1 2; do
+      t0=$(ms); /usr/bin/git -C repo worktree list --porcelain >/dev/null 2>&1; g=$?
+      diag "timing /usr/bin/git worktree list #$step rc=$g elapsed=$(($(ms) - t0))ms"
+      t0=$(ms); /usr/bin/git -C repo rev-parse --git-common-dir >/dev/null 2>&1; g=$?
+      diag "timing /usr/bin/git rev-parse --git-common-dir #$step rc=$g elapsed=$(($(ms) - t0))ms"
+    done
+    t0=$(ms); r2=0
+    PATH=$PWD/runtime:/usr/bin:/bin node_modules/.bin/swarmready worktree inventory --repo-dir repo --json >inventory2.json 2>/dev/null || r2=$?
+    diag "inventory retry after warm git rc=$r2 elapsed=$(($(ms) - t0))ms error=$(node -p 'JSON.stringify(require("./inventory2.json").error)' 2>/dev/null)"
+  fi
   if [ "$irc" != 0 ]; then dump inventory.json messages; failed=1; else node -e '
     const r = require("./inventory.json");
     const got = { ok: r.ok, rows: Array.isArray(r.data) ? r.data.length : r.data, verdicts: (r.data || []).map((x) => x.verdict), reasons: (r.data || []).map((x) => x.reason), error: r.error };
