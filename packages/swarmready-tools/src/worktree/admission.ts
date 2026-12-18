@@ -646,6 +646,72 @@ export async function admitBatch<T>(
   };
 }
 
+export type AdmissionProbeResult = "busy" | "free" | "unknown";
+
+export interface AdmissionProbeOptions {
+  readonly lockDir?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly flock?: ResolvedProgram | null;
+  readonly flockRunner?: FlockRunner;
+  readonly dirCheck?: DirectoryCheckOptions;
+}
+
+// F24: read-only, non-blocking probe checking whether any exclusive admission
+// holder is currently active on `keys`. Never creates directories or lock files,
+// never blocks, and returns "unknown" when flock or the lock dir is unusable.
+export async function probeAdmissionHeld(
+  keys: readonly AdmissionKey[],
+  options: AdmissionProbeOptions = {},
+): Promise<AdmissionProbeResult> {
+  if (keys.length === 0) return "free";
+  const dir = options.lockDir ?? defaultLockDir(options.env);
+  if (dir === undefined) return "unknown";
+  const dirCheckOptions = options.dirCheck ?? {};
+  const check = verifyLockDirectory(dir, dirCheckOptions);
+  if (!check.ok) return check.code === "missing" ? "free" : "unknown";
+  const flock = options.flock === undefined ? resolveFlock() : (options.flock ?? undefined);
+  if (flock === undefined) return "unknown";
+  const euid = dirCheckOptions.euid ?? currentUid;
+  const uid = euid();
+  if (uid === undefined) return "unknown";
+  const runFlock: FlockRunner = options.flockRunner ?? flockFd;
+  const openFlags =
+    constants.O_RDONLY | constants.O_NOFOLLOW | (process.platform === "linux" ? closeOnExec : 0);
+  const sorted = sortAdmissionKeys(keys);
+  let sawError = false;
+  for (const key of sorted) {
+    const filePath = admissionLockPath(check.canonical, key);
+    let fd: number;
+    try {
+      fd = openSync(filePath, openFlags);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") continue;
+      sawError = true;
+      continue;
+    }
+    try {
+      const opened = fstatSync(fd, { bigint: true });
+      if (!validLockFileStat(opened, uid)) {
+        sawError = true;
+        continue;
+      }
+      const outcome = await runFlock(flock, fd, "shared");
+      if (outcome === "busy") return "busy";
+      if (outcome !== "ok") sawError = true;
+    } catch {
+      sawError = true;
+    } finally {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore descriptor close errors during probe cleanup.
+      }
+    }
+  }
+  return sawError ? "unknown" : "free";
+}
+
 // Acquire a rank-2 resource-pool lock with bounded backoff up to D_admit (O14).
 export async function acquireResourcePool(
   provider: AdmissionLockProvider & { readonly lockDir?: string | undefined },

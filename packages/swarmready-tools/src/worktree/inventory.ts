@@ -14,9 +14,11 @@ import {
   type GitInspection,
 } from "./git.ts";
 import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
+import { utf8PathBytes } from "./journal.ts";
 import { processObservation } from "./observation.ts";
 import { ownershipPass } from "./ownership.ts";
 import type { StallWitnessProvider } from "./platform.ts";
+import { displayIdForRecord, scanOrphanJournal } from "./recovery.ts";
 import { registrations, type Registration } from "./registrations.ts";
 import { hasUserinfo } from "./remote-url.ts";
 import {
@@ -207,7 +209,7 @@ async function inspectInventoryBody(
         retry: effectiveRetry,
       }));
       const decisions = await gateVerdicts(contexts);
-      return contexts.map((context) => {
+      const rows: Verdict[] = contexts.map((context) => {
         const { id, path, head, branch } = context.entry;
         const decision = decisions.get(context);
         const failure = decision?.verdict === "keep" ? decision : undefined;
@@ -223,6 +225,95 @@ async function inspectInventoryBody(
           next: hasUserinfo(next) ? "swarmready help worktree" : next,
         };
       });
+      const safeEffectiveRetry = hasUserinfo(effectiveRetry)
+        ? "swarmready help worktree"
+        : effectiveRetry;
+      const journalScan = await scanOrphanJournal({
+        repo: options.repo,
+        commonBytes: utf8PathBytes(common),
+        registered: contexts.map((context, index) => ({
+          index,
+          entry: context.entry,
+          ...(context.target === undefined ? {} : { canonicalTarget: context.target }),
+          ...(context.candidate?.admin === undefined
+            ? {}
+            : { canonicalAdmin: context.candidate.admin }),
+        })),
+        retry: safeEffectiveRetry,
+        ...(options.journalDir === undefined ? {} : { journalDir: options.journalDir }),
+        ...(options.lockDir === undefined ? {} : { lockDir: options.lockDir }),
+        ...(options.recoveryCommand === undefined ? {} : { configuredH: options.recoveryCommand }),
+        ...(options.journalDirCheck === undefined ? {} : { dirCheck: options.journalDirCheck }),
+        ...(options.admissionProbe === undefined ? {} : { admissionProbe: options.admissionProbe }),
+        ...(options.journalLstat === undefined ? {} : { lstatBatch: options.journalLstat }),
+      });
+      for (const finding of journalScan.findings) {
+        const safeNext = hasUserinfo(finding.next) ? "swarmready help worktree" : finding.next;
+        if (finding.kind === "branch-1-intact" || finding.kind === "superseded") {
+          const existing = rows[finding.registeredIndex];
+          if (existing !== undefined && existing.next === "swarmready worktree contract --json")
+            rows[finding.registeredIndex] = { ...existing, next: safeNext };
+          continue;
+        }
+        if (finding.kind === "in-progress" || finding.kind === "stat-timeout") {
+          if (finding.registeredIndex !== undefined) {
+            const existing = rows[finding.registeredIndex];
+            if (existing !== undefined)
+              rows[finding.registeredIndex] = {
+                ...existing,
+                reason: finding.reason,
+                next: safeNext,
+              };
+          } else {
+            rows.push({
+              id: displayIdForRecord(finding.record),
+              path: finding.record.targetDisplay,
+              head: finding.record.headOid,
+              branch: finding.record.branch,
+              ownership: ownership.mode,
+              verdict: "keep",
+              reason: finding.reason,
+              next: safeNext,
+            });
+          }
+          continue;
+        }
+        if (finding.kind === "recovery-required") {
+          if (finding.registeredIndex !== undefined) {
+            const existing = rows[finding.registeredIndex];
+            if (existing !== undefined)
+              rows[finding.registeredIndex] = {
+                ...existing,
+                reason: "recovery-required",
+                next: safeNext,
+              };
+          } else {
+            rows.push({
+              id: displayIdForRecord(finding.record),
+              path: finding.record.targetDisplay,
+              head: finding.record.headOid,
+              branch: finding.record.branch,
+              ownership: ownership.mode,
+              verdict: "keep",
+              reason: "recovery-required",
+              next: safeNext,
+            });
+          }
+          continue;
+        }
+        // Invalid/corrupt/foreign-owned/wrong-mode journal record.
+        rows.push({
+          id: "journal~" + finding.targetHash.slice(0, 12),
+          path: finding.journalPath,
+          head: "",
+          branch: null,
+          ownership: ownership.mode,
+          verdict: "keep",
+          reason: "recovery-required",
+          next: safeNext,
+        });
+      }
+      return rows;
     });
   } catch (error) {
     if (error instanceof StalledWitnessError)

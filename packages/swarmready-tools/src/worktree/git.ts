@@ -8,6 +8,7 @@ import {
   flockProgram,
   gitProgramPath,
   inspectionPath,
+  nodeProgram,
   scannerProgram,
   programPath,
   runtimeProgram,
@@ -356,7 +357,33 @@ export async function adapter(
 }
 
 export const ioFlag = "--worktree-read";
-type Read = "mounts" | "program" | "record" | "real" | "storage" | "identity" | "paths" | "inodes";
+type Read =
+  | "mounts"
+  | "program"
+  | "record"
+  | "real"
+  | "storage"
+  | "identity"
+  | "paths"
+  | "inodes"
+  | "lstat-batch"
+  | "canonical-target";
+
+export type PathStatResult =
+  | { readonly status: "missing" }
+  | {
+      readonly status: "present";
+      readonly kind: "dir" | "file" | "symlink" | "other";
+      readonly dev: string;
+      readonly ino: string;
+      readonly birthtimeNs: string;
+    }
+  | { readonly status: "error"; readonly code: string };
+
+export type CanonicalTargetResult =
+  | { readonly ok: true; readonly canonical: Buffer; readonly existed: boolean }
+  | { readonly ok: false; readonly code: string };
+
 // Node runs this same function inline. Keep its dependencies limited to the
 // injected builtins so source and compiled workers need no module loader.
 function readOutside([op, path, search]: string[]): string {
@@ -380,6 +407,102 @@ function readOutside([op, path, search]: string[]): string {
     return "";
   }
   if (op === "mounts") return readFileSync("/proc/self/mountinfo", "latin1");
+  if (op === "lstat-batch") {
+    const hexPaths: unknown = JSON.parse(path);
+    if (!Array.isArray(hexPaths)) throw new Error("Invalid path list");
+    const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    return JSON.stringify(
+      hexPaths.map((item: unknown) => {
+        if (
+          typeof item !== "string" ||
+          item.length === 0 ||
+          item.length % 2 !== 0 ||
+          !/^[0-9a-f]+$/iu.test(item)
+        )
+          throw new Error("Invalid hex path");
+        const raw = Buffer.from(item, "hex");
+        let textPath: string;
+        try {
+          textPath = utf8Decoder.decode(raw);
+          if (!Buffer.from(textPath, "utf8").equals(raw))
+            return { status: "error", code: "EINVAL" };
+        } catch {
+          return { status: "error", code: "EINVAL" };
+        }
+        try {
+          const stat = lstatSync(textPath, { bigint: true });
+          const kind = stat.isDirectory()
+            ? "dir"
+            : stat.isFile()
+              ? "file"
+              : stat.isSymbolicLink()
+                ? "symlink"
+                : "other";
+          return {
+            status: "present",
+            kind,
+            dev: String(stat.dev),
+            ino: String(stat.ino),
+            birthtimeNs: String(stat.birthtimeNs),
+          };
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code ?? "UNKNOWN";
+          if (code === "ENOENT") return { status: "missing" };
+          return { status: "error", code };
+        }
+      }),
+    );
+  }
+  if (op === "canonical-target") {
+    if (path.length === 0 || path.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(path))
+      throw new Error("Invalid hex path");
+    const raw = Buffer.from(path, "hex");
+    if (raw.length === 0 || raw[0] !== 0x2f || raw.includes(0))
+      return JSON.stringify({ ok: false, code: "EINVAL" });
+    const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    let textPath: string;
+    try {
+      textPath = utf8Decoder.decode(raw);
+      if (!Buffer.from(textPath, "utf8").equals(raw))
+        return JSON.stringify({ ok: false, code: "EINVAL" });
+    } catch {
+      return JSON.stringify({ ok: false, code: "EINVAL" });
+    }
+    try {
+      const resolved = realpathSync.native(textPath, { encoding: "buffer" });
+      return JSON.stringify({ ok: true, canonicalHex: resolved.toString("hex"), existed: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "UNKNOWN";
+      if (code !== "ENOENT") return JSON.stringify({ ok: false, code });
+      // F23: canonicalize an ENOENT target as realpath(dirname) + basename.
+      let end = textPath.length;
+      while (end > 1 && textPath[end - 1] === "/") end--;
+      if (end <= 1) return JSON.stringify({ ok: false, code: "ENOENT" });
+      const trimmed = textPath.slice(0, end);
+      const slash = trimmed.lastIndexOf("/");
+      if (slash < 0) return JSON.stringify({ ok: false, code: "EINVAL" });
+      const baseText = trimmed.slice(slash + 1);
+      if (baseText === "" || baseText === "." || baseText === "..")
+        return JSON.stringify({ ok: false, code: "EINVAL" });
+      const dirText = slash === 0 ? "/" : trimmed.slice(0, slash);
+      try {
+        const realDir = realpathSync.native(dirText, { encoding: "buffer" });
+        const baseBuf = Buffer.from(baseText, "utf8");
+        const combined =
+          realDir.length === 1 && realDir[0] === 0x2f
+            ? Buffer.concat([realDir, baseBuf])
+            : Buffer.concat([realDir, Buffer.from([0x2f]), baseBuf]);
+        return JSON.stringify({
+          ok: true,
+          canonicalHex: combined.toString("hex"),
+          existed: false,
+        });
+      } catch (parentError) {
+        const parentCode = (parentError as NodeJS.ErrnoException).code ?? "UNKNOWN";
+        return JSON.stringify({ ok: false, code: parentCode });
+      }
+    }
+  }
   if (op === "paths" || op === "inodes") {
     const paths: unknown = JSON.parse(path);
     if (!Array.isArray(paths)) throw new Error("Invalid path list");
@@ -429,13 +552,18 @@ if(op==="record"){
   process.stdout.write(JSON.stringify(writeOutside([op,path,search])));
 }`;
 }
-export async function outside(op: Read, path: string, search = ""): Promise<string> {
+export async function outside(
+  op: Read,
+  path: string,
+  search = "",
+  timeoutMs = inspectionTimeout,
+): Promise<string> {
   const data = [op, path, search];
   const args =
     process.argv[0] === "scriptc"
       ? [ioFlag, ...data]
       : ["-e", reader(), "--", import.meta.url, ...data];
-  const bytes = await run(runtimeProgram(), args, inspectionTimeout, { LC_ALL: "C" });
+  const bytes = await run(runtimeProgram(), args, timeoutMs, { LC_ALL: "C" });
   const value: unknown = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
   if (typeof value !== "string") throw new Error("Invalid inspection result");
   return value;
@@ -453,6 +581,172 @@ export async function outsideBatch(
   )
     throw new Error("Incomplete path inspection");
   return result as (string | null)[];
+}
+
+function isPathStatResult(value: unknown): value is PathStatResult {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  if (item.status === "missing") return true;
+  if (item.status === "error") return typeof item.code === "string";
+  return (
+    item.status === "present" &&
+    (item.kind === "dir" ||
+      item.kind === "file" ||
+      item.kind === "symlink" ||
+      item.kind === "other") &&
+    typeof item.dev === "string" &&
+    typeof item.ino === "string" &&
+    typeof item.birthtimeNs === "string"
+  );
+}
+
+// Node-only raw-byte workers preserve arbitrary non-UTF-8 OS path bytes (O19)
+// while running inside superviseNode (bounded + stall-witnessed, F25).
+const lstatBatchWorker = String.raw`"use strict";
+const { lstatSync } = require("node:fs");
+const results = process.argv.slice(1).map((hex) => {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(hex))
+    throw new Error("Invalid hex path");
+  const raw = Buffer.from(hex, "hex");
+  try {
+    const stat = lstatSync(raw, { bigint: true });
+    const kind = stat.isDirectory()
+      ? "dir"
+      : stat.isFile()
+        ? "file"
+        : stat.isSymbolicLink()
+          ? "symlink"
+          : "other";
+    return {
+      status: "present",
+      kind,
+      dev: String(stat.dev),
+      ino: String(stat.ino),
+      birthtimeNs: String(stat.birthtimeNs),
+    };
+  } catch (error) {
+    const code = (error && error.code) || "UNKNOWN";
+    if (code === "ENOENT") return { status: "missing" };
+    return { status: "error", code: String(code) };
+  }
+});
+process.stdout.write(JSON.stringify(results));
+`;
+
+const canonicalTargetWorker = String.raw`"use strict";
+const { realpathSync } = require("node:fs");
+const hex = process.argv[1] || "";
+if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(hex))
+  throw new Error("Invalid hex path");
+const raw = Buffer.from(hex, "hex");
+if (raw.length === 0 || raw[0] !== 0x2f || raw.includes(0)) {
+  process.stdout.write(JSON.stringify({ ok: false, code: "EINVAL" }));
+  process.exit(0);
+}
+try {
+  const resolved = realpathSync.native(raw, { encoding: "buffer" });
+  process.stdout.write(JSON.stringify({ ok: true, canonicalHex: resolved.toString("hex"), existed: true }));
+} catch (error) {
+  const code = (error && error.code) || "UNKNOWN";
+  if (code !== "ENOENT") {
+    process.stdout.write(JSON.stringify({ ok: false, code: String(code) }));
+    process.exit(0);
+  }
+  let end = raw.length;
+  while (end > 1 && raw[end - 1] === 0x2f) end--;
+  if (end <= 1) {
+    process.stdout.write(JSON.stringify({ ok: false, code: "ENOENT" }));
+    process.exit(0);
+  }
+  const trimmed = raw.subarray(0, end);
+  const slash = trimmed.lastIndexOf(0x2f);
+  if (slash < 0) {
+    process.stdout.write(JSON.stringify({ ok: false, code: "EINVAL" }));
+    process.exit(0);
+  }
+  const baseBuf = trimmed.subarray(slash + 1);
+  if (
+    baseBuf.length === 0 ||
+    (baseBuf.length === 1 && baseBuf[0] === 0x2e) ||
+    (baseBuf.length === 2 && baseBuf[0] === 0x2e && baseBuf[1] === 0x2e)
+  ) {
+    process.stdout.write(JSON.stringify({ ok: false, code: "EINVAL" }));
+    process.exit(0);
+  }
+  const dirBuf = slash === 0 ? Buffer.from([0x2f]) : trimmed.subarray(0, slash);
+  try {
+    const realDir = realpathSync.native(dirBuf, { encoding: "buffer" });
+    const combined =
+      realDir.length === 1 && realDir[0] === 0x2f
+        ? Buffer.concat([realDir, baseBuf])
+        : Buffer.concat([realDir, Buffer.from([0x2f]), baseBuf]);
+    process.stdout.write(JSON.stringify({ ok: true, canonicalHex: combined.toString("hex"), existed: false }));
+  } catch (parentError) {
+    const parentCode = (parentError && parentError.code) || "UNKNOWN";
+    process.stdout.write(JSON.stringify({ ok: false, code: String(parentCode) }));
+  }
+}
+`;
+
+// F25: run journal lstat calls in a bounded, witnessed helper process so a
+// stalled mount cannot hang inventory or recovery checks. Raw bytes preserve
+// non-UTF-8 paths (O19).
+export async function outsideLstatBatch(
+  paths: readonly Buffer[],
+  timeoutMs = inspectionTimeout,
+): Promise<PathStatResult[]> {
+  if (paths.length === 0) return [];
+  const hexPaths = paths.map((item) => item.toString("hex"));
+  const node = nodeProgram();
+  const raw =
+    node !== undefined
+      ? new TextDecoder("utf8", { fatal: true }).decode(
+          await superviseNode(node, lstatBatchWorker, hexPaths, timeoutMs),
+        )
+      : await outside("lstat-batch", JSON.stringify(hexPaths), "", timeoutMs);
+  const result: unknown = JSON.parse(raw);
+  if (
+    !Array.isArray(result) ||
+    result.length !== paths.length ||
+    !result.every((item) => isPathStatResult(item))
+  )
+    throw new Error("Incomplete lstat inspection");
+  return result;
+}
+
+// F23 + F25 + O19: canonicalize a target path in a bounded, witnessed helper,
+// falling back to realpath(dirname) + basename on ENOENT with raw byte safety.
+export async function outsideCanonicalTarget(
+  rawTarget: Buffer,
+  timeoutMs = inspectionTimeout,
+): Promise<CanonicalTargetResult> {
+  const hex = rawTarget.toString("hex");
+  const node = nodeProgram();
+  const raw =
+    node !== undefined
+      ? new TextDecoder("utf8", { fatal: true }).decode(
+          await superviseNode(node, canonicalTargetWorker, [hex], timeoutMs),
+        )
+      : await outside("canonical-target", hex, "", timeoutMs);
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    throw new Error("Invalid canonical target result");
+  const item = parsed as Record<string, unknown>;
+  if (
+    item.ok === true &&
+    typeof item.canonicalHex === "string" &&
+    item.canonicalHex.length > 0 &&
+    item.canonicalHex.length % 2 === 0 &&
+    /^[0-9a-f]+$/u.test(item.canonicalHex) &&
+    typeof item.existed === "boolean"
+  )
+    return {
+      ok: true,
+      canonical: Buffer.from(item.canonicalHex, "hex"),
+      existed: item.existed,
+    };
+  if (item.ok === false && typeof item.code === "string") return { ok: false, code: item.code };
+  throw new Error("Invalid canonical target result");
 }
 
 function transport(

@@ -38,9 +38,12 @@ const retireExits: Readonly<Record<string, 0 | 1>> = {
 // The reasons that report a completed retirement rather than a Keep.
 const successReasons: readonly string[] = ["already-retired", "retired"];
 
-// Inventory lists an unresolved removal with recovery-required, so it is an
-// inventory reason too. Both commands exit 1 for it.
-const sharedExits: Readonly<Record<string, 0 | 1>> = { "recovery-required": 1 };
+// Inventory lists an unresolved removal with recovery-required (exit 1) and
+// an active admission-held retirement with retirement-in-progress (exit 0, F24).
+const sharedExits: Readonly<Record<string, 0 | 1>> = {
+  "recovery-required": 1,
+  "retirement-in-progress": 0,
+};
 
 // A row that needs operator action makes the whole result exit 1 with this
 // error code. exitStatus() maps it to 1 because it ends in neither USAGE nor CONFIG.
