@@ -938,6 +938,64 @@ void test("WL-process-unknown-mount-namespace reader exit/reuse, unshare and com
   assert.equal(stable.partial, false);
 });
 
+void test("WL-process-unknown-mount-namespace reader PID reused before mountinfo, then exits, keeps (#579)", () => {
+  // Reader pA of mnt:[2] passes the first loop. Its PID is reused before its
+  // mountinfo is read, so the table comes from the new process and lacks the
+  // bind that pB uses. The new process then exits before the final check, so
+  // only the snapshot re-read notices that the table is stale.
+  const [pA, pB] =
+    self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];
+  const dA = "/proc/" + pA + "/task/" + pA;
+  const dB = "/proc/" + pB + "/task/" + pB;
+  const withBind = rootMount + ext4("20", "10", "8:1", "/ck/wt", "/mnt/wt");
+  const wtId = { dev: 1n, ino: 7n };
+  let phase: "live" | "exited" = "live";
+  const view = linuxPaths({
+    list(path) {
+      if (path === "/proc") return phase === "live" ? ["1", self, pA, pB] : ["1", self, pB];
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/task")) return [path.split("/")[2] ?? ""];
+      return [];
+    },
+    read(path) {
+      if (path === "/proc/self/mountinfo") return rootMount + procMount;
+      if (path === "/proc/self/status")
+        return "Name:\tnode\nUid:\t" + String(process.getuid?.()) + "\nNSpid:\t" + self + "\n";
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === dA + "/mountinfo") {
+        phase = "exited";
+        return rootMount;
+      }
+      if (path === dB + "/mountinfo") return withBind;
+      if (path.endsWith("/stat")) return procStat("100");
+      if (path.endsWith("/status")) return "Name:\tw\nUid:\t" + String(process.getuid?.()) + "\n";
+      if (path.endsWith("/maps")) return "";
+      return fail("ENOENT");
+    },
+    link(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path.endsWith("/ns/pid")) return "pid:[4026531836]";
+      if (path === dA + "/ns/mnt" || path === dB + "/ns/mnt") return "mnt:[2]";
+      if (path.endsWith("/ns/mnt")) return "mnt:[1]";
+      if (path === dB + "/cwd") return "/mnt/wt";
+      if (path.endsWith("/root")) return "/";
+      if (path.endsWith("/cwd")) return "/tmp";
+      if (path.endsWith("/exe")) return "/usr/bin/sleep";
+      return fail("ENOENT");
+    },
+    stat(path) {
+      if (path.startsWith("/proc/" + pA + "/") && phase === "exited") return fail("ENOENT");
+      if (path === "/ck/wt" || path === dB + "/cwd" || path === dB + "/root/mnt/wt") return wtId;
+      if (path === "/mnt/wt") return fail("ENOENT");
+      return { dev: 1n, ino: 1n };
+    },
+    mount: () => "10",
+    privatePath: () => true,
+  });
+  const m = view.match?.("/ck/wt");
+  assert.ok(m?.active === true || view.partial === true, "stale reader table must keep");
+});
+
 void test("WL-process-unknown-mount-namespace chrooted foreign reader never counts as full coverage (F3)", () => {
   const [pA, pB] =
     self === "500" ? ["501", "502"] : self === "501" ? ["500", "502"] : ["500", "501"];

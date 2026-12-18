@@ -53,6 +53,32 @@ void test("WL-process-container-mount inspect Unix sockets and canonical sources
   });
 });
 
+void test("WL-process-container-mount a host-root bind exposes every checkout (#579)", async (t) => {
+  // `-v /:/host` gives the container every path on the host, including
+  // checkouts that share no prefix with the bind source text.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const socket = join(root, "docker.sock");
+  const server = createServer((req, res) =>
+    res.end(
+      JSON.stringify(
+        req.url === "/containers/json"
+          ? [{ Id: "abc" }]
+          : { Mounts: [{ Type: "bind", Source: "/" }] },
+      ),
+    ),
+  );
+  t.after(() => {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  server.listen(socket);
+  await once(server, "listening");
+  const { containerMounts } = await import("./containers.ts");
+  const mounts = await containerMounts([socket]);
+  for (const target of [join(root, "work"), join(root, "work", "nested"), "/srv/checkout"])
+    assert.equal(mounts(target), true, target);
+});
+
 void test("WL-process-runtime-sockets includes Unix overrides and rootless defaults", async () => {
   const { runtimeSockets } = await import("./containers.ts");
   assert.deepEqual(runtimeSockets({}), ["/var/run/docker.sock", "/run/podman/podman.sock"]);
