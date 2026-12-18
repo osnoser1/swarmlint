@@ -69,6 +69,7 @@ Normalize explicit repo keys using the same case and segment rules. Take `local-
         │   └── <run-id>/
         │       ├── manifest.json
         │       └── files/<relpath>           # Regular file, normally hardlinked to its blob
+        ├── import/<sourceDigest>.json       # Durable import index: runId, createdAt, importedAt, prunedAt
         ├── links/
         │   ├── branch/<sha256(branch)>/<run-id>.json
         │   ├── worktree/<sha256(realpath)>/
@@ -86,7 +87,7 @@ Normalize explicit repo keys using the same case and segment rules. Take `local-
 
 Use `version: 1` for JSON records defined by this layout and `version: 2` for manifests. These versions govern store metadata, independent of the package version. Ignore extra fields on supported versions and preserve them on rewrites. Report unrecognized versions or malformed records. Maintenance must preserve those records and any data whose deletion depends on interpreting them. For example, a pin that cannot be parsed must never make a run eligible for deletion. An unreadable protection record with unknown scope protects the whole repo until it can be read. This rule applies to store metadata, including receipts and caches, separately from producer payloads or CLI output. Move unreadable pins outside `pins/` as directed by `nextAction`. Maintenance reports each preserved `*.invalid` record once per scan.
 
-Generate a persistent random 16-byte host ID encoded as 32 lowercase hex digits. Publish a flushed private temp file as `host-id` with atomic no-clobber creation and read the winner if it already exists. Use `<YYYYMMDDTHHMMSSZ>-<uuidv7>-<hostId8>` for run IDs and `<uuidv7>-<hostId8>` for pin IDs. At the publish step, take `createdAt` and derive both the run ID timestamp and the day bucket from that UTC publish time. Use the first eight hex digits of the host ID for `hostId8`.
+Generate a persistent random 16-byte host ID encoded as 32 lowercase hex digits. Publish a flushed private temp file as `host-id` with atomic no-clobber creation and read the winner if it already exists. Use `<YYYYMMDDTHHMMSSZ>-<uuidv7>-<hostId8>` for run IDs and `<uuidv7>-<hostId8>` for pin IDs. At the publish step, take `createdAt` and derive both the run ID timestamp and the day bucket from that UTC publish time. An import takes the bounded source time instead (see [Import existing evidence](#import-existing-evidence)). Use the first eight hex digits of the host ID for `hostId8`.
 
 Each link stores `{ version, ...RunSummary }`. Change-request links add `linkedAt` (UTC). The pre-publish by-day pointer includes `stage`, the basename `stage-<uuid>` under `incoming/`. Resolve the run path from the ID. Treat a pointer as a query result only when the run exists under `runs/`. Link a published run to a change request by adding a pointer. Its run ID, manifest, and directory remain immutable.
 
@@ -123,10 +124,11 @@ export interface EvidenceManifestV2 {
     } & ({ kind: "file" } | { kind: "link"; target: string })
   >;
   extensions: Record<string, JsonValue>;
+  import?: { sourceDigest: string; importedAt: string };
 }
 ```
 
-Record the per-call byte cap in `maxBytesOverride` or use `null` for the configured default cap. Record `false` and `null` without a sensitivity approval. Use `copy-fallback` if a file needed the `EPERM` or `ENOTSUP` copy path. Store empty files directly. New runs contain regular files with `kind: "file"`. Reserve `kind: "link"` with `target` for v1 import. Put consumer metadata in `extensions`. For an explicit repo key without a worktree, leave `source.worktree`, `source.branch`, and `source.headSha` null. Keep an explicitly supplied change request in `source.initialChangeRequest` and link it through the publication intent. Infer no source fields from the current directory in that case.
+Record the per-call byte cap in `maxBytesOverride` or use `null` for the configured default cap. Record `false` and `null` without a sensitivity approval. Use `copy-fallback` if a file needed the `EPERM` or `ENOTSUP` copy path. Store empty files directly. New runs contain regular files with `kind: "file"`. An import records each link entry as `kind: "link"` with the `target` the source gave and stores the target's bytes like a file. Imported runs also record `import` with the source digest and the actual publish time. Put consumer metadata in `extensions`. For an explicit repo key without a worktree, leave `source.worktree`, `source.branch`, and `source.headSha` null. Keep an explicitly supplied change request in `source.initialChangeRequest` and link it through the publication intent. Infer no source fields from the current directory in that case.
 
 For `putFiles`, resolve inputs against `base`, defaulting to the selected worktree or the current directory. When that base is inside the selected worktree, store `sourcePath` relative to the checkout root using POSIX separators. Keep `path` relative to the import base. Outside the selected worktree, retain the real source path. Producer-created files have no source path.
 
@@ -169,14 +171,61 @@ Hash canonical JSON of the normalized operation, repo and semantic inputs. Sort 
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
 | `put`            | Producer, actor and source options, relative input paths and base, change request, cap, pin options, approval, and extensions. Reuse a key only for the same intended capture. | `CommittedRun`                                                                    |
 | `withDurableRun` | Effective durable run options. The caller supplies a new key for a different callback or intended result.                                                                      | `CommittedRun` and JSON callback result, or failure carrying the committed run ID |
+| `import`         | Source digest only. The store sets the key `import:<sourceDigest>` for each written entry.                                                                                     | `CommittedRun`                                                                    |
 | `link`           | Change-request ID and explicit state, branch, canonical worktree, and explicit run IDs.                                                                                        | `LinkResult`                                                                      |
 | `pin`            | Run IDs, reference, reason, creator and expiry policy.                                                                                                                         | `PinRecord`                                                                       |
 | `unpin`          | Pin ID.                                                                                                                                                                        | `UnpinResult`                                                                     |
 | `prune`          | Apply mode, explicit time override (if any), resolver selection, and work budget. A caller-supplied resolver callback must keep the same semantics on a retry.                 | `PruneReport` for the completed invocation                                        |
 
-Persist the planned effect (such as a run ID, pin ID, selected links, or journal operation and cursor) before publishing it. For keyed callbacks, require a JSON-serializable result and persist it before committing. When the operation can recover from recorded effects (currently `putFiles` and `withDurableRun`), check a dead owner's recorded effects under the repo lock and complete or roll back that attempt before retrying. If the owner is dead and the operation requires reconciliation (including standalone pin, unpin and link), preserve the pending receipt and return `EVIDENCE_RECOVERY_REQUIRED` with `swarmready evidence reconcile --apply` as `nextAction`. Reuse the recorded IDs and completion data for already-applied effects. Use the recorded operation and deletion journal to recover interrupted prune; never start a second pass for an already completed key. Apply a host-wide prune key per repo.
+Persist the planned effect (such as a run ID, pin ID, selected links, or journal operation and cursor) before publishing it. For keyed callbacks, require a JSON-serializable result and persist it before committing. When the operation can recover from recorded effects (currently `putFiles`, `withDurableRun` and `import`), check a dead owner's recorded effects under the repo lock and complete or roll back that attempt before retrying. If the owner is dead and the operation requires reconciliation (including standalone pin, unpin and link), preserve the pending receipt and return `EVIDENCE_RECOVERY_REQUIRED` with `swarmready evidence reconcile --apply` as `nextAction`. Reuse the recorded IDs and completion data for already-applied effects. Use the recorded operation and deletion journal to recover interrupted prune; never start a second pass for an already completed key. Apply a host-wide prune key per repo.
 
 A matching completed receipt replays its result. If the reported run has since been pruned, return `EVIDENCE_RUN_NOT_FOUND`. Sweep completed and safely recovered receipts after the configured TTL (seven days by default). Keep unrecovered pending receipts until their effects are resolved. Receipt timestamps, including `owner.startedAt` and `completedAt`, must be exact `toISOString()` UTC strings. Require the parsed time to round-trip to the stored string. Report and preserve receipts with any other timestamp value as unreadable, and exclude them from sweeps.
+
+### Import existing evidence
+
+Use `repo.import(options)` or `swarmready evidence import` to move evidence from an older store or a leftover worktree into a repo. Consumers keep their own format readers: a reader turns each source record into one `ImportEntry`, and each entry becomes one run. The types are in the [TypeScript API](#typescript-api).
+
+Resolve `root` first. Every input and link target must resolve inside it after following symlinks. Resolve an entry's `base` against `root` (default `root`) and its `files` against `base` exactly as `put` resolves inputs, storing each file at its base-relative path. A link stores the bytes of its `target` at `path`, a nonempty relative path. Resolve a relative target from the directory that holds `path` under `base`, as a symbolic link does. Reject a link whose target is missing, is not a regular file, or resolves outside `root`; nothing of that entry is stored. Record the real target path as `sourcePath`.
+
+Without `apply: true` (CLI `--apply`), import only plans. The dry run reads every input through the same guard and byte cap as a write, without staging. It writes no run, blob, pointer, import record or receipt. Opening the repo can create its `.repo.json` marker, as reads do. The report holds one row per entry, in entry order:
+
+| `action`         | Meaning and fields                                                                                                                                                                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `import`         | The entry is written, or would be. `createdAt` is the time the run keeps, `expiresAt` its scheduled expiry (`null` when indefinite), `prunable` is `expiresAt <= now`. With apply, `runId` names the new run.                                   |
+| `skip-duplicate` | The source was imported and its run is in the store: `runId` names it and `present` is `true`. An earlier entry of this call with the same digest also gives this row, with `runId` once that entry is written. Nothing is written.             |
+| `skip-pruned`    | The source was imported as `runId` and prune has since removed that run: `present` is `false` and `prunedAt`, once recorded, is the removal time. The entry is never imported again, even with `--apply`: its evidence completed its lifecycle. |
+| `reject`         | The entry fails validation, the guard, a link check, or the byte cap. `code`, `reason` and `nextAction` come from the error. Nothing is written.                                                                                                |
+
+`changes` counts the runs this call published, so a repeated `--apply` reports `0`. Without `--json` the CLI prints one line per entry and a summary line.
+
+Bound `createdAt` as follows. It never gets a fresh clock.
+
+- **Source time.** `createdAt` is the time the source recorded, in ISO 8601 with `Z` or an offset. Reject a zoneless or unparsable value.
+- **Never in the future.** Reject a `createdAt` later than the import.
+- **Never earlier than the source time.** Keep the entry's `createdAt` exactly. Round digits past the millisecond up, never down. Never substitute file modification times or a fresh clock. Reject a time before 1970.
+- **Retention.** The run keeps the bounded `createdAt`, derives its run ID and day bucket from it, and records the publish time in `import.importedAt`. Retention counts from `createdAt` as for any run, so an entry already past retention imports as `prunable: true` and the next `prune --apply` can remove it. `expiresAt` uses the prune schedule at plan time with the entry's change request and no pins.
+
+Each written entry goes through the `put` path: validation, the core, configured and policy guard on the stored path, the real source path and the content, the byte cap, and capacity admission. Imports have no sensitivity override. `source.worktree`, `source.branch` and `source.headSha` stay null; put provenance in `extensions`. A change request is linked as with `put --cr`.
+
+Make import idempotent by `sourceDigest`, whatever the entry's paths. The run records the digest in `import.sourceDigest`. Publication also creates the durable record `import/<sourceDigest>.json` with `version`, `runId`, `createdAt` and `importedAt`. The record outlives the import receipt and the run:
+
+- **Prune** writes `prunedAt` when it removes the run. The deletion journal carries the digest and time, so a recovered prune finishes the record.
+- **Reconcile** recreates a missing record from a live run's manifest. It adds `prunedAt` to a record whose run left the store without a finished prune, and completes a dead import's recorded effects.
+- **Nothing deletes a record while the repo exists.** The index holds one record of under 200 bytes per distinct source ever imported into the repo. Its size is bounded by the imported corpus: repeating an import adds nothing. Lookups and the plan read a record by path and never list the directory. Only reconcile lists it, within its work budget.
+
+The plan reads the record first: a present run gives `skip-duplicate` and a removed one `skip-pruned`. For each write the store reserves the receipt key `import:<sourceDigest>`, so concurrent imports of one source publish one run. The other attempt reports `reject` with `EVIDENCE_IN_PROGRESS`, and a rerun skips the entry.
+
+Look up where sources stand with `repo.findImports(sourceDigests)` or `swarmready evidence list --source-digest <digest>`. The flag repeats and accepts a comma list. For each distinct digest, in request order, the lookup returns `{ digest, runId, present, prunedAt? }`:
+
+| Result                          | Meaning                                       |
+| ------------------------------- | --------------------------------------------- |
+| `runId` set, `present: true`    | The run is in the store. `verify` it by ID.   |
+| `runId` set, `present: false`   | Prune removed the run at `prunedAt`.          |
+| `runId: null`, `present: false` | The source was never imported into this repo. |
+
+The lookup is read-only. It reads each digest's record and checks its run directory, without scanning runs. A consumer that retires a source after import checks `present: true`, or accepts `prunedAt` as a completed lifecycle.
+
+The codes `EVIDENCE_USAGE`, `EVIDENCE_INVALID_INPUT`, `EVIDENCE_RESTRICTED`, `EVIDENCE_RUN_TOO_LARGE`, `EVIDENCE_IN_PROGRESS`, `EVIDENCE_IDEMPOTENCY_MISMATCH` and `EVIDENCE_RECOVERY_REQUIRED` reject one entry. Any other failure, such as `EVIDENCE_DISK_HEADROOM`, stops the import with that error. Fix the cause and rerun the same import; entries already written are skipped.
 
 ## Inspect sensitive data at the write boundary
 
@@ -314,6 +363,7 @@ Use fixed state and reason values and a bounded producer breakdown. Keep agent r
 | Operation               | Work bound                                                                                                                                                                                                                                             |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `withDurableRun`, `put` | `O(runBytes)` streaming work plus per-file metadata and the accounting read. Probe at most `pendingMarkerThreshold + 1` marker names and fold at most `pendingMarkerThreshold` records per queue per foreground attempt.                               |
+| `import`                | `O(entries)` import-index reads. Each written entry costs as `put`; a dry run reads each input once without staging. `list --source-digest` reads one record and one run directory per digest.                                                         |
 | `link`, `pin`, `unpin`  | `O(k)` for the runs to link or pin. Use the selected index to resolve implicit link targets.                                                                                                                                                           |
 | `query`, `list`         | `O(k)` over candidates in the selected index directories. Use compact pointers and file-existence checks without opening manifests. Order fixed-width IDs in linear work. When filtering by pin, include the cost of reading the relevant pin records. |
 | `size`                  | `O(1)` per cached repo snapshot plus `O(p)` for the bounded marker queue above. On-demand attribution reads the relevant indexes. `--refresh` uses the work budget under the repo lock.                                                                |
@@ -396,6 +446,68 @@ export interface CommittedRun {
   runId: string;
   directory: string;
   manifest: EvidenceManifestV2;
+}
+
+export interface ImportEntry {
+  /** Lowercase hex SHA-256 of the source record: the entry's idempotency key. */
+  sourceDigest: string;
+  /** The source's own recorded creation time, ISO 8601 with Z or an offset. */
+  createdAt: string;
+  producer: string;
+  /** Directory inside the import root; defaults to the root. */
+  base?: string;
+  /** Files or directories relative to base, stored at their base-relative paths. */
+  files?: string[];
+  /** Stored at path with the bytes of target, a regular file inside the import root. */
+  links?: Array<{ path: string; target: string }>;
+  changeRequest?: string;
+  extensions?: Record<string, JsonValue>;
+}
+
+export interface ImportOptions {
+  /** Every input and link target must resolve inside this directory. */
+  root: string;
+  /** ImportEntry values; each one is checked, and a malformed one is rejected alone. */
+  entries: readonly unknown[];
+  /** Write the runs. Omitted, report the plan only. */
+  apply?: boolean;
+  actor?: ActorMetadata;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}
+
+export interface ImportPlanEntry {
+  index: number;
+  sourceDigest: string;
+  action: "import" | "skip-duplicate" | "skip-pruned" | "reject";
+  createdAt?: string;
+  expiresAt?: string | null;
+  prunable?: boolean;
+  runId?: string;
+  /** For a skip, whether the run is in the store. */
+  present?: boolean;
+  /** For skip-pruned, when prune removed the run. */
+  prunedAt?: string;
+  code?: EvidenceErrorCode;
+  reason?: string;
+  nextAction?: string;
+}
+
+export interface ImportStatus {
+  digest: string;
+  /** null when the source was never imported into this repo. */
+  runId: string | null;
+  present: boolean;
+  prunedAt?: string;
+}
+
+export interface ImportReport {
+  repo: string;
+  applied: boolean;
+  /** Runs published by this call. */
+  changes: number;
+  entries: ImportPlanEntry[];
+  warnings: Array<{ code: string; message: string; path?: string; nextAction?: string }>;
 }
 
 export interface RunSummary {
@@ -602,6 +714,8 @@ export interface RepoEvidenceStore {
     }) => Promise<T>,
   ): Promise<CommittedRun & { result: T }>;
   putFiles(options: PutOptions, paths: string[]): Promise<CommittedRun>;
+  import(options: ImportOptions): Promise<ImportReport>;
+  findImports(sourceDigests: readonly string[]): Promise<ImportStatus[]>;
   linkChangeRequest(options: LinkOptions): Promise<LinkResult>;
   pin(options: PinOptions): Promise<PinRecord>;
   unpin(pinId: string, options?: { idempotencyKey?: string }): Promise<UnpinResult>;
@@ -647,8 +761,10 @@ Invoke `swarmready evidence <command>` or the argv[0] alias `swarmready-evidence
 
 ```text
 put <path...> --producer <name> [--worktree <path>] [--base <path>] [--cr <id>|--pr <number>] [--agent-run-id <id>] [--session-id <id>] [--harness <name>] [--role <name>] [--extensions <json-object>] [--max-bytes <n>] [--idempotency-key <key>] [--pin-ref <ref> --pin-reason <text> [--pin-days <n>|--no-expiry]] [--allow-sensitive --reason <text>]
+import --root <dir> --entries <file> [--apply] [--max-bytes <n>]
 link --cr <id> [--state open|merged|closed] [--branch <branch|HEAD>] [--worktree <path>] [--run <id>...] [--idempotency-key <key>]
 list [--cr <id>] [--branch <branch>] [--worktree <path>] [--commit <sha>] [--producer <name>] [--agent-run-id <id>] [--since <duration|iso>] [--pinned] [--limit <n>] [--cursor <run-id>]
+list --source-digest <digest>[,<digest>...] [--source-digest <digest>...]
 verify <run-id>
 extract <run-id> <dest>
 pin <run-id...> --ref <ref> --reason <text> [--created-by <actor>] [--days <n>|--no-expiry] [--idempotency-key <key>]
@@ -662,7 +778,7 @@ init --print-agents-md
 schema
 ```
 
-The CLI uses the same configuration loader and core sensitivity policy as `createEvidenceStore`. `swarmready evidence schema` returns the evidence tool schema. Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. `prune --print-schedule` prints a schedule without installing it. For example, `--resolver-cmd '["resolve-change-requests","--batch"]'` passes an argv array without shell interpretation. Run `prune` and `reconcile` in report-only mode unless `--apply` is present.
+The CLI uses the same configuration loader and core sensitivity policy as `createEvidenceStore`. `swarmready evidence schema` returns the evidence tool schema. Use `swarmready schema` and `swarmready help evidence --json` to discover the machine-readable schema and flags. `init --print-agents-md` emits a short routing snippet for consumers. `prune --print-schedule` prints a schedule without installing it. For example, `--resolver-cmd '["resolve-change-requests","--batch"]'` passes an argv array without shell interpretation. Run `prune`, `reconcile` and `import` in report-only mode unless `--apply` is present. `import --entries` names a JSON file, at most 64 MiB, that holds the array of entries.
 
 When `put` runs from a checkout with neither `--base` nor `--worktree`, it resolves relative inputs from the current directory and records their paths relative to the checkout root. With `--worktree`, relative inputs resolve from that checkout's root by default. Use `--base <path>` to set both the input base and the root for recorded paths.
 
@@ -692,7 +808,7 @@ Set `commandName` to the invocation the wrapper exposes, including any prefix wo
 
 ### Results and errors
 
-With `--json`, emit exactly one compact envelope on stdout, including on failure. Use the API result as `data`, or `null` when there is no result. Use `error: null` on success. Without `--json`, emit concise human-readable success output on stdout or one diagnostic with the recovery action on stderr. Multi-line text is allowed for OpenMetrics and printed artifacts. Use zero prompts and no pager, and omit ANSI escapes in JSON and non-TTY output.
+With `--json`, emit exactly one compact envelope on stdout, including on failure. Use the API result as `data`, or `null` when there is no result. Use `error: null` on success. Without `--json`, emit concise human-readable success output on stdout or one diagnostic with the recovery action on stderr. Multi-line text is allowed for OpenMetrics, printed artifacts, the import plan and `list --source-digest`. Use zero prompts and no pager, and omit ANSI escapes in JSON and non-TTY output.
 
 ```ts
 export type EvidenceErrorCode =

@@ -1,6 +1,6 @@
 import { shellQuote } from "../shared/output.ts";
 import { usage } from "./cli-args.ts";
-import type { MetricsReport } from "./index.ts";
+import type { ImportReport, ImportStatus, MetricsReport } from "./index.ts";
 import { pruneEntry } from "./prune-entry.ts";
 import { resolveStoreRoot } from "./root.ts";
 
@@ -77,4 +77,52 @@ export function openMetrics({ samples }: MetricsReport): string {
   }
   for (const rows of families.values()) lines.push(...rows);
   return [...lines, "# EOF"].join("\n");
+}
+
+/** One line per entry, then a summary. */
+export function planLines(report: ImportReport): string {
+  const counts = { import: 0, "skip-duplicate": 0, "skip-pruned": 0, reject: 0 };
+  const lines = report.entries.map((row) => {
+    counts[row.action]++;
+    const head = row.action + " " + (row.sourceDigest.slice(0, 12) || "#" + row.index);
+    if (row.action === "reject") return head + " " + row.reason + " " + row.nextAction;
+    if (row.action !== "import") return head + " " + row.reason;
+    return (
+      head +
+      (row.runId === undefined ? "" : " run " + row.runId) +
+      " createdAt " +
+      row.createdAt +
+      (row.prunable === true ? " prunable" : "")
+    );
+  });
+  const summary =
+    counts.import +
+    " import, " +
+    counts["skip-duplicate"] +
+    " skip-duplicate, " +
+    counts["skip-pruned"] +
+    " skip-pruned, " +
+    counts.reject +
+    " reject";
+  lines.push(
+    report.applied
+      ? "Applied: " + summary + ", " + report.changes + " changes."
+      : "Dry run: " + summary + ". Rerun with --apply to write.",
+  );
+  return lines.join("\n");
+}
+
+/** One line per source digest. */
+export function importLines(statuses: ImportStatus[]): string {
+  return statuses
+    .map(
+      ({ digest, runId, present, prunedAt }) =>
+        digest +
+        (runId === null
+          ? " not imported"
+          : present
+            ? " present run " + runId
+            : " pruned run " + runId + (prunedAt === undefined ? "" : " at " + prunedAt)),
+    )
+    .join("\n");
 }

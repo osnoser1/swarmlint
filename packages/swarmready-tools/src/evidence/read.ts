@@ -1,4 +1,5 @@
 import { ToolError } from "../shared/index.ts";
+import { findImports } from "./import-index.ts";
 import type { Hooks } from "./ingest.ts";
 import { bindRepo, checkDir, refuse, repoDir, type Binding } from "./layout.ts";
 import { usage } from "./links.ts";
@@ -116,7 +117,10 @@ export function reader(
   config: StoreConfig,
   binding: Binding,
   hooks: Hooks,
-): Omit<RepoEvidenceStore, "prune" | "reconcile" | "repo" | "withDurableRun" | "putFiles"> {
+): Omit<
+  RepoEvidenceStore,
+  "prune" | "reconcile" | "repo" | "withDurableRun" | "putFiles" | "import"
+> {
   const run = <T>(work: (ctx: Context) => T | Promise<T>) =>
     boundary(() => work(context(root, config, binding)));
   function branch(value: string) {
@@ -153,5 +157,6 @@ export function reader(
     size: (o) => run((ctx) => size(ctx, o)),
     findRefs: (f) => boundary(() => findRefs(root, config, f, binding.repo)),
     verifyRef: (ref) => run((ctx) => verifyRef(ctx, ref)),
+    findImports: (digests) => run(({ base }) => findImports(base, digests)),
   };
 }

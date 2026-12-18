@@ -1,8 +1,9 @@
 import { resolve } from "node:path";
 
 import { parse, schema, usage } from "../evidence/cli-args.ts";
-import { openMetrics, schedule, snippet } from "../evidence/cli-print.ts";
+import { importLines, openMetrics, planLines, schedule, snippet } from "../evidence/cli-print.ts";
 import { loadEvidenceConfig } from "../evidence/config.ts";
+import { MAX_MANIFEST_BYTES } from "../evidence/records.ts";
 import type {
   EvidenceCliOptions,
   EvidenceCliResult,
@@ -11,6 +12,7 @@ import type {
   PutOptions,
   SizeOptions,
 } from "../evidence/types.ts";
+import { readOptional } from "../shared/files.ts";
 import {
   envelope,
   exitStatus,
@@ -90,12 +92,32 @@ function display(text: string, commandName: string): string {
   );
 }
 
+// Entries files hold one small object per source record.
+function entries(path: string): unknown[] {
+  let text: string | undefined;
+  try {
+    text = readOptional(path, undefined, MAX_MANIFEST_BYTES);
+  } catch (error) {
+    return usage("Cannot read --entries " + path + ": " + (error as Error).message);
+  }
+  if (text === undefined) return usage("Missing --entries file " + path + ".");
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  if (!Array.isArray(value)) usage("Supply a JSON array of import entries in --entries.");
+  // Each entry is checked field by field; a malformed one is rejected alone.
+  return value;
+}
+
 export function run(args: string[]): Promise<unknown> {
   return execute(args, {});
 }
 
 async function execute(args: string[], options: EvidenceCliOptions): Promise<unknown> {
-  const { command, has, need, number, json, paths, runs } = parse(args);
+  const { command, has, need, number, json, paths, runs, digests } = parse(args);
   if (command === "schema") return schema;
   if (command === "init")
     return options.commandName === undefined ? snippet : display(snippet, options.commandName);
@@ -253,6 +275,20 @@ async function execute(args: string[], options: EvidenceCliOptions): Promise<unk
         data.warnings.map(({ code, message }) => ({ code, message })),
       );
     }
+    case "import": {
+      const data = await repo.import({
+        root: need("root"),
+        entries: entries(need("entries")),
+        apply: has("apply"),
+        ...(has("max-bytes") ? { maxBytes: number("max-bytes") } : {}),
+      });
+      return new ToolResult(
+        data,
+        planLines(data),
+        null,
+        data.warnings.map(({ code, message }) => ({ code, message })),
+      );
+    }
     case "link": {
       const state = has("state") ? need("state") : undefined;
       if (state !== undefined && state !== "open" && state !== "merged" && state !== "closed")
@@ -271,6 +307,10 @@ async function execute(args: string[], options: EvidenceCliOptions): Promise<unk
       );
     }
     case "list": {
+      if (digests.length) {
+        const found = await repo.findImports(digests);
+        return new ToolResult(found, importLines(found));
+      }
       const data = await repo.query({
         ...change,
         ...worktree,

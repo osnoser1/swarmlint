@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { fingerprint, writeRecord, ToolError } from "../shared/index.ts";
 import { removeDelta, journaled } from "./accounting.ts";
+import { needsImport, recordImport } from "./import-index.ts";
 import { discard, present, subdir } from "./layout.ts";
 import { day, summary, pointer, validPin } from "./links.ts";
 import { installLink } from "./protection.ts";
@@ -38,6 +39,7 @@ export function needsIndex(base: string, m: EvidenceManifestV2): boolean {
   const cr = m.source.initialChangeRequest;
   const file = m.runId + ".json";
   if (cr !== null && !present(join(base, "links/change-request", cr, file))) return true;
+  if (needsImport(base, m)) return true;
   return indexes(m, true).some(([kind, key]) => {
     const dir = join(base, "links", kind, key);
     return (
@@ -63,6 +65,8 @@ export function index(
   for (const [kind, key] of indexes(m, recovering))
     if (!recovering || !present(join(base, "links", kind, key, id + ".json")))
       pointer(base, kind, key, id, record);
+  // Durable: it outlives the run, so a pruned import is never repeated.
+  recordImport(base, m);
   if (source.worktree !== null) {
     const hash = fingerprint(source.worktree);
     const meta = join(base, "links/worktree", hash, ".worktree.json");

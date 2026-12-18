@@ -26,6 +26,8 @@ export interface EvidenceManifestV2 {
     } & ({ kind: "file" } | { kind: "link"; target: string })
   >;
   extensions: Record<string, unknown>;
+  /** Present on imported runs: the source digest and the actual publish time. */
+  import?: { sourceDigest: string; importedAt: string };
 }
 export interface ActorMetadata {
   agentRunId?: string | undefined;
@@ -149,6 +151,85 @@ export interface RepoEvidenceStore {
     produce: Producer<T>,
   ): Promise<CommittedRun & { result: T }>;
   putFiles(options: PutOptions, paths: string[]): Promise<CommittedRun>;
+  /** Plan, or with `apply: true` publish, one run per entry from existing evidence. */
+  import(options: ImportOptions): Promise<ImportReport>;
+  /** Where each imported source stands, read from the durable import index. */
+  findImports(sourceDigests: readonly string[]): Promise<ImportStatus[]>;
+}
+
+export interface ImportEntry {
+  /** Lowercase hex SHA-256 of the source record: the entry's idempotency key. */
+  sourceDigest: string;
+  /** The source's own recorded creation time, ISO 8601 with `Z` or an offset. */
+  createdAt: string;
+  producer: string;
+  /** Directory inside the import root that `files` and relative link targets resolve from. */
+  base?: string;
+  /** Files or directories relative to `base`, stored at their base-relative paths. */
+  files?: string[];
+  /** Stored at `path` with the bytes of `target`, a regular file inside the import root. */
+  links?: Array<{ path: string; target: string }>;
+  changeRequest?: string;
+  extensions?: Record<string, unknown>;
+}
+
+export interface ImportOptions {
+  /** Every input and link target must resolve inside this directory. */
+  root: string;
+  /**
+   * One ImportEntry per source record. Typed as unknown because entries often
+   * come from parsed JSON: each one is checked, and a malformed one is rejected alone.
+   */
+  entries: readonly unknown[];
+  /** Write the runs. Without it, report the plan only. */
+  apply?: boolean;
+  actor?: ActorMetadata;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}
+
+export interface ImportPlanEntry {
+  index: number;
+  sourceDigest: string;
+  /**
+   * `skip-duplicate`: the source's run is in the store. `skip-pruned`: it was
+   * imported and retention has since pruned it, so it is never imported again.
+   */
+  action: "import" | "skip-duplicate" | "skip-pruned" | "reject";
+  /** For an import, the bounded creation time the run keeps. */
+  createdAt?: string;
+  /** For an import, the scheduled expiry at plan time, or null when indefinite. */
+  expiresAt?: string | null;
+  /** True when the run is past retention and the next prune can remove it. */
+  prunable?: boolean;
+  /** The run this import published, or the run that already holds the source. */
+  runId?: string;
+  /** For a skip, whether that run is still in the store. */
+  present?: boolean;
+  /** For `skip-pruned`, when prune removed the run, if the index recorded it. */
+  prunedAt?: string;
+  code?: string;
+  reason?: string;
+  nextAction?: string;
+}
+
+export interface ImportStatus {
+  digest: string;
+  /** The run that imported this source, or null when it was never imported. */
+  runId: string | null;
+  /** True while that run is in the store. */
+  present: boolean;
+  /** When prune removed the run, once it has. */
+  prunedAt?: string;
+}
+
+export interface ImportReport {
+  repo: string;
+  applied: boolean;
+  /** Runs published by this call. */
+  changes: number;
+  entries: ImportPlanEntry[];
+  warnings: EvidenceWarning[];
 }
 
 export interface EvidenceStore {

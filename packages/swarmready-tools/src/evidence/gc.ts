@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { linkSync, lstatSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { writeRecord } from "../shared/index.ts";
+import { isTimestamp, writeRecord } from "../shared/index.ts";
 import { addUsage, save, snapshot } from "./accounting.ts";
+import { markPruned, recordImport } from "./import-index.ts";
 import { discard, flush, present, subdir } from "./layout.ts";
+import { SHA } from "./payload.ts";
 import { invalidRecord, record } from "./records.ts";
 import { RUN_ID } from "./reservation.ts";
 import { links, list, pins, stamp } from "./retention.ts";
@@ -29,8 +31,12 @@ type Entry = {
       observed: string;
       reason: string;
       blobs: { digest: string; stamp: Stamp }[];
+      /** An imported run's source digest, and the time prune records for it. */
+      sourceDigest?: string;
+      prunedAt?: string;
     }
 );
+type RunEntry = Extract<Entry, { kind: "run" }>;
 export function shard(base: string, digest: string): string {
   if (!/^[a-f0-9]{64}$/u.test(digest)) invalidRecord(base);
   const dir = join(base, "blobs/sha256", digest.slice(0, 2));
@@ -76,6 +82,7 @@ export function collector(
   base: string,
   report: PruneReport & ReconcileReport,
   checkpoint?: (step: string) => void | Promise<void>,
+  now = Date.now(),
 ): {
   recover: () => number;
   remove: (m: EvidenceManifestV2, observed: string, reason: string) => Promise<void>;
@@ -142,7 +149,7 @@ export function collector(
     clear();
     return remove;
   }
-  function finishRun(e: Extract<Entry, { kind: "run" }>) {
+  function finishRun(e: RunEntry) {
     if (present(e.source)) invalidRecord(e.source);
     if (present(e.trash)) {
       if (!same(e.trash, e.stamp, true)) invalidRecord(e.trash);
@@ -158,12 +165,14 @@ export function collector(
       s.deleted = e.id;
       save(base, s);
     }
+    if (e.sourceDigest !== undefined && e.prunedAt !== undefined)
+      markPruned(base, e.sourceDigest, e.runId, e.prunedAt);
     clear();
     report.removedRuns++;
     report.reclaimedLogicalBytes += e.logicalBytes;
     for (const b of e.blobs) blob(b.digest, b.stamp);
   }
-  function restore(e: Extract<Entry, { kind: "run" }>) {
+  function restore(e: RunEntry) {
     if (!same(e.trash, e.stamp) || present(e.source)) invalidRecord(journal);
     for (const p of e.pointers) {
       const rel = p.path.slice(join(base, "links").length + 1).split("/");
@@ -206,7 +215,8 @@ export function collector(
         !Number.isSafeInteger(e.logicalBytes) ||
         e.logicalBytes < 0 ||
         !Array.isArray(e.pointers) ||
-        !Array.isArray(e.blobs)
+        !Array.isArray(e.blobs) ||
+        (e.sourceDigest !== undefined && (!SHA.test(e.sourceDigest) || !isTimestamp(e.prunedAt)))
       )
         invalidRecord(journal);
     } else if (String(e.kind) !== "blob" || e.source !== shard(base, e.digest))
@@ -255,7 +265,7 @@ export function collector(
       const path = shard(base, digest);
       if (present(path)) blobs.push({ digest, stamp: stamp(path) });
     }
-    const e: Entry = {
+    const e: RunEntry = {
       kind: "run",
       id,
       runId,
@@ -270,6 +280,13 @@ export function collector(
       reason,
       blobs,
     };
+    const digest = m.import?.sourceDigest;
+    if (digest !== undefined && SHA.test(digest)) {
+      // The record must exist before its run leaves, so the import is never repeated.
+      recordImport(base, m);
+      e.sourceDigest = digest;
+      e.prunedAt = new Date(now).toISOString();
+    }
     move(e);
     await checkpoint?.("gc-moved");
     try {
