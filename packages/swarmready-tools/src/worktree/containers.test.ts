@@ -171,6 +171,104 @@ void test("WL-process-container-mount a host-root bind first with other mount ty
   for (const target of targets) assert.equal(secondMounts(target), true, "second-ctr: " + target);
 });
 
+void test("WL-process-container-mount a bind on an earlier container is retained across later containers (#628)", async (t) => {
+  // Listing the host-root bind on the first container followed by a container
+  // without it pins inspecting every container and retaining sources across containers.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const unrelated = join(root, "unrelated");
+  mkdirSync(unrelated);
+  const socket = join(root, "docker.sock");
+  const server = createServer((req, res) => {
+    const data: Record<string, unknown> = {
+      "/containers/json": [{ Id: "first" }, { Id: "second" }],
+      "/containers/first/json": { Mounts: [{ Type: "bind", Source: "/" }] },
+      "/containers/second/json": { Mounts: [{ Type: "bind", Source: unrelated }] },
+    };
+    res.end(JSON.stringify(data[req.url ?? ""]));
+  });
+  t.after(() => {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  server.listen(socket);
+  await once(server, "listening");
+  const { containerMounts } = await import("./containers.ts");
+  const mounts = await containerMounts([socket]);
+  for (const target of [join(root, "work"), join(root, "work", "nested"), "/srv/checkout"])
+    assert.equal(mounts(target), true, target);
+});
+
+void test("WL-process-container-mount mounts from an earlier live socket are retained across later sockets (#628)", async (t) => {
+  // Passing two live runtime sockets in one call where the first binds `/` and
+  // the second does not pins accumulating sources across sockets without reset.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const unrelated = join(root, "unrelated");
+  mkdirSync(unrelated);
+  const firstSock = join(root, "first.sock");
+  const firstServer = createServer((req, res) =>
+    res.end(
+      JSON.stringify(
+        req.url === "/containers/json"
+          ? [{ Id: "c1" }]
+          : { Mounts: [{ Type: "bind", Source: "/" }] },
+      ),
+    ),
+  );
+  const secondSock = join(root, "second.sock");
+  const secondServer = createServer((req, res) =>
+    res.end(
+      JSON.stringify(
+        req.url === "/containers/json"
+          ? [{ Id: "c2" }]
+          : { Mounts: [{ Type: "bind", Source: unrelated }] },
+      ),
+    ),
+  );
+  t.after(() => {
+    firstServer.close();
+    secondServer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  firstServer.listen(firstSock);
+  secondServer.listen(secondSock);
+  await Promise.all([once(firstServer, "listening"), once(secondServer, "listening")]);
+  const { containerMounts } = await import("./containers.ts");
+  const targets = [join(root, "work"), join(root, "work", "nested"), "/srv/checkout"];
+  const mounts = await containerMounts([firstSock, secondSock]);
+  for (const target of targets) assert.equal(mounts(target), true, "first-then-second: " + target);
+  const reversed = await containerMounts([secondSock, firstSock]);
+  for (const target of targets)
+    assert.equal(reversed(target), true, "second-then-first: " + target);
+});
+
+void test("WL-process-container-mount a tmpfs mount before a bind does not stop mount inspection (#628)", async (t) => {
+  // Listing `tmpfs` before the host-root bind pins continuing past `tmpfs`
+  // entries instead of breaking out of the mount loop.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-")));
+  const socket = join(root, "docker.sock");
+  const server = createServer((req, res) =>
+    res.end(
+      JSON.stringify(
+        req.url === "/containers/json"
+          ? [{ Id: "c1" }]
+          : {
+              Mounts: [{ Type: "tmpfs" }, { Type: "bind", Source: "/" }],
+            },
+      ),
+    ),
+  );
+  t.after(() => {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  server.listen(socket);
+  await once(server, "listening");
+  const { containerMounts } = await import("./containers.ts");
+  const mounts = await containerMounts([socket]);
+  for (const target of [join(root, "work"), join(root, "work", "nested"), "/srv/checkout"])
+    assert.equal(mounts(target), true, target);
+});
+
 void test("WL-process-runtime-sockets includes Unix overrides and rootless defaults", async () => {
   const { runtimeSockets } = await import("./containers.ts");
   assert.deepEqual(runtimeSockets({}), ["/var/run/docker.sock", "/run/podman/podman.sock"]);
