@@ -9,9 +9,10 @@ import { runCommand, runCommandAsync } from "../../../tools/git.ts";
 // smoke.sh guards every release. Run it against stub packages and check that
 // each wrong worktree answer fails it, so a broken binary cannot pass.
 type Answer = { stdout: string; status?: number; stderr?: string };
-type Answers = { contract?: Answer; inventory?: Answer; fallback?: Answer };
+type Commands = { contract?: Answer; inventory?: Answer };
+// The native binary's answers, and those of dist/cli.js under Node.
+type Answers = { native?: Commands; node?: Commands };
 
-const target = process.platform + "-" + process.arch + (process.platform === "linux" ? "-gnu" : "");
 const linux = "linux-x64-gnu";
 const darwin = "darwin-arm64";
 const ok = { stdout: '{"schema":1,"ok":true,"data":{},"error":null}' };
@@ -28,7 +29,7 @@ function write(path: string, text: string, mode = 0o644) {
   chmodSync(path, mode);
 }
 
-function nativeShim({ contract = ok, inventory = ok }: Answers) {
+function nativeShim({ contract = ok, inventory = ok }: Commands = {}) {
   const answer = ({ stdout, status = 0, stderr = "" }: Answer) =>
     `printf '%s\\n' '${stdout}'; if [ -n '${stderr}' ]; then echo '${stderr}' >&2; fi; exit ${status}`;
   return [
@@ -43,18 +44,32 @@ function nativeShim({ contract = ok, inventory = ok }: Answers) {
   ].join("\n");
 }
 
-function fallbackCli({ fallback = ok }: Answers) {
-  const { stdout, status = 0, stderr = "" } = fallback;
+function fallbackCli({ contract = ok, inventory = ok }: Commands = {}) {
+  const answers = { contract, inventory };
   return [
     "const [tool, command] = process.argv.slice(2);",
+    `const answers = ${JSON.stringify(answers)};`,
     'if (tool === "evidence" && command === "schema") console.log(\'{"name":"evidence"}\');',
-    'else if (tool === "worktree" && command === "contract") {',
-    `  console.log(${JSON.stringify(stdout)});`,
-    `  if (${JSON.stringify(stderr)}) console.error(${JSON.stringify(stderr)});`,
-    `  process.exitCode = ${status};`,
+    'else if (tool === "worktree" && Object.hasOwn(answers, command)) {',
+    '  const { stdout, status = 0, stderr = "" } = answers[command];',
+    "  console.log(stdout);",
+    "  if (stderr) console.error(stderr);",
+    "  process.exitCode = status;",
     "} else process.exitCode = 99;",
     "",
   ].join("\n");
+}
+
+// The launcher picks its targets from /proc/self/maps. Point it at a file that
+// maps the glibc loader, or at a missing file for macOS, so that any host
+// simulates either platform.
+function launcherFor(dir: string, simulated: string) {
+  let maps = join(dir, "missing-maps");
+  if (simulated === linux) {
+    maps = join(dir, "maps");
+    write(maps, "7f0000000000-7f0000001000 r--p 00000000 00:00 0 /lib64/ld-linux-x86-64.so.2\n");
+  }
+  return launcher.replaceAll("/proc/self/maps", maps);
 }
 
 function pack(dir: string, file: string, files: Record<string, [string, number?]>) {
@@ -72,9 +87,7 @@ function pack(dir: string, file: string, files: Record<string, [string, number?]
 type Case = {
   name: string;
   answers: Answers;
-  // smoke.sh takes the target as an argument, and the launcher picks the
-  // host package. Name the tarball for the simulated target and the package
-  // for the host, so a Linux host can check the macOS rules too.
+  // smoke.sh takes the target as an argument, and the launcher simulates it.
   target?: string;
   env?: string[];
   // The command that must fail, and its mode. Omit both for a passing case.
@@ -88,6 +101,7 @@ async function runSmoke(
   const dir = join(root, name.replace(/\W+/gu, "-"));
   mkdirSync(join(dir, "assets"), { recursive: true });
   const version = "0.0.0-smoke";
+  const bin = launcherFor(dir, simulated);
   pack(dir, `swarm-ax-swarmready-tools-${version}.tgz`, {
     "package.json": [
       JSON.stringify({
@@ -98,14 +112,14 @@ async function runSmoke(
         exports: { "./evidence": "./dist/evidence/index.js" },
       }),
     ],
-    "bin/swarmready": [launcher, 0o755],
-    "bin/swarmready-evidence": [launcher, 0o755],
-    "dist/cli.js": [fallbackCli(answers)],
+    "bin/swarmready": [bin, 0o755],
+    "bin/swarmready-evidence": [bin, 0o755],
+    "dist/cli.js": [fallbackCli(answers.node)],
     "dist/evidence/index.js": ["export const createEvidenceStore = () => {};\n"],
   });
   pack(dir, `swarm-ax-swarmready-tools-${simulated}-${version}.tgz`, {
-    "package.json": [JSON.stringify({ name: `@swarm-ax/swarmready-tools-${target}`, version })],
-    "bin/swarmready": [nativeShim(answers), 0o755],
+    "package.json": [JSON.stringify({ name: `@swarm-ax/swarmready-tools-${simulated}`, version })],
+    "bin/swarmready": [nativeShim(answers.native), 0o755],
   });
   return runCommandAsync("env", [...env, "sh", smoke, "npm", simulated, "node"], dir, {
     timeout: 120000,
@@ -139,82 +153,63 @@ void test("the release smoke fails every wrong worktree answer", async (t) => {
   const cases: Case[] = [
     { name: "good", answers: {} },
     { name: "good with hostile Git config", answers: {}, env: hostileGit(root) },
-    {
-      name: "inventory usage error",
-      answers: { inventory: error("WORKTREE_USAGE", 2) },
+    // On Linux the native binary answers worktree, even when Node would fail.
+    { name: "native inventory without Node", answers: { node: { inventory: discovery } } },
+    ...(
+      [
+        ["usage error", error("WORKTREE_USAGE", 2)],
+        ["stale gate index", error("WORKTREE_GATE_INDEX")],
+        ["build checkout read", error("COMMAND_FAILED")],
+        ["discovery failure", discovery],
+        ["unsupported platform", error("UNSUPPORTED_PLATFORM")],
+        ["error without a code", noCode],
+        ["ok with exit 1", { ...ok, status: 1 }],
+      ] as const
+    ).map(([name, inventory]): Case => ({
+      name: "inventory " + name,
+      answers: { native: { inventory } },
       fails: ["native", "inventory"],
-    },
-    {
-      name: "inventory stale gate index",
-      answers: { inventory: error("WORKTREE_GATE_INDEX") },
-      fails: ["native", "inventory"],
-    },
-    {
-      name: "inventory build checkout read",
-      answers: { inventory: error("COMMAND_FAILED") },
-      fails: ["native", "inventory"],
-    },
-    {
-      name: "inventory discovery failure",
-      answers: { inventory: discovery },
-      fails: ["native", "inventory"],
-    },
-    {
-      name: "inventory unsupported platform",
-      answers: { inventory: error("UNSUPPORTED_PLATFORM") },
-      fails: ["native", "inventory"],
-    },
-    {
-      name: "inventory error without a code",
-      answers: { inventory: noCode },
-      fails: ["native", "inventory"],
-    },
-    {
-      name: "inventory ok with exit 1",
-      answers: { inventory: { ...ok, status: 1 } },
-      fails: ["native", "inventory"],
-    },
+    })),
     {
       name: "contract ok with exit 1 and stderr",
-      answers: { contract: { ...ok, status: 1, stderr: "noise" } },
+      answers: { native: { contract: { ...ok, status: 1, stderr: "noise" } } },
       fails: ["native", "contract"],
     },
     {
       name: "contract ok with stderr",
-      answers: { contract: { ...ok, stderr: "noise" } },
+      answers: { native: { contract: { ...ok, stderr: "noise" } } },
       fails: ["native", "contract"],
     },
     {
       name: "fallback contract stale gate index",
-      answers: { fallback: error("WORKTREE_GATE_INDEX") },
+      answers: { node: { contract: error("WORKTREE_GATE_INDEX") } },
       fails: ["fallback", "contract"],
     },
-    // #614: macOS native inventory may fail closed with exactly this answer.
+    // #614: on macOS Node answers worktree in native mode, without a notice.
     { name: "darwin good", answers: {}, target: darwin },
     {
-      name: "darwin inventory discovery failure",
-      answers: { inventory: discovery },
+      name: "darwin worktree without the native binary",
+      answers: { native: { contract: error("COMMAND_FAILED"), inventory: discovery } },
       target: darwin,
     },
     ...(
       [
+        ["discovery failure", discovery],
         ["build checkout read", error("COMMAND_FAILED")],
         ["usage error", error("WORKTREE_USAGE", 2)],
-        ["stale gate index", error("WORKTREE_GATE_INDEX")],
-        ["unsupported platform", error("UNSUPPORTED_PLATFORM")],
         ["error without a code", noCode],
-        ["discovery failure with stderr", { ...discovery, stderr: "noise" }],
-        ["discovery failure with exit 2", { ...discovery, status: 2 }],
+        ["ok with exit 1", { ...ok, status: 1 }],
+        ["ok with stderr", { ...ok, stderr: "noise" }],
       ] as const
     ).map(([name, inventory]): Case => ({
-      name: "darwin inventory " + name,
-      answers: { inventory },
+      name: "darwin Node inventory " + name,
+      answers: { node: { inventory } },
       target: darwin,
       fails: ["native", "inventory"],
     })),
     {
-      name: "darwin contract discovery failure",
-      answers: { contract: discovery },
+      name: "darwin Node contract discovery failure",
+      answers: { node: { contract: discovery } },
       target: darwin,
       fails: ["native", "contract"],
     },

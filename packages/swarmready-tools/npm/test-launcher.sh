@@ -6,10 +6,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'echo "Launcher test failed at line $LINENO in ${shell[*]}. Run bash $0 on Linux x64 with busybox-static." >&2' ERR
 file -L /usr/bin/busybox | grep -Eq 'statically linked|static-pie linked'
+# Without a readable /proc/self/maps the launcher takes the macOS targets.
+darwin_launcher=$tmp/darwin-launcher
+sed 's#/proc/self/maps#/nonexistent/maps#g' "$launcher" > "$darwin_launcher"
 package() {
   mkdir -p "$1/bin" "$1/dist"
-  cp "$launcher" "$1/bin/swarmready"
-  cp "$launcher" "$1/bin/swarmready-evidence"
+  cp "${2:-$launcher}" "$1/bin/swarmready"
+  cp "${2:-$launcher}" "$1/bin/swarmready-evidence"
   touch "$1/dist/cli.js"
 }
 fake() {
@@ -51,6 +54,35 @@ for runner in dash busybox bash; do
   rc=0
   FAKE_EXIT=42 PATH=$tmp/empty "${shell[@]}" "$bin" x >/dev/null || rc=$?
   test "$rc" = 42
+  # On Linux the native binary runs worktree even when Node is on PATH.
+  PATH=$tmp/node "${shell[@]}" "$bin" worktree inventory > "$tmp/out" 2>"$tmp/err"
+  test ! -s "$tmp/err"
+  printf '%s\0' swarmready worktree inventory | cmp - "$tmp/out"
+
+  # On macOS worktree runs dist/cli.js without a notice (#614), and every
+  # other command runs the native binary.
+  droot=$base/darwin/node_modules/@swarm-ax/swarmready-tools
+  dnative=$droot-darwin-arm64/bin/swarmready
+  package "$droot" "$darwin_launcher"
+  fake "$dnative"
+  dbin=$droot/bin/swarmready
+  for rt in node bun; do
+    PATH=$tmp/$rt "${shell[@]}" "$dbin" worktree inventory --json > "$tmp/out" 2>"$tmp/err"
+    test ! -s "$tmp/err"
+    printf '%s\0' "$rt" "$droot/dist/cli.js" worktree inventory --json | cmp - "$tmp/out"
+  done
+  PATH=$tmp/node "${shell[@]}" "$dbin" evidence schema > "$tmp/out" 2>"$tmp/err"
+  test ! -s "$tmp/err"
+  printf '%s\0' swarmready evidence schema | cmp - "$tmp/out"
+  rc=0
+  PATH=$tmp/empty "${shell[@]}" "$dbin" worktree contract > "$tmp/out" 2>"$tmp/err" || rc=$?
+  test "$rc" = 127
+  test ! -s "$tmp/out"
+  grep -q 'worktree on macOS runs on Node' "$tmp/err"
+  rm "$dnative"
+  PATH=$tmp/node "${shell[@]}" "$dbin" worktree contract > "$tmp/out" 2>"$tmp/err"
+  printf '%s\0' node "$droot/dist/cli.js" worktree contract | cmp - "$tmp/out"
+  grep -q 'using node dist/cli.js' "$tmp/err"
 
   for layout in lib install/global; do
     prefix=$base/${layout##*/}

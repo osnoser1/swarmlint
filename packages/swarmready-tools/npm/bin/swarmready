@@ -45,17 +45,30 @@ if [ -r /proc/self/maps ]; then
     done
   fi
 fi
+native=
 for base in "$root/node_modules/@swarm-ax" "$root/.."; do
   for target in $targets; do
     exe=$base/swarmready-tools-$target/bin/swarmready
-    if [ -x "$exe" ]; then exec "$exe" "$@"; fi
+    if [ -x "$exe" ]; then native=$exe; break 2; fi
   done
 done
+# The native build runs worktree only on Linux: its process supervisor needs
+# /proc and /dev/shm (#614). On macOS worktree runs dist/cli.js, silently.
+case $targets:${1-} in
+  darwin-*:worktree) ;;
+  *) if [ -n "$native" ]; then exec "$native" "$@"; fi ;;
+esac
 for runtime in node bun; do
   if command -v "$runtime" >/dev/null 2>&1; then
-    echo "swarmready: native package unavailable, using $runtime dist/cli.js" >&2
+    if [ -z "$native" ]; then
+      echo "swarmready: native package unavailable, using $runtime dist/cli.js" >&2
+    fi
     exec "$runtime" "$root/dist/cli.js" "$@"
   fi
 done
-echo 'swarmready: install optional dependencies or install Node or Bun' >&2
+if [ -n "$native" ]; then
+  echo 'swarmready: worktree on macOS runs on Node; install Node' >&2
+else
+  echo 'swarmready: install optional dependencies or install Node or Bun' >&2
+fi
 exit 127

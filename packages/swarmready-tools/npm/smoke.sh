@@ -19,16 +19,7 @@ console.log(r?.ok === true ? "ok" : typeof r?.error?.code === "string" ? r.error
   notice=
   if [ "$mode" = fallback ]; then notice="swarmready: native package unavailable, using $runtime dist/cli.js"; fi
   if [ "$got" = ok ] && [ "$status" = 0 ] && [ "$(cat messages)" = "$notice" ]; then return; fi
-  want="ok, exit 0"
-  # Native inventory on macOS fails closed until its supervisor stops reading
-  # Linux-only paths (#614). Accept exactly that failure, and only there.
-  case $mode:$target:$1 in
-    native:darwin-*:inventory)
-      want="$want, or WORKTREE_DISCOVERY, exit 1 (#614),"
-      if [ "$got" = WORKTREE_DISCOVERY ] && [ "$status" = 1 ] && [ ! -s messages ]; then return; fi
-      ;;
-  esac
-  echo "$mode worktree $1: expected $want and stderr \"$notice\"; got $got, exit $status. Output:" >&2
+  echo "$mode worktree $1: expected ok, exit 0 and stderr \"$notice\"; got $got, exit $status. Output:" >&2
   cat result.json messages >&2
   exit 1
 }
@@ -50,9 +41,12 @@ for mode in native fallback; do
       pnpm add --offline --ignore-scripts --no-optional "$@"
     fi
   fi
-  # Expose only the selected runtime to the launcher.
+  # In fallback mode expose only the selected runtime to the launcher. In
+  # native mode expose only Node, which runs worktree on macOS (#614).
   mkdir runtime
-  if [ "$mode" = fallback ]; then
+  if [ "$mode" = native ]; then
+    ln -s "$(command -v node)" runtime/node
+  else
     ln -s "$(command -v "$runtime")" "runtime/$runtime"
     "$runtime" -e 'import("@swarm-ax/swarmready-tools/evidence").then(m => { if (!m.createEvidenceStore) process.exit(1) })'
   fi
@@ -74,8 +68,9 @@ for mode in native fallback; do
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q -b main repo
   check_worktree contract
   if [ "$mode" = native ]; then
-    # The native binary finds Git on PATH. Warm that Git first: a cold macOS
-    # /usr/bin/git shim can exceed the inspection timeout.
+    # Inventory finds Git on PATH. Warm that Git with the same PATH first: a
+    # cold macOS /usr/bin/git shim can exceed the fixed 2 s inspection timeout,
+    # also under Node. Temporary until #618 lands.
     path=$PWD/runtime:/usr/bin:/bin
     PATH=$path GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       git -C repo -c user.name=T -c user.email=test@localhost commit -qm init --allow-empty

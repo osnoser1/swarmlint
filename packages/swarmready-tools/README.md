@@ -6,6 +6,12 @@ After publication, install with `npm install -g @swarm-ax/swarmready-tools`.
 Run `swarmready schema` to discover tools or `swarmready help evidence --json`
 for machine-readable help. The alias `swarmready-evidence --help` opens the same help.
 
+The `swarmready` launcher runs the native binary from the optional platform
+package. Without it, the launcher runs `dist/cli.js` with Node or Bun and
+prints a notice. The native build runs `worktree` only on Linux. On macOS
+the launcher runs every `worktree` command through `dist/cli.js` with Node,
+or Bun when Node is missing, and prints no notice.
+
 ## Durable evidence
 
 Import `createEvidenceStore` from `@swarm-ax/swarmready-tools/evidence` and call it
