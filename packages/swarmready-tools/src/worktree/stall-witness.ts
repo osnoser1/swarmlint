@@ -35,8 +35,9 @@ export const defaultWitnessGraceMs = 200;
 export const defaultWitnessPollMs = 15;
 // F32: busy active-* files older than helper cap plus grace are promoted to stalled-*.
 export const defaultStaleBusyMaxAgeMs = 10_000;
-// Free active-* files older than 5 minutes are unlinked by opportunistic GC.
-export const defaultStaleFreeMaxAgeMs = 5 * 60 * 1000;
+// Free active-* files already probed past helper cap plus grace are unlinked
+// on the same pass so orphaned witnesses are not re-probed repeatedly (N3).
+export const defaultStaleFreeMaxAgeMs = defaultStaleBusyMaxAgeMs;
 
 const scopePattern = /^[a-z]+-[0-9a-z]+$/u;
 const numericPattern = /^\d+$/u;

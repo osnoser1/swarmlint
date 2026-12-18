@@ -576,6 +576,101 @@ void test(
   },
 );
 
+void test(
+  "B1: acquire retries fstat === lstat when lock file is unlinked and recreated with a new inode",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const dir = makeLockDir(t);
+    const k0 = pathAdmissionKey("/repo/.git", "/trees/recreate-race");
+    const lockPath = admissionLockPath(dir, k0);
+    let attempts = 0;
+    const provider = createLinuxAdmissionProvider({
+      lockDir: dir,
+      flockRunner: async (program, fd, mode) => {
+        attempts++;
+        const outcome = await flockFd(program, fd, mode);
+        if (attempts === 1 && outcome === "ok") {
+          // Unlink AND recreate a brand-new inode at the exact same path so
+          // lstatSync succeeds and the dev/ino comparison must catch the swap.
+          unlinkSync(lockPath);
+          writeFileSync(lockPath, "", { mode: 0o600 });
+        }
+        return outcome;
+      },
+    });
+    const hold = await provider.acquire([k0], "exclusive", performance.now());
+    assert.ok(hold);
+    assert.equal(attempts, 2, "must close old inode and retry onto the replacement inode");
+    assert.equal(await provider.verifyHeld(hold), true, "hold must match the live inode on disk");
+
+    // A competing caller must see the live replacement inode as locked (no split-brain).
+    const peer = createLinuxAdmissionProvider({ lockDir: dir });
+    assert.equal(await peer.acquire([k0], "exclusive", performance.now()), undefined);
+    await provider.release(hold);
+  },
+);
+
+void test(
+  "admitBatch and acquireResourcePool inherit provider.lockDir and reject a divergent lockDir",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const dir = makeLockDir(t);
+    const k0 = pathAdmissionKey("/repo/.git", "/trees/n4");
+    const poolKey = resourcePoolAdmissionKey("/repo/.git", "n4-pool");
+    const holder0 = await spawnFlockHolder(t, admissionLockPath(dir, k0), "exclusive");
+    const holderPool = await spawnFlockHolder(t, admissionLockPath(dir, poolKey), "exclusive");
+
+    let clock = 0;
+    const provider = createLinuxAdmissionProvider({
+      lockDir: dir,
+      monotonic: () => clock,
+      sleep: (ms) => {
+        clock += ms;
+        return Promise.resolve();
+      },
+    });
+
+    const batch = await admitBatch(provider, [{ id: "g", item: "g", keys: [k0] }], {
+      admitBudgetMs: 25,
+      monotonic: () => clock,
+      sleep: (ms) => {
+        clock += ms;
+        return Promise.resolve();
+      },
+    });
+    assert.equal(batch.timedOut[0]?.diagnostic, admissionTimeoutDiagnostic(dir, [k0]));
+
+    const pool = await acquireResourcePool(provider, poolKey, {
+      admitBudgetMs: 25,
+      monotonic: () => clock,
+    });
+    assert.equal(pool.ok, false);
+    assert.equal(pool.diagnostic, admissionTimeoutDiagnostic(dir, [poolKey]));
+
+    await assert.rejects(
+      () => admitBatch(provider, [{ id: "g", item: "g", keys: [k0] }], { lockDir: "/other/locks" }),
+      /lockDir option must match provider\.lockDir/u,
+    );
+    await assert.rejects(
+      () => acquireResourcePool(provider, poolKey, { lockDir: "/other/locks" }),
+      /lockDir option must match provider\.lockDir/u,
+    );
+
+    await holder0.stop();
+    await holderPool.stop();
+  },
+);
+
 void test("platformSeams wires S2 Linux admission and stallWitness while keeping deletion unreachable", () => {
   const linux = platformSeams("linux");
   assert.equal(linux.admission.supported, true);

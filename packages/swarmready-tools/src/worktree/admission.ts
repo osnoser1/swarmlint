@@ -520,7 +520,7 @@ export interface TimedOutGroup<T> {
 }
 
 export interface BatchAdmissionOptions<T> {
-  readonly lockDir: string;
+  readonly lockDir?: string;
   readonly mode?: "shared" | "exclusive";
   readonly admitBudgetMs?: number;
   readonly monotonic?: () => number;
@@ -560,6 +560,19 @@ async function releaseAll<T>(
   }
 }
 
+function resolveDiagnosticLockDir(
+  provider: AdmissionLockProvider & { readonly lockDir?: string | undefined },
+  override: string | undefined,
+): string {
+  const providerDir = provider.lockDir;
+  if (providerDir !== undefined && override !== undefined && override !== providerDir)
+    throw new Error("lockDir option must match provider.lockDir.");
+  const resolved = providerDir ?? override ?? defaultLockDir();
+  if (resolved === undefined)
+    throw new Error("Pass lockDir or configure XDG_STATE_HOME for admission diagnostics.");
+  return resolved;
+}
+
 // Two-pass non-blocking batch admission with D_admit (5 s default).
 // Pass 1 attempts every independent group non-blocking in global total order;
 // free groups run immediately while contended groups hold zero locks.
@@ -567,10 +580,11 @@ async function releaseAll<T>(
 // retrying contended groups with 25 -> 50 -> 100 ms backoff holding zero locks
 // during backoff so AB-BA deadlocks are impossible.
 export async function admitBatch<T>(
-  provider: AdmissionLockProvider,
+  provider: AdmissionLockProvider & { readonly lockDir?: string | undefined },
   groups: readonly AdmissionGroup<T>[],
-  options: BatchAdmissionOptions<T>,
+  options: BatchAdmissionOptions<T> = {},
 ): Promise<BatchAdmissionResult<T>> {
+  const diagnosticLockDir = resolveDiagnosticLockDir(provider, options.lockDir);
   const mode = options.mode ?? "exclusive";
   const admitBudgetMs = options.admitBudgetMs ?? defaultAdmitBudgetMs;
   const monotonic = options.monotonic ?? (() => performance.now());
@@ -642,25 +656,26 @@ export async function admitBatch<T>(
     timedOut: stillBusy.map((group) => ({
       group,
       reason: "admission-timeout",
-      diagnostic: admissionTimeoutDiagnostic(options.lockDir, group.keys),
+      diagnostic: admissionTimeoutDiagnostic(diagnosticLockDir, group.keys),
     })),
   };
 }
 
 // Acquire a rank-2 resource-pool lock with bounded backoff up to D_admit (O14).
 export async function acquireResourcePool(
-  provider: AdmissionLockProvider,
+  provider: AdmissionLockProvider & { readonly lockDir?: string | undefined },
   poolKey: AdmissionKey,
   options: {
-    readonly lockDir: string;
+    readonly lockDir?: string;
     readonly admitBudgetMs?: number;
     readonly monotonic?: () => number;
-  },
+  } = {},
 ): Promise<
   | { readonly ok: true; readonly hold: AdmissionHold }
   | { readonly ok: false; readonly reason: "admission-timeout"; readonly diagnostic: string }
 > {
   if (poolKey.rank !== 2) throw new Error("Resource pool lock must use rank 2.");
+  const diagnosticLockDir = resolveDiagnosticLockDir(provider, options.lockDir);
   const monotonic = options.monotonic ?? (() => performance.now());
   const deadline = monotonic() + (options.admitBudgetMs ?? defaultAdmitBudgetMs);
   const hold = await provider.acquire([poolKey], "exclusive", deadline);
@@ -668,6 +683,6 @@ export async function acquireResourcePool(
   return {
     ok: false,
     reason: "admission-timeout",
-    diagnostic: admissionTimeoutDiagnostic(options.lockDir, [poolKey]),
+    diagnostic: admissionTimeoutDiagnostic(diagnosticLockDir, [poolKey]),
   };
 }
