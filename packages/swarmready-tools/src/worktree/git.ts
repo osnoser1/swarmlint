@@ -367,7 +367,13 @@ type Read =
   | "paths"
   | "inodes"
   | "lstat-batch"
-  | "canonical-target";
+  | "canonical-target"
+  | "checkout-admin";
+
+export type CheckoutAdminResult =
+  | { readonly ok: true; readonly admin: Buffer }
+  | { readonly ok: false; readonly kind: "broken"; readonly code: string }
+  | { readonly ok: false; readonly kind: "unknown"; readonly code: string };
 
 export type PathStatResult =
   | { readonly status: "missing" }
@@ -501,6 +507,69 @@ function readOutside([op, path, search]: string[]): string {
         const parentCode = (parentError as NodeJS.ErrnoException).code ?? "UNKNOWN";
         return JSON.stringify({ ok: false, code: parentCode });
       }
+    }
+  }
+  if (op === "checkout-admin") {
+    if (path.length === 0 || path.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(path))
+      throw new Error("Invalid hex path");
+    const raw = Buffer.from(path, "hex");
+    if (raw.length === 0 || raw[0] !== 0x2f || raw.includes(0))
+      return JSON.stringify({ ok: false, kind: "unknown", code: "EINVAL" });
+    const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    let textPath: string;
+    try {
+      textPath = utf8Decoder.decode(raw);
+      if (!Buffer.from(textPath, "utf8").equals(raw))
+        return JSON.stringify({ ok: false, kind: "unknown", code: "EINVAL" });
+    } catch {
+      return JSON.stringify({ ok: false, kind: "unknown", code: "EINVAL" });
+    }
+    const gitEntry = textPath === "/" ? "/.git" : textPath + "/.git";
+    let stat: ReturnType<typeof lstatSync>;
+    try {
+      stat = lstatSync(gitEntry);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "UNKNOWN";
+      if (code === "ENOENT" || code === "ENOTDIR")
+        return JSON.stringify({ ok: false, kind: "broken", code });
+      return JSON.stringify({ ok: false, kind: "unknown", code });
+    }
+    if (!stat.isFile()) return JSON.stringify({ ok: false, kind: "broken", code: "EINVAL" });
+    if (stat.size <= 0 || stat.size > 1048576)
+      return JSON.stringify({ ok: false, kind: "broken", code: "EINVAL" });
+    let data: Buffer;
+    try {
+      data = readFileSync(gitEntry);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "UNKNOWN";
+      if (code === "ENOENT") return JSON.stringify({ ok: false, kind: "broken", code });
+      return JSON.stringify({ ok: false, kind: "unknown", code });
+    }
+    let end = data.length;
+    while (end > 0 && (data[end - 1] === 10 || data[end - 1] === 13)) end--;
+    const prefix = Buffer.from("gitdir: ");
+    if (end <= prefix.length || !data.subarray(0, prefix.length).equals(prefix))
+      return JSON.stringify({ ok: false, kind: "broken", code: "EINVAL" });
+    const targetBytes = data.subarray(prefix.length, end);
+    if (targetBytes.includes(0))
+      return JSON.stringify({ ok: false, kind: "broken", code: "EINVAL" });
+    let gitdirText: string;
+    try {
+      gitdirText = utf8Decoder.decode(targetBytes);
+      if (!Buffer.from(gitdirText, "utf8").equals(targetBytes))
+        return JSON.stringify({ ok: false, kind: "unknown", code: "EINVAL" });
+    } catch {
+      return JSON.stringify({ ok: false, kind: "unknown", code: "EINVAL" });
+    }
+    const resolvedInput = isAbsolute(gitdirText) ? gitdirText : resolve(textPath, gitdirText);
+    try {
+      const realAdmin = realpathSync.native(resolvedInput, { encoding: "buffer" });
+      return JSON.stringify({ ok: true, adminHex: realAdmin.toString("hex") });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "UNKNOWN";
+      if (code === "ENOENT" || code === "ENOTDIR")
+        return JSON.stringify({ ok: false, kind: "broken", code });
+      return JSON.stringify({ ok: false, kind: "unknown", code });
     }
   }
   if (op === "paths" || op === "inodes") {
@@ -687,6 +756,133 @@ try {
   }
 }
 `;
+
+const checkoutAdminWorker = String.raw`"use strict";
+const { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } = require("node:fs");
+const hex = process.argv[1] || "";
+if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(hex))
+  throw new Error("Invalid hex path");
+const raw = Buffer.from(hex, "hex");
+if (raw.length === 0 || raw[0] !== 0x2f || raw.includes(0)) {
+  process.stdout.write(JSON.stringify({ ok: false, kind: "unknown", code: "EINVAL" }));
+  process.exit(0);
+}
+const gitEntry =
+  raw.length === 1 && raw[0] === 0x2f
+    ? Buffer.from("/.git")
+    : Buffer.concat([raw, Buffer.from("/.git")]);
+let listed;
+try {
+  listed = lstatSync(gitEntry);
+} catch (error) {
+  const code = (error && error.code) || "UNKNOWN";
+  const kind = code === "ENOENT" || code === "ENOTDIR" ? "broken" : "unknown";
+  process.stdout.write(JSON.stringify({ ok: false, kind, code: String(code) }));
+  process.exit(0);
+}
+if (!listed.isFile() || listed.size <= 0 || listed.size > 1048576) {
+  process.stdout.write(JSON.stringify({ ok: false, kind: "broken", code: "EINVAL" }));
+  process.exit(0);
+}
+let fd;
+try {
+  fd = openSync(gitEntry, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+} catch (error) {
+  const code = (error && error.code) || "UNKNOWN";
+  const kind = code === "ENOENT" || code === "ELOOP" ? "broken" : "unknown";
+  process.stdout.write(JSON.stringify({ ok: false, kind, code: String(code) }));
+  process.exit(0);
+}
+let data;
+try {
+  const opened = fstatSync(fd);
+  if (!opened.isFile() || opened.size <= 0 || opened.size > 1048576) {
+    process.stdout.write(JSON.stringify({ ok: false, kind: "broken", code: "EINVAL" }));
+    process.exit(0);
+  }
+  const buf = Buffer.alloc(opened.size + 1);
+  let len = 0;
+  for (;;) {
+    const n = readSync(fd, buf, len, buf.length - len, null);
+    if (n === 0) break;
+    len += n;
+    if (len > opened.size) {
+      process.stdout.write(JSON.stringify({ ok: false, kind: "unknown", code: "EAGAIN" }));
+      process.exit(0);
+    }
+  }
+  data = buf.subarray(0, len);
+} catch (error) {
+  const code = (error && error.code) || "UNKNOWN";
+  process.stdout.write(JSON.stringify({ ok: false, kind: "unknown", code: String(code) }));
+  process.exit(0);
+} finally {
+  try {
+    closeSync(fd);
+  } catch {}
+}
+let end = data.length;
+while (end > 0 && (data[end - 1] === 10 || data[end - 1] === 13)) end--;
+const prefix = Buffer.from("gitdir: ");
+if (end <= prefix.length || !data.subarray(0, prefix.length).equals(prefix)) {
+  process.stdout.write(JSON.stringify({ ok: false, kind: "broken", code: "EINVAL" }));
+  process.exit(0);
+}
+const targetBytes = data.subarray(prefix.length, end);
+if (targetBytes.length === 0 || targetBytes.includes(0)) {
+  process.stdout.write(JSON.stringify({ ok: false, kind: "broken", code: "EINVAL" }));
+  process.exit(0);
+}
+const resolvedInput =
+  targetBytes[0] === 0x2f
+    ? targetBytes
+    : raw.length === 1 && raw[0] === 0x2f
+      ? Buffer.concat([raw, targetBytes])
+      : Buffer.concat([raw, Buffer.from([0x2f]), targetBytes]);
+try {
+  const realAdmin = realpathSync.native(resolvedInput, { encoding: "buffer" });
+  process.stdout.write(JSON.stringify({ ok: true, adminHex: realAdmin.toString("hex") }));
+} catch (error) {
+  const code = (error && error.code) || "UNKNOWN";
+  const kind = code === "ENOENT" || code === "ENOTDIR" ? "broken" : "unknown";
+  process.stdout.write(JSON.stringify({ ok: false, kind, code: String(code) }));
+}
+`;
+
+// F24 + F25: resolve one checkout's canonical admin directory from its .git
+// pointer in a bounded, witnessed helper without depending on peer registrations.
+export async function outsideCheckoutAdmin(
+  canonicalTarget: Buffer,
+  timeoutMs = inspectionTimeout,
+): Promise<CheckoutAdminResult> {
+  const hex = canonicalTarget.toString("hex");
+  const node = nodeProgram();
+  const raw =
+    node !== undefined
+      ? new TextDecoder("utf8", { fatal: true }).decode(
+          await superviseNode(node, checkoutAdminWorker, [hex], timeoutMs),
+        )
+      : await outside("checkout-admin", hex, "", timeoutMs);
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    throw new Error("Invalid checkout admin result");
+  const item = parsed as Record<string, unknown>;
+  if (
+    item.ok === true &&
+    typeof item.adminHex === "string" &&
+    item.adminHex.length > 0 &&
+    item.adminHex.length % 2 === 0 &&
+    /^[0-9a-f]+$/u.test(item.adminHex)
+  )
+    return { ok: true, admin: Buffer.from(item.adminHex, "hex") };
+  if (
+    item.ok === false &&
+    (item.kind === "broken" || item.kind === "unknown") &&
+    typeof item.code === "string"
+  )
+    return { ok: false, kind: item.kind, code: item.code };
+  throw new Error("Invalid checkout admin result");
+}
 
 // F25: run journal lstat calls in a bounded, witnessed helper process so a
 // stalled mount cannot hang inventory or recovery checks. Raw bytes preserve

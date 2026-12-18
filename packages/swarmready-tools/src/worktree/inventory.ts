@@ -249,7 +249,11 @@ async function inspectInventoryBody(
       });
       for (const finding of journalScan.findings) {
         const safeNext = hasUserinfo(finding.next) ? "swarmready help worktree" : finding.next;
-        if (finding.kind === "branch-1-intact" || finding.kind === "superseded") {
+        if (
+          finding.kind === "branch-1-intact" ||
+          finding.kind === "superseded" ||
+          finding.kind === "admin-unverified"
+        ) {
           const existing = rows[finding.registeredIndex];
           if (existing !== undefined && existing.next === "swarmready worktree contract --json")
             rows[finding.registeredIndex] = { ...existing, next: safeNext };

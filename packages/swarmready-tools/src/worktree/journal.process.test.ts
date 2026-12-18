@@ -359,6 +359,26 @@ void test(
     const tmpCheck = ensureRepoJournalDirectory(join("/tmp", "sr-bad-journal"), commonBytes);
     assert.equal(tmpCheck.ok, false);
     assert.equal(tmpCheck.code, "tmp");
+
+    // Nit #6: control characters in targetDisplay are rejected on read, and
+    // displayPathBytes encodes paths containing control characters as bytes:<hex>.
+    const ctrlBytes = Buffer.from("/worktrees/bad\npath\x1b[31m", "utf8");
+    const ctrlDisp = displayPathBytes(ctrlBytes);
+    assert.equal(ctrlDisp.valid, false);
+    assert.equal(ctrlDisp.display, "bytes:" + ctrlBytes.toString("hex"));
+
+    const ctrlRecPath = join(repoDir, "dispatched-" + targetHash + ".json");
+    writeFileSync(
+      ctrlRecPath,
+      JSON.stringify({ ...record, targetDisplay: "/bad\ncontrol" }, null, 2) + "\n",
+      { mode: 0o600 },
+    );
+    const ctrlRead = readDispatchRecord(ctrlRecPath, {
+      expectedCommonHash: commonHash,
+      expectedTargetHash: targetHash,
+    });
+    assert.equal(ctrlRead.status, "invalid");
+    assert.equal(ctrlRead.problem, "corrupt");
   },
 );
 
@@ -412,6 +432,18 @@ void test("F26: built-in H uses ';' to display the journal even on ENOENT target
   });
   assert.ok(unsafeCmd.startsWith("ls -la "), unsafeCmd);
   assert.ok(!unsafeCmd.includes("cat "), unsafeCmd);
+
+  // Nit #6: missingAdmin without a dispatch file on disk does not cat nonexistent journalPath.
+  const noJournalCmd = builtInRecoveryCommand({
+    journalPath: join(root, "does-not-exist.json"),
+    journalExists: false,
+    repoPath: root,
+    targetPath: missingTarget,
+    branch: "missingAdmin",
+  });
+  assert.ok(!noJournalCmd.includes("cat "), noJournalCmd);
+  assert.ok(!noJournalCmd.includes("does-not-exist.json"), noJournalCmd);
+  assert.ok(noJournalCmd.includes(builtInRecoveryGuide.missingAdmin), noJournalCmd);
 
   // Configured H overrides built-in H unless it contains userinfo.
   assert.equal(

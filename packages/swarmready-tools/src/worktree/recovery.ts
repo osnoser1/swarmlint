@@ -9,8 +9,10 @@ import {
 } from "./admission.ts";
 import {
   outsideCanonicalTarget,
+  outsideCheckoutAdmin,
   outsideLstatBatch,
   type CanonicalTargetResult,
+  type CheckoutAdminResult,
   type PathStatResult,
 } from "./git.ts";
 import {
@@ -50,6 +52,7 @@ import { noopStallWitness } from "./witness-context.ts";
 
 export type LstatBatchFn = (paths: readonly Buffer[]) => Promise<readonly PathStatResult[]>;
 export type CanonicalTargetFn = (rawTarget: Buffer) => Promise<CanonicalTargetResult>;
+export type CheckoutAdminFn = (canonicalTarget: Buffer) => Promise<CheckoutAdminResult>;
 export type AdmissionProbeFn = (keys: readonly AdmissionKey[]) => Promise<AdmissionProbeResult>;
 
 const gitSuffix = Buffer.from("/.git", "utf8");
@@ -234,17 +237,18 @@ export function classifyDispatchState(input: DispatchClassificationInput): Dispa
     };
   }
 
-  // Superseded (F27): a new registered linked checkout now occupies the path
-  // and none of the old (target, .git, admin) inodes remain.
+  // Superseded (F27): a new registered linked checkout now occupies the path,
+  // none of the old (target, .git, admin) inodes remain, and the live admin
+  // directory itself is confirmed present as a directory with a fresh inode.
   const oldAdminGone =
     recordedAdminStat.status === "missing" ||
     (recordedAdminStat.status === "present" && !sameInodePin(recordedAdminStat, record.pins.admin));
+  const effectiveLiveAdminStat = liveAdminMatchesRecorded ? recordedAdminStat : liveAdminStat;
   const liveAdminFresh =
-    liveAdminMatchesRecorded ||
-    (liveAdminStat !== undefined &&
-      liveAdminStat.status === "present" &&
-      liveAdminStat.kind === "dir" &&
-      !sameInodePin(liveAdminStat, record.pins.admin));
+    effectiveLiveAdminStat !== undefined &&
+    effectiveLiveAdminStat.status === "present" &&
+    effectiveLiveAdminStat.kind === "dir" &&
+    !sameInodePin(effectiveLiveAdminStat, record.pins.admin);
   if (
     registered &&
     targetStat.status === "present" &&
@@ -1217,6 +1221,8 @@ export async function reconcileJournalUnderAdmission(
         reason: "recovery-required",
         next: builtInRecoveryCommand({
           journalPath: dispatchPath,
+          journalExists: false,
+          repoPath: options.repo,
           branch: "missingAdmin",
           ...(displayPathBytes(options.canonicalTargetBytes).valid
             ? { targetPath: displayPathBytes(options.canonicalTargetBytes).display }
@@ -1251,6 +1257,8 @@ export async function reconcileJournalUnderAdmission(
           reason: "recovery-required",
           next: builtInRecoveryCommand({
             journalPath: dispatchPath,
+            journalExists: false,
+            repoPath: options.repo,
             branch: "missingAdmin",
             ...(displayPathBytes(options.canonicalTargetBytes).valid
               ? { targetPath: displayPathBytes(options.canonicalTargetBytes).display }
@@ -1305,9 +1313,11 @@ export interface OrphanJournalScanOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly configuredH?: string;
   readonly dirCheck?: DirectoryCheckOptions;
+  readonly witness?: StallWitnessProvider;
   readonly admissionProbe?: AdmissionProbeFn;
   readonly lstatBatch?: LstatBatchFn;
   readonly canonicalizeTarget?: CanonicalTargetFn;
+  readonly resolveAdmin?: CheckoutAdminFn;
 }
 
 export type OrphanJournalFinding =
@@ -1333,6 +1343,16 @@ export type OrphanJournalFinding =
     }
   | {
       readonly kind: "superseded";
+      readonly targetHash: string;
+      readonly journalPath: string;
+      readonly record: DispatchRecord;
+      readonly registeredIndex: number;
+      readonly reason: "inspection-incomplete";
+      readonly next: string;
+      readonly exitCode: 0;
+    }
+  | {
+      readonly kind: "admin-unverified";
       readonly targetHash: string;
       readonly journalPath: string;
       readonly record: DispatchRecord;
@@ -1496,21 +1516,29 @@ export async function scanOrphanJournal(
   if (unresolved.length === 0) return { degraded: false, findings };
 
   // Build map from canonical target hash -> live registration (handling F22/F23/O19).
+  // F25: wrap canonicalize, resolveAdmin, and lstat in the repo stall witness
+  // when an explicit witness is supplied, and never swallow canonicalize
+  // stalls/timeouts as unregistered orphans.
+  const repoScope = repoWitnessScope(options.commonBytes);
+  const runWitnessed = <T>(fn: () => Promise<T>): Promise<T> =>
+    options.witness === undefined ? fn() : options.witness.wrapHelper(repoScope, fn);
   const canonicalize = options.canonicalizeTarget ?? ((raw) => outsideCanonicalTarget(raw));
+  const resolveAdmin = options.resolveAdmin ?? ((target) => outsideCheckoutAdmin(target));
   const registeredByHash = new Map<
     string,
     { readonly index: number; readonly adminBytes: Buffer | undefined }
   >();
+  let canonicalizeTimedOut = false;
   for (const item of options.registered) {
     let targetBytes: Buffer | undefined;
     if (item.canonicalTarget !== undefined) {
       targetBytes = utf8PathBytes(item.canonicalTarget);
     } else {
       try {
-        const res = await canonicalize(latin1PathBytes(item.entry.raw));
+        const res = await runWitnessed(() => canonicalize(latin1PathBytes(item.entry.raw)));
         if (res.ok) targetBytes = res.canonical;
       } catch {
-        // Witness stall or timeout on canonicalization leaves registration unresolved.
+        canonicalizeTimedOut = true;
       }
     }
     if (targetBytes !== undefined) {
@@ -1535,6 +1563,7 @@ export async function scanOrphanJournal(
   const toStat: {
     readonly item: (typeof unresolved)[number];
     readonly reg: { readonly index: number; readonly adminBytes: Buffer | undefined } | undefined;
+    readonly liveAdminBytes: Buffer | undefined;
     readonly liveAdminMatchesRecorded: boolean;
   }[] = [];
 
@@ -1563,9 +1592,62 @@ export async function scanOrphanJournal(
       });
       continue;
     }
+    // F25: if canonicalizing a registration stalled/timed out and this dispatch
+    // did not match any other registration, we cannot prove it is unregistered.
+    if (reg === undefined && canonicalizeTimedOut) {
+      findings.push({
+        kind: "stat-timeout",
+        targetHash: item.targetHash,
+        journalPath: item.journalPath,
+        record: item.record,
+        registeredIndex: undefined,
+        reason: "inspection-timeout",
+        next: options.retry,
+        exitCode: 0,
+      });
+      continue;
+    }
+    // F24: when a registered checkout's canonicalAdmin was cleared globally by
+    // an unrelated peer's unknown identity (or native scriptc lookup failure),
+    // resolve this single checkout's admin independently. If admin still cannot
+    // be resolved, fail safe to an exit-0 inspection Keep row (never Branch 4).
+    let liveAdminBytes = reg?.adminBytes;
+    if (reg !== undefined && liveAdminBytes === undefined) {
+      let resolved: CheckoutAdminResult;
+      try {
+        resolved = await runWitnessed(() => resolveAdmin(item.targetBytes));
+      } catch {
+        findings.push({
+          kind: "stat-timeout",
+          targetHash: item.targetHash,
+          journalPath: item.journalPath,
+          record: item.record,
+          registeredIndex: reg.index,
+          reason: "inspection-timeout",
+          next: options.retry,
+          exitCode: 0,
+        });
+        continue;
+      }
+      if (resolved.ok) {
+        liveAdminBytes = resolved.admin;
+      } else if (resolved.kind === "unknown") {
+        findings.push({
+          kind: "admin-unverified",
+          targetHash: item.targetHash,
+          journalPath: item.journalPath,
+          record: item.record,
+          registeredIndex: reg.index,
+          reason: "inspection-incomplete",
+          next: options.retry,
+          exitCode: 0,
+        });
+        continue;
+      }
+    }
     const liveAdminMatchesRecorded =
-      reg === undefined || (reg.adminBytes !== undefined && reg.adminBytes.equals(item.adminBytes));
-    toStat.push({ item, reg, liveAdminMatchesRecorded });
+      reg === undefined || (liveAdminBytes !== undefined && liveAdminBytes.equals(item.adminBytes));
+    toStat.push({ item, reg, liveAdminBytes, liveAdminMatchesRecorded });
   }
 
   if (toStat.length === 0) return { degraded: false, findings };
@@ -1586,9 +1668,9 @@ export async function scanOrphanJournal(
     const recordedAdminIdx = lstatPaths.length;
     lstatPaths.push(entry.item.adminBytes);
     let liveAdminIdx: number | undefined;
-    if (!entry.liveAdminMatchesRecorded && entry.reg?.adminBytes !== undefined) {
+    if (!entry.liveAdminMatchesRecorded && entry.liveAdminBytes !== undefined) {
       liveAdminIdx = lstatPaths.length;
-      lstatPaths.push(entry.reg.adminBytes);
+      lstatPaths.push(entry.liveAdminBytes);
     }
     offsets.push({ targetIdx, gitIdx, recordedAdminIdx, liveAdminIdx });
   }
@@ -1596,7 +1678,7 @@ export async function scanOrphanJournal(
   const lstat = options.lstatBatch ?? ((paths) => outsideLstatBatch(paths));
   let stats: readonly PathStatResult[];
   try {
-    stats = await lstat(lstatPaths);
+    stats = await runWitnessed(() => lstat(lstatPaths));
   } catch {
     for (const entry of toStat) {
       findings.push({

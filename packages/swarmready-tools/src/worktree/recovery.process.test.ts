@@ -22,6 +22,7 @@ import {
   admissionLockPath,
   createLinuxAdmissionProvider,
   pathAdmissionKey,
+  probeAdmissionHeld,
 } from "./admission.ts";
 import { resolveFlock } from "./git.ts";
 import { inventory } from "./inventory.ts";
@@ -31,6 +32,7 @@ import {
   createDispatchRecord,
   dispatchRecordPath,
   ensureRepoJournalDirectory,
+  generationCompletedPath,
   hashPathBytes,
   readDispatchRecord,
   readTerminalRecord,
@@ -593,6 +595,13 @@ void test(
           assert.equal(missingAdmin.outcome, "recovery-required");
           assert.equal(missingAdmin.branch, "missingAdmin");
           assert.equal(missingAdmin.exitCode, 1);
+          // Nit #6: no dispatch file exists on disk, so H must not cat dispatchPath.
+          assert.ok(!missingAdmin.next.includes("cat "), missingAdmin.next);
+          assert.ok(!missingAdmin.next.includes(missingAdmin.journalPath), missingAdmin.next);
+          const shMissing = childProcess.spawnSync("/bin/sh", ["-c", missingAdmin.next], {
+            encoding: "utf8",
+          });
+          assert.equal(shMissing.status, 0, shMissing.stderr);
         } finally {
           await admission.release(hold);
         }
@@ -1002,6 +1011,78 @@ void test(
         }
       },
     );
+
+    // 8. Nit #5 crash window: completed-gen-* written before completed-*.
+    await t.test(
+      "Nit #5 crash window: pre-existing completed-gen-* with leftover dispatch still completes both records",
+      async () => {
+        const wtGen = join(f.trees, "wt-gen-crash");
+        f.git("worktree", "add", "-b", "gen-crash-branch", wtGen);
+        const adminGen = realpathSync(
+          execFileSync("git", ["-C", wtGen, "rev-parse", "--path-format=absolute", "--git-dir"], {
+            env: gitEnv,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+            .toString()
+            .trim(),
+        );
+        const tBytes = utf8PathBytes(wtGen);
+        const aBytes = utf8PathBytes(adminGen);
+        const pins = await captureCheckoutPins(tBytes, aBytes);
+        assert.equal(pins.ok, true);
+
+        const rec = createDispatchRecord({
+          attemptId: "gen-crash-attempt",
+          generation: "gen-crash-1",
+          commonBytes,
+          canonicalTargetBytes: tBytes,
+          rawTargetBytes: tBytes,
+          canonicalAdminBytes: aBytes,
+          branch: "gen-crash-branch",
+          headOid: f.head,
+          pins: pins.pins,
+        });
+        // Commit once, then remove completed-* and restore dispatched-* to simulate
+        // crashing right after completed-gen-* synced and before completed-* wrote.
+        assert.equal(
+          commitTerminalRecord(f.journalDir, rec, "completed", "Done before crash.").ok,
+          true,
+        );
+        const genPath = generationCompletedPath(f.journalDir, commonBytes, "gen-crash-1");
+        const completedPath = terminalRecordPath(f.journalDir, commonBytes, tBytes, "completed");
+        assert.equal(readTerminalRecord(genPath, "completed").status, "ok");
+        rmSync(completedPath, { force: true });
+        assert.equal(writeDispatchRecord(f.journalDir, rec).ok, true);
+        f.git("worktree", "remove", "--", wtGen);
+
+        const hold = await admission.acquire(
+          [pathAdmissionKey(commonBytes, tBytes), adminAdmissionKey(commonBytes, aBytes)],
+          "exclusive",
+          performance.now() + 2000,
+        );
+        assert.ok(hold);
+        try {
+          const res = await reconcileJournalUnderAdmission({
+            repo: f.repo,
+            commonBytes,
+            canonicalTargetBytes: tBytes,
+            registered: false,
+            admission,
+            hold,
+            journalDir: f.journalDir,
+          });
+          assert.equal(res.outcome, "completed");
+          assert.equal(readTerminalRecord(genPath, "completed").status, "ok");
+          assert.equal(readTerminalRecord(completedPath, "completed").status, "ok");
+          assert.equal(
+            readDispatchRecord(dispatchRecordPath(f.journalDir, commonBytes, tBytes)).status,
+            "missing",
+          );
+        } finally {
+          await admission.release(hold);
+        }
+      },
+    );
   },
 );
 
@@ -1155,6 +1236,176 @@ void test(
 );
 
 void test(
+  "r1 blocking #1 (F24): non-UTF-8 peer or unresolvable admin must not turn intact Branch 1 into recovery-required (exit 1)",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const f = makeFixture(t, "sr-r1-b1-");
+    const commonBytes = utf8PathBytes(f.common);
+    const targetBytes = utf8PathBytes(f.topic);
+    const adminBytes = utf8PathBytes(f.admin);
+    const pins = await captureCheckoutPins(targetBytes, adminBytes);
+    assert.equal(pins.ok, true);
+
+    const rec = createDispatchRecord({
+      attemptId: "r1-b1-peer-isolation",
+      commonBytes,
+      canonicalTargetBytes: targetBytes,
+      rawTargetBytes: targetBytes,
+      canonicalAdminBytes: adminBytes,
+      branch: "topic",
+      headOid: f.head,
+      pins: pins.pins,
+    });
+    assert.equal(writeDispatchRecord(f.journalDir, rec).ok, true);
+
+    // Baseline: wt-a (topic) alone with intact Branch 1 dispatch exits 0.
+    const beforeCli = runInventoryCli(f.repo, { XDG_STATE_HOME: f.stateDir });
+    assert.equal(beforeCli.status, 0, beforeCli.stderr || beforeCli.stdout);
+
+    // Add a non-UTF-8 peer worktree so resolveIdentities clears candidate globally.
+    const addPeer = childProcess.spawnSync(
+      "/bin/sh",
+      ["-c", 'git worktree add --detach "$1/peer-$(printf "\\377\\376")"', "sh", f.trees],
+      { cwd: f.repo, env: gitEnv, encoding: "utf8" },
+    );
+    assert.equal(addPeer.status, 0, addPeer.stderr);
+
+    // End-to-end CLI: wt-a must STILL stay exit 0 (never recovery-required -> H).
+    const afterCli = runInventoryCli(f.repo, { XDG_STATE_HOME: f.stateDir });
+    assert.equal(afterCli.status, 0, afterCli.stderr || afterCli.stdout);
+    const afterEnv = JSON.parse(afterCli.stdout) as {
+      ok: boolean;
+      data: { path: string; reason: string }[];
+      error: { code: string } | null;
+    };
+    assert.equal(afterEnv.ok, true);
+    assert.equal(afterEnv.error, null);
+    assert.equal(
+      afterEnv.data.some((row) => row.reason === "recovery-required"),
+      false,
+    );
+
+    // Unresolvable admin (e.g. unreadable .git mode 0000) degrades to fail-safe exit-0 Keep (not recovery-required).
+    const isRoot = (process.geteuid?.() ?? process.getuid?.()) === 0;
+    if (!isRoot) {
+      const gitFile = join(f.topic, ".git");
+      chmodSync(gitFile, 0o000);
+      try {
+        const unreadableCli = runInventoryCli(f.repo, { XDG_STATE_HOME: f.stateDir });
+        assert.equal(unreadableCli.status, 0, unreadableCli.stderr || unreadableCli.stdout);
+        const unreadableEnv = JSON.parse(unreadableCli.stdout) as {
+          ok: boolean;
+          data: { path: string; reason: string }[];
+        };
+        assert.equal(unreadableEnv.ok, true);
+        assert.equal(
+          unreadableEnv.data.some((row) => row.reason === "recovery-required"),
+          false,
+        );
+      } finally {
+        chmodSync(gitFile, 0o600);
+      }
+    }
+  },
+);
+
+void test(
+  "r1 blocking #2 (F27/B13): missing, symlinked, or regular-file admin with new target/.git inodes must hit Branch 4 (not superseded)",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // capability: requires util-linux flock at /usr/bin/flock or /bin/flock.
+    if (resolveFlock() === undefined) {
+      t.skip("util-linux flock unavailable");
+      return;
+    }
+    const f = makeFixture(t, "sr-r1-b2-");
+    const commonBytes = utf8PathBytes(f.common);
+    const admission = createLinuxAdmissionProvider({ lockDir: f.lockDir });
+
+    for (const adminCase of ["enoent", "symlink", "file"] as const) {
+      await t.test(
+        "admin " + adminCase + " stays Branch 4 and retains dispatched-*.json",
+        async () => {
+          const wt = join(f.trees, "wt-admin-" + adminCase);
+          f.git("worktree", "add", "-b", "branch-" + adminCase, wt);
+          const adminPath = realpathSync(
+            execFileSync("git", ["-C", wt, "rev-parse", "--path-format=absolute", "--git-dir"], {
+              env: gitEnv,
+              stdio: ["ignore", "pipe", "pipe"],
+            })
+              .toString()
+              .trim(),
+          );
+          const tBytes = utf8PathBytes(wt);
+          const aBytes = utf8PathBytes(adminPath);
+          const oldPins = await captureCheckoutPins(tBytes, aBytes);
+          assert.equal(oldPins.ok, true);
+
+          const rec = createDispatchRecord({
+            attemptId: "r1-b2-" + adminCase,
+            commonBytes,
+            canonicalTargetBytes: tBytes,
+            rawTargetBytes: tBytes,
+            canonicalAdminBytes: aBytes,
+            branch: "branch-" + adminCase,
+            headOid: f.head,
+            pins: oldPins.pins,
+          });
+          assert.equal(writeDispatchRecord(f.journalDir, rec).ok, true);
+
+          // Replace target dir + .git with new inodes, and corrupt admin according to case.
+          rmSync(wt, { recursive: true, force: true });
+          mkdirSync(wt, { mode: 0o700 });
+          writeFileSync(join(wt, ".git"), "gitdir: " + adminPath + "\n", { mode: 0o600 });
+          rmSync(adminPath, { recursive: true, force: true });
+          if (adminCase === "symlink") {
+            const decoy = join(f.root, "decoy-admin-" + adminCase);
+            mkdirSync(decoy, { mode: 0o700 });
+            symlinkSync(decoy, adminPath);
+          } else if (adminCase === "file") {
+            writeFileSync(adminPath, "not a directory\n", { mode: 0o600 });
+          }
+
+          const hold = await admission.acquire(
+            [pathAdmissionKey(commonBytes, tBytes), adminAdmissionKey(commonBytes, aBytes)],
+            "exclusive",
+            performance.now() + 2000,
+          );
+          assert.ok(hold);
+          try {
+            const res = await reconcileJournalUnderAdmission({
+              repo: f.repo,
+              commonBytes,
+              canonicalTargetBytes: tBytes,
+              registered: true,
+              liveAdminBytes: aBytes,
+              admission,
+              hold,
+              journalDir: f.journalDir,
+            });
+            assert.equal(res.outcome, "recovery-required");
+            assert.equal(res.branch, 4);
+            assert.equal(res.exitCode, 1);
+            // dispatched-*.json MUST be retained, never deleted.
+            assert.equal(
+              readDispatchRecord(dispatchRecordPath(f.journalDir, commonBytes, tBytes)).status,
+              "ok",
+            );
+          } finally {
+            await admission.release(hold);
+          }
+        },
+      );
+    }
+  },
+);
+
+void test(
   "F25: journal lstat runs in a bounded, witnessed helper so a stalled mount cannot hang inventory",
   { skip: process.platform !== "linux" },
   async (t) => {
@@ -1238,6 +1489,115 @@ void test(
     const topicRow = timeoutRows.find((row) => row.path === f.topic);
     assert.ok(topicRow);
     assert.equal(topicRow.reason, "inspection-timeout");
+
+    // 3. r1 follow-up #3 (F25): scanOrphanJournal surfaces canonicalize stalls/timeouts as
+    // inspection-timeout (exit 0) instead of unregistered recovery-required, and honors witness option.
+    const canonTimeoutScan = await scanOrphanJournal({
+      repo: f.repo,
+      commonBytes,
+      registered: [
+        {
+          index: 1,
+          entry: {
+            id: "topic",
+            path: f.topic,
+            raw: f.topic,
+            branch: "topic",
+            head: f.head,
+            primary: false,
+            pathValid: true,
+            valid: true,
+            locked: false,
+            prunable: false,
+          },
+          // Omit canonicalTarget so scanOrphanJournal must canonicalize entry.raw.
+        },
+      ],
+      retry: "R",
+      journalDir: f.journalDir,
+      lockDir: f.lockDir,
+      canonicalizeTarget: () => Promise.reject(new Error("canonicalize timed out")),
+    });
+    assert.equal(canonTimeoutScan.findings.length, 1);
+    const [canonFinding] = canonTimeoutScan.findings;
+    assert.ok(canonFinding !== undefined);
+    assert.equal(canonFinding.kind, "stat-timeout");
+    assert.equal(canonFinding.reason, "inspection-timeout");
+    assert.equal(canonFinding.exitCode, 0);
+
+    // Explicit witness option on scanOrphanJournal blocks canonicalize/lstat when stalled witness is held.
+    const holder2 = await spawnFlockHolder(t, stalledFile, "exclusive");
+    try {
+      const witness2 = createLinuxStallWitness({ witnessDir: f.witnessDir });
+      let canonCalled = false;
+      let lstatCalled = false;
+      const stalledScan = await scanOrphanJournal({
+        repo: f.repo,
+        commonBytes,
+        registered: [
+          {
+            index: 1,
+            entry: {
+              id: "topic",
+              path: f.topic,
+              raw: f.topic,
+              branch: "topic",
+              head: f.head,
+              primary: false,
+              pathValid: true,
+              valid: true,
+              locked: false,
+              prunable: false,
+            },
+          },
+        ],
+        retry: "R",
+        journalDir: f.journalDir,
+        lockDir: f.lockDir,
+        witness: witness2,
+        canonicalizeTarget: () => {
+          canonCalled = true;
+          return Promise.resolve({ ok: true, canonical: targetBytes, existed: true });
+        },
+        lstatBatch: () => {
+          lstatCalled = true;
+          return Promise.resolve([]);
+        },
+      });
+      assert.equal(holder2.alive(), true);
+      assert.equal(canonCalled, false);
+      assert.equal(lstatCalled, false);
+      assert.equal(stalledScan.findings.length, 1);
+      const [stalledFinding] = stalledScan.findings;
+      assert.ok(stalledFinding !== undefined);
+      assert.equal(stalledFinding.kind, "stat-timeout");
+      assert.equal(stalledFinding.reason, "inspection-timeout");
+      assert.equal(stalledFinding.exitCode, 0);
+    } finally {
+      await holder2.stop();
+    }
+
+    // 4. Missing flock degrades probeAdmissionHeld to "unknown" while intact Branch 1 stays exit 0.
+    const noFlockProbe = await probeAdmissionHeld(
+      [pathAdmissionKey(commonBytes, targetBytes), adminAdmissionKey(commonBytes, adminBytes)],
+      { lockDir: f.lockDir, flock: null },
+    );
+    assert.equal(noFlockProbe, "unknown");
+    const noFlockRows = await inventory({
+      repo: f.repo,
+      cwd: f.repo,
+      ownership: "none",
+      refs: [],
+      patterns: [],
+      defaultBranch: "main",
+      journalDir: f.journalDir,
+      lockDir: f.lockDir,
+      admissionProbe: (keys) => probeAdmissionHeld(keys, { lockDir: f.lockDir, flock: null }),
+    });
+    assert.equal(
+      noFlockRows.some((row) => row.reason === "recovery-required"),
+      false,
+    );
   },
 );
 

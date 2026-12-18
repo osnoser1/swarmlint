@@ -63,14 +63,15 @@ export function hexToPathBytes(hex: string): Buffer | undefined {
   return Buffer.from(hex, "hex");
 }
 
-// Match registrations.ts display encoding: lossless UTF-8 or "bytes:<hex>".
+// Match registrations.ts display encoding: lossless control-free UTF-8 or "bytes:<hex>".
 export function displayPathBytes(rawBytes: Buffer): {
   readonly valid: boolean;
   readonly display: string;
 } {
   try {
     const decoded = utf8.decode(rawBytes);
-    if (Buffer.from(decoded, "utf8").equals(rawBytes)) return { valid: true, display: decoded };
+    if (Buffer.from(decoded, "utf8").equals(rawBytes) && !/[\p{Cc}]/u.test(decoded))
+      return { valid: true, display: decoded };
   } catch {
     // Non-UTF-8 bytes fall back to bytes:<hex>.
   }
@@ -185,6 +186,10 @@ export interface RecoveryCommandOptions {
   readonly targetUtf8Valid?: boolean;
   readonly problem?: JournalFileProblem;
   readonly configuredH?: string;
+  // Set false when no journal file exists on disk (e.g. missingAdmin without
+  // an unresolved dispatch record) so H never cats a nonexistent path.
+  readonly journalExists?: boolean;
+  readonly repoPath?: string;
 }
 
 // F26 + B12: built-in recovery-inspection command H.
@@ -195,6 +200,24 @@ export function builtInRecoveryCommand(options: RecoveryCommandOptions): string 
   const configured = options.configuredH?.trim();
   if (configured !== undefined && configured !== "" && !hasUserinfo(configured)) return configured;
   const guide = builtInRecoveryGuide[options.branch];
+  const hasSafeTarget =
+    options.targetPath !== undefined &&
+    options.targetPath !== "" &&
+    options.targetUtf8Valid !== false &&
+    !hasUserinfo(options.targetPath);
+  if (options.journalExists === false) {
+    const list =
+      options.repoPath !== undefined && options.repoPath !== "" && !hasUserinfo(options.repoPath)
+        ? "git -C " + shellQuote(options.repoPath) + " worktree list --verbose"
+        : undefined;
+    const base = hasSafeTarget
+      ? "ls -la " +
+        shellQuote(options.targetPath as string) +
+        (list === undefined ? "" : "; " + list)
+      : (list ?? "ls -la " + shellQuote(options.journalPath));
+    const command = base + " # " + guide;
+    return hasUserinfo(command) ? "swarmready help worktree" : command;
+  }
   const unsafeToCat =
     options.problem === "symlink" ||
     options.problem === "not-regular" ||
@@ -205,13 +228,12 @@ export function builtInRecoveryCommand(options: RecoveryCommandOptions): string 
   let base: string;
   if (unsafeToCat) {
     base = "ls -la " + shellQuote(options.journalPath);
-  } else if (
-    options.targetPath !== undefined &&
-    options.targetPath !== "" &&
-    options.targetUtf8Valid !== false &&
-    !hasUserinfo(options.targetPath)
-  ) {
-    base = "ls -la " + shellQuote(options.targetPath) + "; cat " + shellQuote(options.journalPath);
+  } else if (hasSafeTarget) {
+    base =
+      "ls -la " +
+      shellQuote(options.targetPath as string) +
+      "; cat " +
+      shellQuote(options.journalPath);
   } else {
     base = "ls -la " + shellQuote(options.journalPath) + "; cat " + shellQuote(options.journalPath);
   }
@@ -334,7 +356,7 @@ function validateCommonFields(
   if (!validPathHex(raw.canonicalTargetHex)) return false;
   if (!validPathHex(raw.rawTargetHex)) return false;
   if (!validPathHex(raw.canonicalAdminHex)) return false;
-  if (typeof raw.targetDisplay !== "string" || raw.targetDisplay.length === 0) return false;
+  if (!isControlFreeNonEmpty(raw.targetDisplay)) return false;
   if (raw.branch !== null && (typeof raw.branch !== "string" || raw.branch.includes("\0")))
     return false;
   if (typeof raw.headOid !== "string" || !headOidPattern.test(raw.headOid)) return false;
@@ -876,24 +898,17 @@ export function commitTerminalRecord(
     detail,
   };
   const targetHash = hashPathBytes(targetBytes);
-  const filename = status + "-" + targetHash + ".json";
-  const written = writeJournalFile(
-    dirCheck.canonical,
-    filename,
-    JSON.stringify(terminal, null, 2) + "\n",
-    options.dirCheck,
-  );
-  if (!written.ok) return written;
+  const payload = JSON.stringify(terminal, null, 2) + "\n";
+  // Write completed-gen-* BEFORE completed-* so a crash between the two writes
+  // leaves dispatched-*.json unresolved and retry finishes both files cleanly.
   if (status === "completed" && dispatch.generation !== undefined) {
     const genFile = "completed-gen-" + hashPathBytes(utf8PathBytes(dispatch.generation)) + ".json";
-    const genWritten = writeJournalFile(
-      dirCheck.canonical,
-      genFile,
-      JSON.stringify(terminal, null, 2) + "\n",
-      options.dirCheck,
-    );
+    const genWritten = writeJournalFile(dirCheck.canonical, genFile, payload, options.dirCheck);
     if (!genWritten.ok) return genWritten;
   }
+  const filename = status + "-" + targetHash + ".json";
+  const written = writeJournalFile(dirCheck.canonical, filename, payload, options.dirCheck);
+  if (!written.ok) return written;
   const dispatchFile = join(dirCheck.canonical, "dispatched-" + targetHash + ".json");
   const removed = removeDispatchFile(dispatchFile, dirCheck.canonical, options.dirCheck);
   if (!removed.ok) return removed;
