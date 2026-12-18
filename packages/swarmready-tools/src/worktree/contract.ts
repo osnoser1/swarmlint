@@ -35,6 +35,9 @@ const retireExits: Readonly<Record<string, 0 | 1>> = {
   "retire-unavailable": 1,
 };
 
+// The reasons that report a completed retirement rather than a Keep.
+const successReasons: readonly string[] = ["already-retired", "retired"];
+
 // Inventory lists an unresolved removal with recovery-required, so it is an
 // inventory reason too. Both commands exit 1 for it.
 const sharedExits: Readonly<Record<string, 0 | 1>> = { "recovery-required": 1 };
@@ -69,6 +72,7 @@ export interface Contract {
   exit: {
     byReason: Record<string, 0 | 1>;
     afterMutation: 1;
+    success: readonly string[];
     aggregate: "max";
     errorCode: string;
     errors: Readonly<Record<string, 1 | 2>>;
@@ -91,6 +95,7 @@ export function contract(): Contract {
     exit: {
       byReason,
       afterMutation: 1,
+      success: successReasons,
       aggregate: "max",
       errorCode: actionRequired,
       errors: errorExits,
@@ -100,9 +105,10 @@ export function contract(): Contract {
 
 // Exit code of one row. Any Keep after the candidate's first mutation
 // (resource release, evidence discard or removal) exits 1: the checkout may
-// no longer be in its inspected state. An unknown reason exits 1.
+// no longer be in its inspected state. A completed retirement is not a Keep
+// and exits 0 although it mutated. An unknown reason exits 1.
 export function reasonExit(reason: string, mutated = false): 0 | 1 {
-  if (mutated) return 1;
+  if (mutated && !successReasons.includes(reason)) return 1;
   if (Object.hasOwn(sharedExits, reason)) return sharedExits[reason] ?? 1;
   if (Object.hasOwn(retireExits, reason)) return retireExits[reason] ?? 1;
   return gateReasons().includes(reason) ? 0 : 1;

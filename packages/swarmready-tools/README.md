@@ -165,7 +165,8 @@ rows. Exit 1 sets `error.code` to `WORKTREE_ACTION_REQUIRED` and
 `error.nextAction` to the first such row's `next`, with the rows still in
 `data`. Gate keeps exit 0. Inventory exits 1 only when it lists a
 `recovery-required` row. Any retire keep after a mutation, such as a
-resource release, exits 1, whatever its reason. Invalid flags and flag
+resource release, exits 1, whatever its reason. The reasons in `exit.success`
+report a completed retirement, not a keep, and exit 0. Invalid flags and flag
 combinations exit 2 with `WORKTREE_USAGE` and no rows. `exit.errors` lists every
 error code and its exit code. Warnings, such as `advisory-unavailable`, never
 change a verdict or the exit code.

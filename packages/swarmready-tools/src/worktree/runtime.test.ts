@@ -8,6 +8,7 @@ import { nodeProgram, programPath } from "./git-program.ts";
 import {
   describeRuntime,
   runtimeProbe,
+  runtimeSentinel,
   supportedRuntime,
   currentRuntime,
   type RuntimeFacts,
@@ -39,6 +40,24 @@ const cases: [string, RuntimeFacts, boolean, string][] = [
     "Deno 2.5.0",
   ],
   ["the native build", node("26.15.0", "scriptc"), false, "the native build"],
+  ["a release candidate", node("26.0.0-rc.1"), true, "Node.js 26.0.0-rc.1"],
+  // Only a plain digit version counts. Each of these parsed as supported once.
+  ...["23.abc", "Infinity.0", "1e2.0", "0x17.0", " 23 .0", "22.Infinity", "22.17.garbage"].map(
+    (version): [string, RuntimeFacts, boolean, string] => [
+      "malformed " + JSON.stringify(version),
+      node(version),
+      false,
+      "Node.js " + version,
+    ],
+  ),
+  ...["23", "23.0", "22.17", "+23.0.0", "023x.0.0", "23.0.0 "].map(
+    (version): [string, RuntimeFacts, boolean, string] => [
+      "malformed " + JSON.stringify(version),
+      node(version),
+      false,
+      "Node.js " + version,
+    ],
+  ),
 ];
 
 // Run the launcher's probe text against a stand-in process object.
@@ -48,16 +67,14 @@ function probe(facts: RuntimeFacts): { status: number; output: string } {
     argv: [facts.argv0],
     versions: facts.versions,
     stdout: { write: (text: string) => (output += text) },
-    exit: (status: number) => {
-      throw { status };
+    exitCode: undefined as number | undefined,
+    exit: () => {
+      throw new Error("The probe must set exitCode so its output reaches a pipe.");
     },
   };
-  try {
-    runInNewContext(runtimeProbe, { process: fake, String, Number });
-  } catch (error) {
-    return { status: (error as { status: number }).status, output };
-  }
-  throw new Error("The probe did not exit.");
+  runInNewContext(runtimeProbe, { process: fake, String, Number });
+  if (fake.exitCode === undefined) throw new Error("The probe set no exit code.");
+  return { status: fake.exitCode, output };
 }
 
 void test("one runtime predicate accepts Node.js 22.17.0 or later only", () => {
@@ -66,22 +83,36 @@ void test("one runtime predicate accepts Node.js 22.17.0 or later only", () => {
     assert.equal(describeRuntime(facts), description, name);
     const result = probe(facts);
     assert.equal(result.status, supported ? 0 : 1, name);
-    assert.equal(result.output, supported ? "" : description, name);
+    assert.equal(result.output, supported ? runtimeSentinel : description, name);
   }
 });
 
 void test("the launcher runs the exact shared probe", () => {
   const launcher = readFileSync(join(import.meta.dirname, "../../npm/bin/swarmready"), "utf8");
   assert.ok(!runtimeProbe.includes("'"), "The probe must fit in single quotes.");
+  // A shim that echoes the probe must never print the sentinel.
+  assert.ok(!runtimeProbe.includes(runtimeSentinel));
+  assert.ok(launcher.includes('[ "$found" = ' + runtimeSentinel + " ]"));
   assert.ok(
     launcher.includes("probe='" + runtimeProbe + "'"),
     "Copy runtimeProbe into npm/bin/swarmready.",
   );
 });
 
-void test("nodeProgram uses the shared predicate", () => {
+void test("nodeProgram uses the shared predicate", (t) => {
   assert.equal(supportedRuntime(currentRuntime()), true);
   const program = nodeProgram();
   assert.ok(program !== undefined);
   assert.equal(programPath(program), process.execPath);
+  // A real Node.js named nodejs passes: no basename check on execPath.
+  const real = process.execPath;
+  t.after(() => {
+    process.execPath = real;
+  });
+  for (const name of ["/usr/bin/nodejs", "/opt/node-26/bin/node26"]) {
+    process.execPath = name;
+    const renamed = nodeProgram();
+    assert.ok(renamed !== undefined, name);
+    assert.equal(programPath(renamed), name);
+  }
 });

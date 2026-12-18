@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { childProcess } from "../test/worktree-process.ts";
+import { runtimeProbe, runtimeSentinel } from "./runtime.ts";
 
 const cliPath = join(import.meta.dirname, "../cli.ts");
 const { spawnSync } = childProcess;
@@ -123,4 +124,16 @@ void test("runtime-unsupported names the script and its next command advances", 
   });
   assert.equal(advanced.status, 1, advanced.stderr);
   assert.equal(parse(advanced.stdout).data[0]?.reason, "retire-unavailable");
+});
+
+void test("a real Node.js prints the probe sentinel through a pipe", () => {
+  const result = spawnSync(process.execPath, ["-e", runtimeProbe], { env, encoding: "utf8" });
+  assert.deepEqual([result.status, result.stdout], [0, runtimeSentinel]);
+  // Bun behind a node name prints its version and exits 1 instead.
+  const bun = spawnSync(
+    process.execPath,
+    ["--import", new URL("../test/bun-runtime.ts", import.meta.url).href, "-e", runtimeProbe],
+    { env, encoding: "utf8" },
+  );
+  assert.deepEqual([bun.status, bun.stdout], [1, "Bun 1.4.3"]);
 });

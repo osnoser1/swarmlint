@@ -118,3 +118,22 @@ void test("retire flag errors exit 2 after the platform and runtime checks", () 
   ])
     assert.throws(() => retire(args, true, linuxNode), { code: "WORKTREE_USAGE" }, args.join(" "));
 });
+
+void test("the repository is found after boolean flags and never after --", () => {
+  const darwin = { ...linuxNode, platform: "darwin" as const };
+  for (const args of [
+    ["--apply", "--repo-dir", "/repo a"],
+    ["--apply", "--path", "/x", "--repo-dir", "/repo a", "--repo-dir", "/other"],
+    ["--mode", "auto", "--dry", "--repo-dir", "/repo a"],
+  ])
+    assert.equal(retire(args, true, darwin).next, inventoryNext, args.join(" "));
+  for (const args of [
+    ["--", "--repo-dir", "/repo a"],
+    ["--apply", "--repo-dir", "--json"],
+  ])
+    assert.equal(
+      retire(args, true, darwin).next,
+      "swarmready worktree inventory --repo-dir /work --json",
+      args.join(" "),
+    );
+});

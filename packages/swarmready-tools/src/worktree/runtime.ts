@@ -20,9 +20,14 @@ export function currentRuntime(): RuntimeFacts {
   };
 }
 
+// Only a plain release version counts, such as 22.17.0 or 26.0.0-rc.1.
+const versionPattern = /^(\d+)\.(\d+)\.\d+(?:[-+][\w.-]*)?$/u;
+
 export function supportedRuntime(facts: RuntimeFacts = currentRuntime()): boolean {
   const { argv0, versions } = facts;
-  const [major = NaN, minor = NaN] = String(versions.node).split(".").map(Number);
+  const match = versionPattern.exec(String(versions.node));
+  const major = Number(match?.[1] ?? NaN),
+    minor = Number(match?.[2] ?? NaN);
   return (
     argv0 !== "scriptc" &&
     versions.bun === undefined &&
@@ -40,13 +45,21 @@ export function describeRuntime(facts: RuntimeFacts = currentRuntime()): string 
   return "Node.js " + String(versions.node);
 }
 
-// The launcher runs this text with `node -e`. It exits 0 when the predicate
-// passes, and otherwise prints describeRuntime() and exits 1. The launcher
-// test asserts the launcher carries this exact text and that it agrees with
-// supportedRuntime() and describeRuntime().
+// What the probe prints when the predicate passes. Only evaluated JavaScript
+// prints it: the probe text holds 22*17, never the product, so a shim that
+// exits 0 or echoes its arguments cannot match.
+export const runtimeSentinel = "swarmready-node-374";
+
+// The launcher runs this text with `node -e`. When the predicate passes it
+// prints runtimeSentinel and exits 0; otherwise it prints describeRuntime()
+// and exits 1. It sets exitCode instead of calling exit, so the output
+// reaches a pipe on every platform. The launcher test asserts the launcher
+// carries this exact text and that it agrees with supportedRuntime() and
+// describeRuntime().
 export const runtimeProbe =
-  'const v=process.versions,[a,b]=String(v.node).split(".").map(Number),' +
+  "const v=process.versions,m=/^(\\d+)\\.(\\d+)\\.\\d+(?:[-+][\\w.-]*)?$/u.exec(String(v.node))," +
+  "a=Number(m?m[1]:NaN),b=Number(m?m[2]:NaN)," +
   'ok=process.argv[0]!=="scriptc"&&v.bun===undefined&&v.deno===undefined&&(a>22||a===22&&b>=17);' +
-  'if(!ok)process.stdout.write(process.argv[0]==="scriptc"?"the native build":' +
+  'process.stdout.write(ok?"swarmready-node-"+22*17:process.argv[0]==="scriptc"?"the native build":' +
   'v.bun!==undefined?"Bun "+v.bun:v.deno!==undefined?"Deno "+v.deno:"Node.js "+v.node);' +
-  "process.exit(ok?0:1)";
+  "process.exitCode=ok?0:1";

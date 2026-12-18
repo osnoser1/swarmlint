@@ -26,16 +26,22 @@ fi
 
 # worktree retire runs only under Node.js (see src/worktree/runtime.ts). Mirror
 # main.ts: drop every --json, serve help natively, and route only when the
-# first two arguments are worktree retire and no --help follows.
+# first two arguments are worktree retire and no argument is exactly --help.
 retire=
 n=0
 for arg do
-  case $arg in --json) continue ;; esac
+  case $arg in
+    --json) continue ;;
+    --help)
+      retire=
+      break
+      ;;
+  esac
   n=$((n + 1))
   case $n:$arg in
     1:worktree) ;;
     2:retire) retire=1 ;;
-    1:* | 2:* | *:--help)
+    1:* | 2:*)
       retire=
       break
       ;;
@@ -43,13 +49,21 @@ for arg do
 done
 if [ -n "$retire" ]; then
   # The same predicate as supportedRuntime(): Node.js 22.17.0 or later, not
-  # the native build, Bun or Deno. It prints the runtime it rejects.
-  probe='const v=process.versions,[a,b]=String(v.node).split(".").map(Number),ok=process.argv[0]!=="scriptc"&&v.bun===undefined&&v.deno===undefined&&(a>22||a===22&&b>=17);if(!ok)process.stdout.write(process.argv[0]==="scriptc"?"the native build":v.bun!==undefined?"Bun "+v.bun:v.deno!==undefined?"Deno "+v.deno:"Node.js "+v.node);process.exit(ok?0:1)'
+  # the native build, Bun or Deno. Only real JavaScript prints the sentinel;
+  # anything else fails closed. On failure it prints the runtime it rejects.
+  probe='const v=process.versions,m=/^(\d+)\.(\d+)\.\d+(?:[-+][\w.-]*)?$/u.exec(String(v.node)),a=Number(m?m[1]:NaN),b=Number(m?m[2]:NaN),ok=process.argv[0]!=="scriptc"&&v.bun===undefined&&v.deno===undefined&&(a>22||a===22&&b>=17);process.stdout.write(ok?"swarmready-node-"+22*17:process.argv[0]==="scriptc"?"the native build":v.bun!==undefined?"Bun "+v.bun:v.deno!==undefined?"Deno "+v.deno:"Node.js "+v.node);process.exitCode=ok?0:1'
   node=
   found=
   if node=$(command -v node); then
-    if found=$("$node" -e "$probe" 2>/dev/null); then exec "$node" "$root/dist/cli.js" "$@"; fi
-    found="${found:-an unrecognized runtime} at $node"
+    # exec would read a leading dash as an option, and dash has no exec --.
+    case $node in -*) node=./$node ;; esac
+    found=$("$node" -e "$probe" 2>/dev/null) || :
+    if [ "$found" = swarmready-node-374 ]; then exec "$node" "$root/dist/cli.js" "$@"; fi
+    case $found in
+      'the native build' | 'Bun '* | 'Deno '* | 'Node.js '*) ;;
+      *) found='an unrecognized runtime' ;;
+    esac
+    found="$found at $node"
   fi
   # Never fall back to Bun. The native build reports runtime-unsupported
   # with this package root in its next command.
