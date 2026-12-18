@@ -102,7 +102,60 @@ type Verdict = Pick<Registration, "id" | "path" | "branch" | "head"> & {
   verdict: "keep";
   reason: string;
   next: string;
+  secondary?: Failure;
 };
+
+// #584: when an incomplete process scan (with no nested-mount and no scan
+// failure) kept a checkout, also inspect the working-tree gates (60..89) so
+// inventory exposes the first actionable working-tree reason without altering
+// the Keep verdict or running tree I/O before nested-mount.
+async function secondaryWorkingTreeReasons(
+  contexts: Context[],
+  decisions: Map<Context, GateVerdict>,
+): Promise<Map<Context, Failure>> {
+  const secondary = new Map<Context, Failure>();
+  let remaining = contexts.filter((context) => {
+    const decision = decisions.get(context);
+    return (
+      decision?.verdict === "keep" &&
+      decision.reason === "unknown-checkout-process" &&
+      context.processScanAllowsSecondary === true &&
+      context.target !== undefined &&
+      context.admin !== undefined
+    );
+  });
+  if (remaining.length === 0) return secondary;
+  const treeGates = gates.filter((gate) => gate.order >= 60 && gate.order < 90);
+  for (const gate of treeGates) {
+    if (remaining.length === 0) break;
+    const pass: Pass = { candidates: remaining };
+    for (let i = 0; i < remaining.length; i += 5) {
+      const group = remaining.slice(i, i + 5);
+      await Promise.all(
+        group.map(async (context) => {
+          try {
+            const failure = await gate.check(context, pass);
+            if (failure !== undefined)
+              secondary.set(context, {
+                reason: failure.reason,
+                next: hasUserinfo(failure.next) ? "swarmready help worktree" : failure.next,
+              });
+          } catch (error) {
+            secondary.set(context, {
+              reason:
+                error instanceof StalledWitnessError
+                  ? "inspection-timeout"
+                  : "inspection-incomplete",
+              next: hasUserinfo(context.retry) ? "swarmready help worktree" : context.retry,
+            });
+          }
+        }),
+      );
+    }
+    remaining = remaining.filter((context) => !secondary.has(context));
+  }
+  return secondary;
+}
 
 export async function inventory(options: Options, runner?: GitInspection): Promise<Verdict[]> {
   const witness = options.stallWitness ?? inventoryStallWitness();
@@ -209,12 +262,14 @@ async function inspectInventoryBody(
         retry: effectiveRetry,
       }));
       const decisions = await gateVerdicts(contexts);
-      const rows: Verdict[] = contexts.map((context) => {
+      const secondaryReasons = await secondaryWorkingTreeReasons(contexts, decisions);
+      const rows: Verdict[] = contexts.map((context): Verdict => {
         const { id, path, head, branch } = context.entry;
         const decision = decisions.get(context);
         const failure = decision?.verdict === "keep" ? decision : undefined;
         const next = failure?.next ?? "swarmready worktree contract --json";
-        return {
+        const secondary = secondaryReasons.get(context);
+        const row: Verdict = {
           id,
           path,
           head,
@@ -224,6 +279,8 @@ async function inspectInventoryBody(
           reason: failure?.reason ?? "inspection-incomplete",
           next: hasUserinfo(next) ? "swarmready help worktree" : next,
         };
+        if (secondary !== undefined) row.secondary = secondary;
+        return row;
       });
       const safeEffectiveRetry = hasUserinfo(effectiveRetry)
         ? "swarmready help worktree"
@@ -321,7 +378,7 @@ async function inspectInventoryBody(
     });
   } catch (error) {
     if (error instanceof StalledWitnessError)
-      return entries.map(({ id, path, head, branch }) => ({
+      return entries.map(({ id, path, head, branch }): Verdict => ({
         id,
         path,
         head,

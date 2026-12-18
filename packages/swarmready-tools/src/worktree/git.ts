@@ -103,17 +103,19 @@ export function inspectGit(
   cwd: string,
   args: string[],
   ceiling?: string,
+  timeoutMs = inspectionTimeout,
 ): Promise<Buffer> {
-  return inspectGitInput(program, cwd, args, "", ceiling);
+  return inspectGitInput(program, cwd, args, "", ceiling, timeoutMs);
 }
 export function inspectGitInput(
   program: GitProgram,
   cwd: string,
   args: string[],
-  input: string,
+  input: string | Buffer,
   ceiling?: string,
+  timeoutMs = inspectionTimeout,
 ): Promise<Buffer> {
-  return readGit(program, cwd, args, input, false, ceiling);
+  return readGit(program, cwd, args, input, false, ceiling, timeoutMs);
 }
 
 export async function discoverGit(
@@ -203,19 +205,28 @@ async function readGit(
   program: GitProgram,
   cwd: string,
   args: string[],
-  input: string,
+  input: string | Buffer,
   transport: boolean,
   ceiling?: string,
+  timeoutMs = inspectionTimeout,
 ) {
   gitProgramPath(program);
+  const inputBuffer =
+    typeof input === "string"
+      ? input.length > 0
+        ? Buffer.from(input)
+        : undefined
+      : input.length > 0
+        ? input
+        : undefined;
   return run(
     program,
     [...settings, ...checkoutSettings, ...args],
-    inspectionTimeout,
+    timeoutMs,
     environment(transport, ceiling),
     cwd,
     {
-      ...(input ? { input: Buffer.from(input) } : {}),
+      ...(inputBuffer === undefined ? {} : { input: inputBuffer }),
       rejectStderr: args.includes("--ignored"),
     },
   );
@@ -1175,4 +1186,125 @@ export function launchObserver(
   const pid = child.pid;
   if (pid !== undefined && pid > 1) groups.add(pid);
   return { child, stop: () => pid !== undefined && killGroup(pid, output !== "pipe") };
+}
+
+export type PeerGitEntry =
+  | {
+      readonly status: "file";
+      readonly dev: string;
+      readonly ino: string;
+      readonly size: number;
+      readonly mode: number;
+      readonly contentHex: string;
+    }
+  | {
+      readonly status: "dir" | "symlink" | "other";
+      readonly dev: string;
+      readonly ino: string;
+      readonly mode: number;
+    }
+  | { readonly status: "missing" }
+  | { readonly status: "error"; readonly code: string };
+
+const peerGitSnapshotWorker = String.raw`"use strict";
+const { closeSync, constants, fstatSync, lstatSync, openSync, readSync } = require("node:fs");
+const results = process.argv.slice(1).map((hex) => {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(hex))
+    throw new Error("Invalid hex path");
+  const raw = Buffer.from(hex, "hex");
+  const gitEntry =
+    raw.length === 1 && raw[0] === 0x2f
+      ? Buffer.from("/.git")
+      : Buffer.concat([raw, Buffer.from("/.git")]);
+  let st;
+  try {
+    st = lstatSync(gitEntry, { bigint: true });
+  } catch (error) {
+    const code = (error && error.code) || "UNKNOWN";
+    if (code === "ENOENT") return { status: "missing" };
+    return { status: "error", code: String(code) };
+  }
+  if (!st.isFile()) {
+    const status = st.isDirectory() ? "dir" : st.isSymbolicLink() ? "symlink" : "other";
+    return { status, dev: String(st.dev), ino: String(st.ino), mode: Number(st.mode) };
+  }
+  if (st.size > 1048576n) return { status: "error", code: "EFBIG" };
+  let fd;
+  try {
+    fd = openSync(gitEntry, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== st.dev || opened.ino !== st.ino || opened.size > 1048576n)
+      return { status: "error", code: "EAGAIN" };
+    const size = Number(opened.size);
+    const buf = Buffer.alloc(size + 1);
+    let len = 0;
+    for (;;) {
+      const n = readSync(fd, buf, len, buf.length - len, null);
+      if (n === 0) break;
+      len += n;
+      if (len > size) return { status: "error", code: "EAGAIN" };
+    }
+    return {
+      status: "file",
+      dev: String(opened.dev),
+      ino: String(opened.ino),
+      size: len,
+      mode: Number(opened.mode),
+      contentHex: buf.subarray(0, len).toString("hex"),
+    };
+  } catch (error) {
+    return { status: "error", code: String((error && error.code) || "UNKNOWN") };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+});
+process.stdout.write(JSON.stringify(results));
+`;
+
+function isPeerGitEntry(value: unknown): value is PeerGitEntry {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  if (item.status === "missing") return true;
+  if (item.status === "error") return typeof item.code === "string";
+  if (item.status === "dir" || item.status === "symlink" || item.status === "other")
+    return (
+      typeof item.dev === "string" && typeof item.ino === "string" && typeof item.mode === "number"
+    );
+  return (
+    item.status === "file" &&
+    typeof item.dev === "string" &&
+    typeof item.ino === "string" &&
+    typeof item.size === "number" &&
+    typeof item.mode === "number" &&
+    typeof item.contentHex === "string" &&
+    item.contentHex.length % 2 === 0 &&
+    /^[0-9a-f]*$/u.test(item.contentHex)
+  );
+}
+
+// O9 + F5: capture lstat + raw .git bytes of every peer registration in one
+// bounded, witnessed Node helper for Step 5 baseline and Step 6.3 swap check.
+export async function peerGitSnapshot(
+  rawPaths: readonly Buffer[],
+  timeoutMs = inspectionTimeout,
+): Promise<PeerGitEntry[]> {
+  if (rawPaths.length === 0) return [];
+  const node = nodeProgram();
+  if (node === undefined) throw new Error("Peer .git snapshot requires Node.js");
+  const hexPaths = rawPaths.map((p) => p.toString("hex"));
+  const raw = new TextDecoder("utf8", { fatal: true }).decode(
+    await superviseNode(node, peerGitSnapshotWorker, hexPaths, timeoutMs),
+  );
+  const parsed: unknown = JSON.parse(raw);
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length !== rawPaths.length ||
+    !parsed.every((item) => isPeerGitEntry(item))
+  )
+    throw new Error("Incomplete peer .git snapshot");
+  return parsed;
 }

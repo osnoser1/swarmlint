@@ -1,10 +1,12 @@
 import { shellQuote } from "../../shared/output.ts";
 import type { Gate } from "../gate.ts";
+import { nestedMountNext } from "../mounts.ts";
 
 export const gate: Gate = {
   order: 55,
   reasons: ["container-mount", "nested-mount", "checkout-process", "unknown-checkout-process"],
-  async check({ entry, target, admin, processes, options }, pass) {
+  async check(context, pass) {
+    const { entry, target, admin, processes, options } = context;
     const view = await processes(
       pass.candidates.map(({ target, admin }) => ({ target, admin })),
       options.processAllowlist,
@@ -18,23 +20,30 @@ export const gate: Gate = {
         if (result.nested !== undefined)
           return {
             reason: "nested-mount",
-            next: "findmnt --target " + shellQuote(Buffer.from(result.nested, "latin1").toString()),
+            next: nestedMountNext(result.nested),
           };
         if (result.container === true)
           return { reason: "container-mount", next: "docker ps && podman ps" };
         if (result.active) return { reason: "checkout-process", next };
-        if (result.uncertain !== undefined)
+        if (result.uncertain !== undefined) {
+          context.processScanAllowsSecondary = true;
           return {
             reason: "unknown-checkout-process",
             next: next + " # " + JSON.stringify(result.uncertain),
           };
+        }
         if (view.partial === false) return undefined;
+        context.processScanAllowsSecondary = true;
         return { reason: "unknown-checkout-process", next };
       } catch {
         return { reason: "unknown-checkout-process", next };
       }
     } else if (view.paths.some((path) => path === target || path.startsWith(target + "/")))
       return { reason: "checkout-process", next };
-    return view.complete ? undefined : { reason: "unknown-checkout-process", next };
+    if (view.complete) return undefined;
+    // Allow secondary working-tree reason only when mountinfo did not fail
+    // (for example macOS or an incomplete non-nested process view, #584).
+    context.processScanAllowsSecondary = true;
+    return { reason: "unknown-checkout-process", next };
   },
 };

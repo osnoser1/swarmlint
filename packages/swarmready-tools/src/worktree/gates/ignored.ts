@@ -57,7 +57,7 @@ export async function inspectIgnored(
   for (const pattern of policy.disposable ?? []) {
     if (!validDisposable(pattern)) {
       const error = disposableError(pattern);
-      return { ...failure, next: error.message + " " + error.nextAction };
+      return { reason: "ignored-inspection-failed", next: error.message + " " + error.nextAction };
     }
   }
   const root = target;
@@ -85,7 +85,7 @@ export async function inspectIgnored(
           if (name.includes("\uFFFD")) return failure;
           if (name === ".git")
             return {
-              ...failure,
+              reason: "ignored-inspection-failed",
               next: "git -C " + shellQuote(full) + " rev-parse --absolute-git-dir",
             };
           const block = await visit(prefix + name, child.isDirectory());
