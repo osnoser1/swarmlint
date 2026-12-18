@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { checkProgramImports } from "./lint-checks/worktree-program.ts";
+import { checkProgramImports, runWorktreeProgramCli } from "./lint-checks/worktree-program.ts";
 
 const probe = "worktree/probe.ts";
 for (const [name, source] of Object.entries({
@@ -611,6 +614,215 @@ for (const [name, files] of [
 ] as const) {
   void test("#586 rejects selection bypass via " + name, () => {
     const errors = checkProgramImports(new Map(files));
+    assert.ok(errors.length > 0, name + " unexpectedly passed");
+  });
+}
+
+// Review r1 item 1: CLI entry handles unreadable files, dangling symlinks,
+// non-UTF-8 file names, and empty files without crashing with a stack trace.
+function runLintCli(srcDir: string) {
+  const lines: string[] = [];
+  const status = runWorktreeProgramCli(["--src", srcDir], (line) => {
+    lines.push(line);
+  });
+  return { status, stderr: lines.join("\n") };
+}
+
+void test("CLI reports unreadable file with one actionable line and exits non-zero", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wt-lint-eacces-"));
+  const file = join(dir, "worktree", "secret.ts");
+  try {
+    mkdirSync(join(dir, "worktree"), { recursive: true });
+    writeFileSync(file, "export const ok = 1;\n");
+    chmodSync(file, 0o000);
+    const result = runLintCli(dir);
+    assert.notEqual(result.status, 0);
+    const lines = result.stderr.trim().split("\n").filter(Boolean);
+    assert.equal(lines.length, 1, result.stderr);
+    assert.match(lines[0] ?? "", /worktree\/secret\.ts/u);
+    assert.match(lines[0] ?? "", /EACCES|permission/iu);
+    assert.doesNotMatch(result.stderr, /^\s+at /mu);
+  } finally {
+    try {
+      chmodSync(file, 0o600);
+    } catch {
+      // ignore cleanup chmod error
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("CLI reports dangling symlink with one actionable line and exits non-zero", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wt-lint-dangling-"));
+  try {
+    mkdirSync(join(dir, "worktree"), { recursive: true });
+    symlinkSync("./does-not-exist.ts", join(dir, "worktree", "dangling.ts"));
+    const result = runLintCli(dir);
+    assert.notEqual(result.status, 0);
+    const lines = result.stderr.trim().split("\n").filter(Boolean);
+    assert.equal(lines.length, 1, result.stderr);
+    assert.match(lines[0] ?? "", /worktree\/dangling\.ts/u);
+    assert.match(lines[0] ?? "", /ENOENT|symlink/iu);
+    assert.doesNotMatch(result.stderr, /^\s+at /mu);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("CLI reports non-UTF-8 file name with one actionable line and exits non-zero", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wt-lint-nonutf8-"));
+  try {
+    mkdirSync(join(dir, "worktree"), { recursive: true });
+    const badPath = Buffer.concat([
+      Buffer.from(join(dir, "worktree") + "/bad-"),
+      Buffer.from([0xff]),
+      Buffer.from(".ts"),
+    ]);
+    writeFileSync(badPath, "export const ok = 1;\n");
+    const result = runLintCli(dir);
+    assert.notEqual(result.status, 0);
+    const lines = result.stderr.trim().split("\n").filter(Boolean);
+    assert.equal(lines.length, 1, result.stderr);
+    assert.match(lines[0] ?? "", /non-UTF-8/iu);
+    assert.doesNotMatch(result.stderr, /^\s+at /mu);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("CLI allows an empty TypeScript file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wt-lint-empty-"));
+  try {
+    mkdirSync(join(dir, "worktree"), { recursive: true });
+    writeFileSync(join(dir, "worktree", "empty.ts"), "");
+    const result = runLintCli(dir);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr.trim(), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Review r1 item 2 & M27: outside worktree/, allow safe literal getBuiltinModule
+// calls and reject module/node:module/dynamic/detached uses with a clear message.
+for (const [name, source] of Object.entries({
+  nodeFs: 'process.getBuiltinModule("node:fs");',
+  barePath: 'process.getBuiltinModule("path");',
+  bracketNodeFs: 'process["getBuiltinModule"]("node:fs");',
+  templateNodeFs: "process[`getBuiltinModule`]('node:fs');",
+  globalProcessOs: 'globalThis.process.getBuiltinModule("node:os");',
+})) {
+  void test("outside worktree allows getBuiltinModule for " + name, () => {
+    assert.deepEqual(checkProgramImports(new Map([["tools/other.ts", source]])), []);
+  });
+}
+
+for (const [name, source] of Object.entries({
+  nodeModule: 'process.getBuiltinModule("node:module");',
+  bareModule: 'process.getBuiltinModule("module");',
+  variableArg: "process.getBuiltinModule(name);",
+  concatArg: 'process.getBuiltinModule("node:" + "module");',
+  missingArg: "process.getBuiltinModule();",
+  bracketNodeModule: 'process["getBuiltinModule"]("node:module");',
+  bracketVariableArg: 'process["getBuiltinModule"](name);',
+  templateNodeModule: "process[`getBuiltinModule`]('node:module');",
+  detachedRef: 'const g = process.getBuiltinModule; g("node:fs");',
+  reflectGet: 'Reflect.get(process, "getBuiltinModule")("node:fs");',
+})) {
+  void test("outside worktree rejects getBuiltinModule for " + name + " with clear message", () => {
+    const errors = checkProgramImports(new Map([["tools/other.ts", source]]));
+    assert.equal(errors.length, 1, errors.join("\n"));
+    assert.match(errors[0] ?? "", /getBuiltinModule/u);
+    assert.doesNotMatch(errors[0] ?? "", /Start a Git selection only/u);
+  });
+}
+
+// Review r1 item 3: kill surviving mutants (M4, M9, M11, M22, plus ambient/statSync guards).
+for (const [name, source, file = probe] of [
+  [
+    "M4 extra export from linux-process without statSync",
+    "export function extraHelper(p: string) { return p; }",
+    "worktree/linux-process.ts",
+  ],
+  ["M9 case-insensitive launcher import", 'import { observe } from "./Git.ts";'],
+  ["M9 case-insensitive launcher re-export", 'export { inspectGit } from "./Git.ts";'],
+  ["M11 module ambient with non-literal arg", 'module["req" + "uire"](mod);'],
+  ["M11 module ambient computed key with non-literal arg", "module[k](mod);"],
+  [
+    "M22 createRequire local binding with computed specifier",
+    'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); req("../worktree/" + "git-program.ts");',
+    "tools/other.ts",
+  ],
+  [
+    "M22 createRequire local binding with selector literal",
+    'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); req("../worktree/git-program.ts");',
+    "tools/other.ts",
+  ],
+  [
+    "renamed statSync in linux-process",
+    'import { statSync as s } from "node:fs"; export function mountOf(p: string) { return s(p); }',
+    "worktree/linux-process.ts",
+  ],
+  ["conditional-wrapped process", "(cond ? process : null)[k](mod);"],
+  ["array rest pattern on process", "const [...p] = [process]; p[k](mod);"],
+  ["object rest pattern on process", "const { ...p } = process; p[k](mod);"],
+] as const) {
+  void test("mutant killer rejects " + name, () => {
+    const errors = checkProgramImports(new Map([[file, source]]));
+    assert.ok(errors.length > 0, name + " unexpectedly passed");
+  });
+}
+
+void test("outside worktree allows createRequire local binding for safe literal", () => {
+  assert.deepEqual(
+    checkProgramImports(
+      new Map([
+        [
+          "tools/other.ts",
+          'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); req("node:fs");',
+        ],
+      ]),
+    ),
+    [],
+  );
+});
+
+void test("worktree allows const Symbol.for key on process", () => {
+  assert.deepEqual(
+    checkProgramImports(new Map([[probe, 'const k = Symbol.for("x"); void process[k];']])),
+    [],
+  );
+});
+
+// Review r1 item 4: foreign-scheme imports in worktree/ do not emit Git-selection diagnostic.
+for (const [name, source] of Object.entries({
+  staticDataUrl: 'import cp from "data:text/javascript,export default 1";',
+  dynamicDataUrl: 'await import("data:text/javascript,export const x = 1");',
+  staticHttpsUrl: 'import x from "https://example.invalid/mod.js";',
+})) {
+  void test(
+    "foreign-scheme import in worktree does not emit Git-selection message: " + name,
+    () => {
+      const errors = checkProgramImports(new Map([[probe, source]]));
+      assert.equal(errors.length, 1, errors.join("\n"));
+      assert.doesNotMatch(errors[0] ?? "", /Git selection|withGitSelection/u);
+    },
+  );
+}
+
+// Review r1 item 5: cheap bypasses (eval, indirect eval, process.dlopen, optional-chain globalThis?.process).
+for (const [name, source] of Object.entries({
+  directEval: 'eval("process");',
+  indirectEval: '(0, eval)("process");',
+  globalEval: 'globalThis.eval("process");',
+  bracketGlobalEval: 'globalThis["eval"]("process");',
+  processDlopen: 'process.dlopen(mod, "/tmp/a.node");',
+  bracketProcessDlopen: 'process["dlopen"](mod, "/tmp/a.node");',
+  optionalChainGlobalProcess: "globalThis?.process?.[k](mod);",
+  optionalChainGlobalProcessAlias: "const p = globalThis?.process; p[k](mod);",
+})) {
+  void test("cheap bypass rejected: " + name, () => {
+    const errors = checkProgramImports(new Map([[probe, source]]));
     assert.ok(errors.length > 0, name + " unexpectedly passed");
   });
 }

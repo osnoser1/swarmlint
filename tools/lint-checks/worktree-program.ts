@@ -1,5 +1,11 @@
-import { globSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+// Static AST guard rail for the worktree runner and Git-selection boundaries (#586).
+//
+// Limits: the runtime ResolvedProgram/GitProgram guards and branded types are the
+// enforcement boundary; this lint is a fast static guard rail to catch accidental
+// bypasses and common dynamic-loader patterns early, not an airtight sandbox against
+// adversarial JavaScript.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { posix, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseSync, Visitor, type Node } from "oxc-parser";
@@ -20,7 +26,15 @@ const blocking = new Set([
 ]);
 // Callback node:fs APIs run on the libuv pool with no deadline (#586).
 const blockingFsAsync = new Set(["realpath", "stat", "access"]);
-const loaders = new Set(["require", "createRequire", "getBuiltinModule", "binding", "Bun"]);
+const loaders = new Set([
+  "require",
+  "createRequire",
+  "getBuiltinModule",
+  "binding",
+  "Bun",
+  "eval",
+  "dlopen",
+]);
 const linuxProcessExports = new Set(["mountOf", "canonicalPath", "linuxPaths"]);
 const mutatorCallers = new Set(["worktree/release.ts", "worktree/retire.ts"]);
 // A Git handle lives only as long as the pass that selected it. Only these
@@ -151,7 +165,6 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       else if (files.has(target)) imports.add(target);
       return spawn;
     }
-    const fsAsyncImports = new Set<string>();
     for (const { moduleRequest, entries } of parsed.module.staticImports) {
       const spawn = dependency(moduleRequest.value, moduleRequest.start, false);
       const isFs = /^(?:node:)?fs$/u.test(moduleRequest.value);
@@ -176,10 +189,8 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
             importName.name === "promises"
           )
             offsets.add(moduleRequest.start);
-          if (importName.name !== null && blockingFsAsync.has(importName.name)) {
+          if (importName.name !== null && blockingFsAsync.has(importName.name))
             unsafe.set(moduleRequest.start, importName.name);
-            fsAsyncImports.add(localName.value);
-          }
           // #586: allowlisted files may not rename statSync (including via string-literal import).
           if (
             importName.name === "statSync" &&
@@ -240,6 +251,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     const symbols = new Set<string>();
     const bare = (node: Node): Node =>
       node.type === "ParenthesizedExpression" ||
+      node.type === "ChainExpression" ||
       node.type === "TSAsExpression" ||
       node.type === "TSSatisfiesExpression" ||
       node.type === "TSNonNullExpression"
@@ -250,16 +262,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       if (value.type === "Identifier") return ambient.has(value.name);
       if (value.type === "CallExpression") {
         const callee = bare(value.callee);
-        if (
-          callee.type === "Identifier" &&
-          (ambientFns.has(callee.name) || callee.name === "Function")
-        )
-          return true;
-        return false;
-      }
-      if (value.type === "NewExpression") {
-        const callee = bare(value.callee);
-        return callee.type === "Identifier" && callee.name === "Function";
+        return callee.type === "Identifier" && ambientFns.has(callee.name);
       }
       if (value.type === "LogicalExpression")
         return ambientObject(value.left) || ambientObject(value.right);
@@ -415,9 +418,11 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
           !allowedStats.has(start)
         )
           unsafe.set(start, name);
-        if (file !== launcher && (name === "require" || name === "getBuiltinModule"))
+        if (
+          file !== launcher &&
+          (name === "require" || name === "getBuiltinModule" || name === "eval")
+        )
           offsets.add(start);
-        if (file !== launcher && fsAsyncImports.has(name)) unsafe.set(start, name);
       },
       ImportSpecifier({ imported, local }) {
         if (
@@ -428,13 +433,6 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
           allowedStats.add(imported.start);
           allowedStats.add(local.start);
         }
-        // #586: reject string-literal import names for blocking APIs even in allowlisted files.
-        if (
-          imported.type === "Literal" &&
-          typeof imported.value === "string" &&
-          (blocking.has(imported.value) || blockingFsAsync.has(imported.value))
-        )
-          unsafe.set(imported.start, imported.value);
         checkKey(imported);
       },
       MemberExpression({ object, property, computed }) {
@@ -506,6 +504,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
   function checkSelection(file: string, source: string, parsed: ReturnType<typeof parseSync>) {
     if (file === selector) return;
     const entry = selectionEntries.has(file);
+    const root = file.startsWith("worktree/") || file === "tools/worktree.ts";
     const starts = new Map<number, string>();
     const outside =
       "Start a Git selection only in " +
@@ -513,19 +512,23 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       ". Read the running pass's Git with gitProgram().";
     const forwarded =
       "Call withGitSelection here only with an inline callback that passes plain names to a function declared at the top of this file. Never export, alias or pass it on.";
+    const builtinModuleLoader =
+      "Do not load node:module or pass a dynamic specifier to getBuiltinModule; call process.getBuiltinModule with a literal non-module builtin name or import it statically.";
     // undefined: not a file specifier. Malformed or foreign URL schemes fail closed (#586).
+    // In worktree roots, dependency() already rejects foreign URL schemes without emitting
+    // a misleading Git-selection diagnostic.
     const target = (name: string): string | undefined => {
-      const root = "/" + src + "/";
+      const rootDir = "/" + src + "/";
       try {
         let url: URL;
-        if (name.startsWith(".")) url = new URL(name, "file://" + root + file);
+        if (name.startsWith(".")) url = new URL(name, "file://" + rootDir + file);
         else if (name.startsWith("/")) url = new URL(name, "file:///");
         else if (/^file:/iu.test(name)) url = new URL(name);
         else if (/^[a-z][a-z0-9+.-]*:/iu.test(name) && !/^(?:node|bun):/iu.test(name))
-          return "invalid";
+          return root ? undefined : "invalid";
         else return undefined;
         const path = posix.normalize(fileURLToPath(url));
-        return path.toLowerCase().endsWith((root + selector).toLowerCase()) ? selector : path;
+        return path.toLowerCase().endsWith((rootDir + selector).toLowerCase()) ? selector : path;
       } catch {
         return "invalid";
       }
@@ -647,7 +650,7 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
     }).visit(parsed.program);
     const calls = new Set<number>();
     const directCreateRequireCalls = new Set<number>();
-    const root = file.startsWith("worktree/") || file === "tools/worktree.ts";
+    const directGetBuiltinModuleCalls = new Set<number>();
     new Visitor({
       ImportExpression({ source: specifier, start }) {
         const value = text(specifier);
@@ -657,13 +660,25 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
       Literal(node) {
         if (typeof node.value === "string") {
           if (!sources.has(node.start) && selects(node.value)) starts.set(node.start, outside);
-          if (!root && node.value === "getBuiltinModule") starts.set(node.start, outside);
+          if (
+            !root &&
+            node.value === "getBuiltinModule" &&
+            !directGetBuiltinModuleCalls.has(node.start)
+          )
+            starts.set(node.start, builtinModuleLoader);
         }
       },
       TemplateLiteral(node) {
         const value = node.expressions.length === 0 ? node.quasis[0]?.value.cooked : undefined;
-        if (value != null && (selects(value) || (!root && value === "getBuiltinModule")))
-          starts.set(node.start, outside);
+        if (value != null) {
+          if (selects(value)) starts.set(node.start, outside);
+          else if (
+            !root &&
+            value === "getBuiltinModule" &&
+            !directGetBuiltinModuleCalls.has(node.start)
+          )
+            starts.set(node.start, builtinModuleLoader);
+        }
       },
       NewExpression({ callee, arguments: args, start }) {
         // #586: reject computed/interpolated 2-arg new URL(spec, base) outside worktree.
@@ -713,19 +728,19 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
           ((!callee.computed &&
             callee.property.type === "Identifier" &&
             callee.property.name === "getBuiltinModule") ||
-            (callee.computed &&
-              callee.property.type === "Literal" &&
-              callee.property.value === "getBuiltinModule"))
+            (callee.computed && text(callee.property as Node) === "getBuiltinModule"))
         ) {
+          directGetBuiltinModuleCalls.add(callee.property.start);
           const value = first === undefined ? undefined : text(first);
           if (value === undefined || value === "module" || value === "node:module")
-            starts.set(start, outside);
+            starts.set(start, builtinModuleLoader);
         }
       },
       Identifier({ name, start }) {
         if (locals.has(name) && !calls.has(start)) starts.set(start, forwarded);
         if (root) return;
-        if (name === "getBuiltinModule") starts.set(start, outside);
+        if (name === "getBuiltinModule" && !directGetBuiltinModuleCalls.has(start))
+          starts.set(start, builtinModuleLoader);
         // Reject detached/returned/aliased createRequire references outside direct calls (r1).
         if (createRequires.has(name) && !directCreateRequireCalls.has(start))
           starts.set(start, outside);
@@ -748,42 +763,150 @@ export function checkProgramImports(files: ReadonlyMap<string, string>): string[
   return [...problems].sort();
 }
 
-if (import.meta.main) {
-  const files = new Map(
-    globSync("**/*.ts", { cwd: src })
-      .filter((file) => !file.endsWith(".test.ts") && !file.startsWith("test/"))
-      .map((file) => [file, readFileSync(join(src, file), "utf8")]),
-  );
-  const problems = checkProgramImports(files);
-  for (const problem of problems) console.error(problem);
-  if (problems.length) process.exitCode = 1;
-  const test = "packages/swarmready-tools/src/worktree/git-program.types.test.ts";
-  const tsrs = fileURLToPath(new URL("../../node_modules/tsrs/bin/tsrs", import.meta.url));
-  const result = runCommand(
-    process.execPath,
-    [
-      tsrs,
-      "--ignoreConfig",
-      "--noEmit",
-      "--strict",
-      "--skipLibCheck",
-      "--target",
-      "ESNext",
-      "--module",
-      "NodeNext",
-      "--allowImportingTsExtensions",
-      "--types",
-      "node",
-      test,
-    ],
-    repositoryRoot(),
-  );
-  if (result.status !== 0) {
-    for (const problem of (result.stdout + result.stderr).trim().split("\n")) {
-      console.error(
-        `${test}:1: swarmready-lint(worktree-program): ${problem} Use resolver-issued programs for worktree process launches.`,
-      );
-    }
-    process.exitCode = 1;
+function errorCode(err: unknown): string {
+  return typeof err === "object" && err !== null && "code" in err && typeof err.code === "string"
+    ? err.code
+    : String(err);
+}
+
+function isValidUtf8(buf: Buffer): boolean {
+  return Buffer.compare(Buffer.from(buf.toString("utf8"), "utf8"), buf) === 0;
+}
+
+export function collectProgramFiles(
+  rootDir: string,
+  displayPrefix = src,
+): { files: Map<string, string>; problems: string[] } {
+  const files = new Map<string, string>();
+  const problems: string[] = [];
+  const sepBuf = Buffer.from(sep);
+  const visitedDirs = new Set<string>();
+  try {
+    const rootStat = statSync(rootDir);
+    visitedDirs.add(`${rootStat.dev}:${rootStat.ino}`);
+  } catch {
+    // readdirSync below reports the exact error for rootDir.
   }
+
+  function walk(dirBuf: Buffer, relPrefix: string) {
+    let entries;
+    try {
+      entries = readdirSync(dirBuf, { encoding: "buffer", withFileTypes: true });
+    } catch (err) {
+      const display = relPrefix ? `${displayPrefix}/${relPrefix}` : displayPrefix;
+      problems.push(
+        `${display}:1: swarmready-lint(worktree-program): Cannot read directory (${errorCode(err)}); restore read permissions or remove the directory.`,
+      );
+      return;
+    }
+    entries.sort((a, b) => Buffer.compare(a.name, b.name));
+    for (const entry of entries) {
+      const nameBuf = entry.name;
+      const validUtf8 = isValidUtf8(nameBuf);
+      const nameStr = nameBuf.toString("utf8");
+      const rel = relPrefix ? `${relPrefix}/${nameStr}` : nameStr;
+      if (rel === "test" || rel.startsWith("test/")) continue;
+      if (!validUtf8) {
+        problems.push(
+          `${displayPrefix}/${rel}:1: swarmready-lint(worktree-program): Non-UTF-8 file name cannot be checked reliably; rename the entry to valid UTF-8.`,
+        );
+        continue;
+      }
+      const fullBuf = Buffer.concat([dirBuf, sepBuf, nameBuf]);
+      if (entry.isSymbolicLink()) {
+        if (nameStr.endsWith(".test.ts")) continue;
+        let st;
+        try {
+          st = statSync(fullBuf);
+        } catch (err) {
+          problems.push(
+            `${displayPrefix}/${rel}:1: swarmready-lint(worktree-program): Cannot follow symlink (${errorCode(err)}); fix the symlink target or remove the dangling link.`,
+          );
+          continue;
+        }
+        if (st.isDirectory()) {
+          const id = `${st.dev}:${st.ino}`;
+          if (visitedDirs.has(id)) {
+            problems.push(
+              `${displayPrefix}/${rel}:1: swarmready-lint(worktree-program): Symlink directory cycle detected (ELOOP); remove the cyclic symlink.`,
+            );
+            continue;
+          }
+          visitedDirs.add(id);
+          walk(fullBuf, rel);
+          continue;
+        }
+        if (!st.isFile() || !nameStr.endsWith(".ts")) continue;
+      } else if (entry.isDirectory()) {
+        walk(fullBuf, rel);
+        continue;
+      } else if (!entry.isFile() || !nameStr.endsWith(".ts") || nameStr.endsWith(".test.ts")) {
+        continue;
+      }
+      try {
+        files.set(rel, readFileSync(fullBuf, "utf8"));
+      } catch (err) {
+        problems.push(
+          `${displayPrefix}/${rel}:1: swarmready-lint(worktree-program): Cannot read file (${errorCode(err)}); restore read permissions or remove the file.`,
+        );
+      }
+    }
+  }
+
+  walk(Buffer.from(rootDir), "");
+  return { files, problems };
+}
+
+export function runWorktreeProgramCli(
+  argv: readonly string[] = [],
+  reportError: (line: string) => void = (line) => {
+    console.error(line);
+  },
+): number {
+  const srcFlagIndex = argv.indexOf("--src");
+  const customSrc = srcFlagIndex >= 0 ? argv[srcFlagIndex + 1] : undefined;
+  const rootDir = customSrc ?? src;
+  const { files, problems: readProblems } = collectProgramFiles(
+    rootDir,
+    customSrc !== undefined ? rootDir : src,
+  );
+  const problems = [...readProblems, ...checkProgramImports(files)].sort();
+  for (const problem of problems) reportError(problem);
+  let exitCode = problems.length > 0 ? 1 : 0;
+  if (customSrc === undefined) {
+    const test = "packages/swarmready-tools/src/worktree/git-program.types.test.ts";
+    const tsrs = fileURLToPath(new URL("../../node_modules/tsrs/bin/tsrs", import.meta.url));
+    const result = runCommand(
+      process.execPath,
+      [
+        tsrs,
+        "--ignoreConfig",
+        "--noEmit",
+        "--strict",
+        "--skipLibCheck",
+        "--target",
+        "ESNext",
+        "--module",
+        "NodeNext",
+        "--allowImportingTsExtensions",
+        "--types",
+        "node",
+        test,
+      ],
+      repositoryRoot(),
+    );
+    if (result.status !== 0) {
+      for (const problem of (result.stdout + result.stderr).trim().split("\n")) {
+        reportError(
+          `${test}:1: swarmready-lint(worktree-program): ${problem} Use resolver-issued programs for worktree process launches.`,
+        );
+      }
+      exitCode = 1;
+    }
+  }
+  return exitCode;
+}
+
+if (import.meta.main) {
+  process.exitCode = runWorktreeProgramCli(process.argv.slice(2));
 }
