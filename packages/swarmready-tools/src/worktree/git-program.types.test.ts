@@ -1,5 +1,6 @@
 import type { ResolvedProgram } from "./git-program.ts";
 import {
+  adapter,
   inspectGit,
   inspectGitInput,
   inspectGithub,
@@ -14,6 +15,8 @@ import {
 } from "./git.ts";
 import { superviseProcess } from "./supervise-process.ts";
 
+const forgedSymbol = Symbol("resolved");
+
 // Compile these calls to enforce the resolver boundary. They are never invoked.
 export function rejectsProgramNames(node: ResolvedProgram): void {
   // @ts-expect-error -- A process scan takes a resolver-issued runtime.
@@ -22,6 +25,10 @@ export function rejectsProgramNames(node: ResolvedProgram): void {
   void superviseProcess("node", []);
   // @ts-expect-error -- An inspection tool takes a resolver-issued program.
   observe("getfacl", [], 2000);
+  // @ts-expect-error -- An ownership adapter takes a resolver-issued program (#591).
+  void adapter("node", [], 2000);
+  // @ts-expect-error -- An ownership adapter rejects forged handles (#591).
+  void adapter({ [forgedSymbol]: true as const }, [], 2000);
   // @ts-expect-error -- A Git inspection takes a resolver-issued program.
   void inspectGit("git", "/", []);
   // @ts-expect-error -- Input and discovery must use the same resolver.
