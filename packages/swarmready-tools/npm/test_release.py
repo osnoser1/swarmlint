@@ -156,7 +156,9 @@ class Publication(unittest.TestCase):
         self.calls = []
         self.checks = {}
         self.hidden = {}
+        self.view_error = {}
         self.conflict = None
+        self.publish_error = None
         self.clock = 0
         for replacement in (
             patch.dict(os.environ, TOOLS_NPM_PUBLISH="1", GITHUB_EVENT_NAME="push",
@@ -182,6 +184,9 @@ class Publication(unittest.TestCase):
             name, version = command[2].rsplit("@", 1)
             self.assertEqual(version, self.version)
             self.checks[name] = self.checks.get(name, 0) + 1
+            if error := self.view_error.get(name):
+                if name in self.records:
+                    return subprocess.CompletedProcess(command, 1, "", error)
             if self.hidden.get(name, 0):
                 self.hidden[name] -= 1
             elif name in self.records:
@@ -191,9 +196,17 @@ class Publication(unittest.TestCase):
         self.assertIn("--provenance", command)
         name = next(name for name, (path, _) in self.batch.items() if str(path) == command[2])
         self.calls.append(name)
+        if self.publish_error is not None:
+            return subprocess.CompletedProcess(command, 1, "", self.publish_error)
         if name in self.records:
             self.assertIn(self.conflict, ("E409", "E403"))
-            return subprocess.CompletedProcess(command, 1, "", f"npm error code {self.conflict}")
+            stderr = f"npm error code {self.conflict}"
+            if self.conflict == "E403":
+                stderr += (
+                    f"\nnpm error 403 403 Forbidden - PUT https://registry.npmjs.org/{name}"
+                    f" - You cannot publish over the previously published versions: {self.version}."
+                )
+            return subprocess.CompletedProcess(command, 1, "", stderr)
         self.records[name] = {
             "version": self.version, "dist-tags": {"latest": self.version},
             "dist": {"integrity": self.batch[name][1], "attestations": {
@@ -223,6 +236,32 @@ class Publication(unittest.TestCase):
         with self.assertRaisesRegex(release.Hold, f"registry propagation timed out for {name}") as raised:
             release.publish(self.version)
         self.assertEqual(self.clock, release.trust["propagation_timeout_seconds"])
+        self.assertEqual(raised.exception.command,
+                         ["gh", "run", "rerun", "123", "--failed", "--repo", "swarm-ax/swarmready"])
+        self.assertEqual(self.calls, [name])
+
+    def test_readback_5xx_names_exact_rerun(self):
+        name = self.order[0]
+        self.view_error[name] = "npm error code E503"
+        with self.assertRaisesRegex(release.Hold, "npm error code E503") as raised:
+            release.publish(self.version)
+        self.assertTrue(raised.exception.transient)
+        self.assertEqual(raised.exception.command,
+                         ["gh", "run", "rerun", "123", "--failed", "--repo", "swarm-ax/swarmready"])
+        self.assertEqual(self.calls, [name])
+
+    def test_authorization_403_fails_fast(self):
+        name = self.order[0]
+        self.publish_error = (
+            "npm error code E403\n"
+            f"npm error 403 403 Forbidden - PUT https://registry.npmjs.org/{name} - Forbidden"
+        )
+        with self.assertRaisesRegex(
+            release.Hold,
+            rf"publish failed for {name} \| npm error code E403 \| 403 Forbidden - PUT {name} - authorization or trusted publisher rejected",
+        ) as raised:
+            release.publish(self.version)
+        self.assertEqual(self.clock, 0)
         self.assertEqual(raised.exception.command,
                          ["gh", "run", "rerun", "123", "--failed", "--repo", "swarm-ax/swarmready"])
         self.assertEqual(self.calls, [name])

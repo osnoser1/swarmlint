@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  SHARED_SHA: 11a1d73ec8e653dfdeaf5bad15893f536b968642
+  SHARED_SHA: 78e0fcbce7d73762805ec82eba0cc37b3fc59207
   TOOLS: packages/swarmready-tools/npm
   TOOLS_VALIDATION: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'true' || 'false' }}
 

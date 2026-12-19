@@ -34,7 +34,7 @@ or workflow run the same checks. Neither path can publish.
    a fresh directory outside this pnpm workspace. Keep the Git metadata
    for the reservation lock. The local adapter checks the three policies because
    the upstream environment creator only accepts a dedicated environment.
-   It calls the [shared bootstrap](https://github.com/swarm-ax/agent-orchestration/blob/54c4428431559d6f6df7aac156a9dc26deff2fb5/docs/npm-bootstrap.md)
+   It calls the [shared bootstrap](https://github.com/swarm-ax/agent-orchestration/blob/78e0fcbce7d73762805ec82eba0cc37b3fc59207/docs/npm-bootstrap.md)
    for reservation, deprecation and trust.
 
    ```sh
