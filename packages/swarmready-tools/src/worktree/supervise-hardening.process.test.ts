@@ -144,8 +144,12 @@ void test("WL-git-removal-failed remove-failed exits 1 without --json", () => {
 
 function stat(pid: number) {
   try {
-    const fields = fs.readFileSync("/proc/" + String(pid) + "/stat", "utf8").split(" ");
-    if (fields[2] !== "Z") return { parent: Number(fields[3]), group: Number(fields[4]) };
+    const raw = fs.readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+    const end = raw.lastIndexOf(") ");
+    if (end === -1) return undefined;
+    const fields = raw.slice(end + 2).split(" ");
+    if (fields[0] !== "Z" && fields[0] !== "X")
+      return { parent: Number(fields[1]), group: Number(fields[2]) };
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     if (code !== "ENOENT" && code !== "ESRCH") throw error;
@@ -331,6 +335,160 @@ void test("zero exit with a live group member keeps even after stdout EOF", asyn
     undefined,
   );
 });
+
+void test("EPERM on exit-time group stop keeps even after zero exit and stdout EOF", async (t) => {
+  const { child, kill } = observerFixture(t);
+  kill.mock.mockImplementation(() => {
+    throw Object.assign(new Error("denied"), { code: "EPERM" });
+  });
+  const result = superviseProcess(shellProgram(), [], 2000, false);
+  child.stdout.emit("end");
+  child.emit("exit", 0);
+  assert.equal(await result, undefined);
+  assert.equal(kill.mock.callCount(), 1);
+});
+
+void test(
+  "native shell → grandchild stops group on deadline",
+  { skip: process.platform !== "linux", timeout: 10000 },
+  async (t) => {
+    const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "supervise-native-")));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const ready = join(dir, "ready");
+    const script = join(dir, "block");
+    fs.writeFileSync(
+      script,
+      '#!/bin/sh\necho $$ > "$0.tmp" && mv "$0.tmp" "' + ready + '"\nexec sleep 15\n',
+      { mode: 0o700 },
+    );
+    const watcher = fs.watch(dir);
+    t.after(() => watcher.close());
+    const published = new Promise<void>((resolve) => {
+      watcher.on("change", (_event, name) => {
+        if (name === "ready") resolve();
+      });
+    });
+    const pending = superviseProcess(
+      shellProgram(),
+      ["-c", '"$1" & wait', "test", script],
+      1500,
+      true,
+    );
+    await Promise.race([published, pending]);
+    const leaf = Number(fs.readFileSync(ready, "utf8"));
+    assert.ok(Number.isInteger(leaf) && leaf > 1);
+    const leafStat = stat(leaf);
+    const leader =
+      leafStat !== undefined && leafStat.parent > 1 && stat(leafStat.parent)?.parent === process.pid
+        ? leafStat.parent
+        : undefined;
+    assert.ok(leader !== undefined && leader > 1);
+    const pids = [leaf, leader];
+    t.after(() => {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    });
+    const groups = pids.map((pid) => stat(pid)?.group);
+    assert.equal(await pending, undefined);
+    const end = performance.now() + 1000;
+    while (pids.some(stat) && performance.now() < end) await setImmediate();
+    assert.deepEqual(pids.filter(stat), []);
+    assert.deepEqual(groups, [leader, leader]);
+  },
+);
+
+void test(
+  "native shell leader exiting 1 stops grandchild in group",
+  { skip: process.platform !== "linux", timeout: 10000 },
+  async (t) => {
+    const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "supervise-native-exit-")));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const ready = join(dir, "ready");
+    const script = join(dir, "block");
+    fs.writeFileSync(
+      script,
+      '#!/bin/sh\necho $$ > "$0.tmp" && mv "$0.tmp" "' + ready + '"\nexec sleep 15\n',
+      { mode: 0o700 },
+    );
+    const result = await superviseProcess(
+      shellProgram(),
+      ["-c", '"$1" & while [ ! -f "$2" ]; do sleep 0.01; done; exit 1', "test", script, ready],
+      5000,
+      true,
+    );
+    assert.equal(result, undefined);
+    const leaf = Number(fs.readFileSync(ready, "utf8"));
+    assert.ok(Number.isInteger(leaf) && leaf > 1);
+    t.after(() => {
+      try {
+        process.kill(leaf, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    });
+    const end = performance.now() + 1000;
+    while (stat(leaf) !== undefined && performance.now() < end) await setImmediate();
+    assert.equal(stat(leaf), undefined);
+  },
+);
+
+void test(
+  "stderr.destroy() at timeout lets parent exit while setsid grandchild holds stderr",
+  { skip: process.platform !== "linux", timeout: 10000 },
+  async (t) => {
+    const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "supervise-stderr-")));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const ready = join(dir, "ready");
+    const args = [
+      "-c",
+      'setsid sh -c \'echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 15\' setsid "$1" >/dev/null & wait',
+      "test",
+      ready,
+    ];
+    const source = `
+      const { superviseProcess } = await import(new URL("./supervise-process.ts", process.argv[1]));
+      const { shellProgram } = await import(new URL("./git-program.ts", process.argv[1]));
+      const result = await superviseProcess(
+        shellProgram(),
+        JSON.parse(process.argv[2]),
+        300,
+        false,
+        { rejectStderr: true },
+      );
+      if (result !== undefined) process.exitCode = 1;
+    `;
+    const watcher = fs.watch(dir);
+    t.after(() => watcher.close());
+    const published = new Promise<void>((resolve) => {
+      watcher.on("change", (_event, name) => {
+        if (name === "ready") resolve();
+      });
+    });
+    const runner = spawn(process.execPath, ["-e", source, import.meta.url, JSON.stringify(args)]);
+    let grandchild: number | undefined;
+    t.after(() => {
+      if (grandchild !== undefined) {
+        try {
+          process.kill(grandchild, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill("SIGKILL");
+    });
+    const exit = once(runner, "exit", { signal: AbortSignal.timeout(2000) });
+    await Promise.race([published, exit]);
+    grandchild = Number(fs.readFileSync(ready, "utf8").trim());
+    assert.ok(Number.isInteger(grandchild) && grandchild > 1);
+    assert.deepEqual(await exit, [0, null]);
+    assert.ok(stat(grandchild) !== undefined);
+  },
+);
 
 void test("EPERM logs one error and still stops the next group", (t) => {
   const errors = t.mock.method(console, "error", () => {});
