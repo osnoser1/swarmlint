@@ -218,7 +218,11 @@ interface State {
   binding: Binding;
 }
 
-export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore {
+export function makeStore(
+  config: StoreConfig,
+  hooks: Hooks = {},
+  rootFromConfig = false,
+): EvidenceStore {
   requirePlatform();
   if ((config as Partial<StoreConfig> | undefined)?.policy == null)
     refuse(
@@ -228,7 +232,7 @@ export function makeStore(config: StoreConfig, hooks: Hooks = {}): EvidenceStore
     );
   threshold(config);
   policy(config);
-  const root = storeRoot(config, hooks);
+  const root = storeRoot(config, hooks, rootFromConfig);
   const settings = Object.assign({}, config);
   return {
     metrics: async (scope) => metrics(root, settings, hooks, scope),

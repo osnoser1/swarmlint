@@ -1,7 +1,8 @@
-import { loadEvidenceConfig } from "./config.ts";
+import { loadEvidenceConfigResult } from "./config.ts";
 import { makeStore } from "./store.ts";
 import type { EvidenceStore, StoreConfig } from "./types.ts";
 
 export function createEvidenceStore(config: StoreConfig = {}): EvidenceStore {
-  return makeStore(loadEvidenceConfig(config));
+  const loaded = loadEvidenceConfigResult(config);
+  return makeStore(loaded.config, {}, loaded.rootFromConfig);
 }
