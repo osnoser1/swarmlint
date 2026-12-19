@@ -187,10 +187,11 @@ passes the same runtime check, and never with Bun. Help and every other command
 keep the native build, except the other `worktree` commands on macOS. On macOS, retire keeps with `platform-unsupported` and
 exit 1, and `next` runs `worktree inventory` instead. Under any other runtime
 it keeps with `runtime-unsupported` and exit 1. Its `next` runs the package's
-`dist/cli.js` with the Node.js binary in `SWARMREADY_NODE`. This release never
-removes a checkout: on Linux under Node.js, retire keeps with
-`retire-unavailable` and exit 1, and `next` runs `worktree inventory`. It
-accepts only `--repo-dir`.
+`dist/cli.js` with the Node.js binary in `SWARMREADY_NODE`. On Linux under
+Node.js, an unfiltered run previews eligible checkouts without mutating them
+and prints the exact `--apply --path ...` command; `--path`, `--apply --path`,
+`--branch`, and `--mode auto` retire eligible checkouts after admission, live
+revalidation, sealing, and unforced Git removal.
 
 ## Development
 

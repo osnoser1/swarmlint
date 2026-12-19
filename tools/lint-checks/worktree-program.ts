@@ -40,7 +40,7 @@ const mutatorCallers = new Set(["worktree/release.ts", "worktree/remove.ts", "wo
 // A Git handle lives only as long as the pass that selected it. Only these
 // entry points may start a pass. The retire slice adds its own entry point.
 const selector = "worktree/git-program.ts";
-const selectionEntries = new Set(["worktree/inventory.ts"]);
+const selectionEntries = new Set(["worktree/inventory.ts", "worktree/retire-run.ts"]);
 
 // A consumer may use launch results, but must not expose the launcher
 // itself or a function that forwards its result unchanged.

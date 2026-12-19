@@ -78,10 +78,13 @@ async function scanBatch(
   );
   if (matches.every(Boolean) && matches.length) return { paths: [], complete: false, matches };
   let containerFailure: string | undefined;
-  const overlaps = await containerMounts(sockets).catch((error: unknown) => {
-    containerFailure = error instanceof Error ? error.message : String(error);
-    return undefined;
-  });
+  const overlaps =
+    sockets.length === 0
+      ? () => false
+      : await containerMounts(sockets).catch((error: unknown) => {
+          containerFailure = error instanceof Error ? error.message : String(error);
+          return undefined;
+        });
   const view = linuxPaths(undefined, inspector);
   const toCanonical = (path: string) => Buffer.from(canonicalPath(path), "latin1").toString();
   for (const [i, path] of targets.entries()) {
@@ -162,11 +165,14 @@ async function batch(
   admins: (string | null)[],
   allow?: string[],
   witness?: StallWitnessProvider,
+  containersConfig?: "default" | "none",
 ): Promise<View> {
+  const sockets: string[] = containersConfig === "none" ? [] : runtimeSockets(process.env);
+  const mountsPayload: readonly [readonly (string | null)[], readonly string[]] = [admins, sockets];
   const data = [
     JSON.stringify(allow ?? null),
     "--mounts",
-    JSON.stringify([admins, runtimeSockets(process.env)]),
+    JSON.stringify(mountsPayload),
     ...targets,
   ];
   // Native builds re-enter their CLI. Node can load the worker module directly.
@@ -197,10 +203,17 @@ async function batch(
       failure: "Process scan failed or exceeded " + deadline + " ms",
     };
   const { matches, ...view } = JSON.parse(output.toString()) as Scan;
-  if (!matches) return view;
+  if (!matches)
+    return {
+      paths: view.paths,
+      complete: view.complete,
+      ...(view.partial === undefined ? {} : { partial: view.partial }),
+    };
   const results = new Map(targets.map((target, i) => [target, matches[i]]));
   return {
-    ...view,
+    paths: view.paths,
+    complete: view.complete,
+    ...(view.partial === undefined ? {} : { partial: view.partial }),
     match(target) {
       const result = results.get(target);
       if (!result) throw new Error("Missing process result");
@@ -213,6 +226,7 @@ type Candidates = { admin?: string | undefined; target: string | undefined }[];
 export function processObservation(
   source?: () => string[] | View,
   witness?: StallWitnessProvider,
+  containersConfig?: "default" | "none",
 ): (candidates: Candidates, allow?: string[]) => Promise<View> {
   let result: Promise<View> | undefined;
   async function collect(candidates: Candidates, allow?: string[]): Promise<View> {
@@ -223,6 +237,7 @@ export function processObservation(
           candidates.flatMap(({ target, admin }) => (target === undefined ? [] : [admin ?? null])),
           allow,
           witness,
+          containersConfig,
         );
       const view = source();
       return Array.isArray(view) ? { paths: view, complete: true } : view;

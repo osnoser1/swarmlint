@@ -27,6 +27,7 @@ import {
   displayPathBytes,
   hexToPathBytes,
   utf8PathBytes,
+  withExcludedDirs,
   type DispatchRecord,
   type RecoveryBranchKey,
 } from "./journal.ts";
@@ -170,8 +171,12 @@ function isCanonicalAbsolutePath(p: string): boolean {
 }
 
 // Verify that no existing component of `p` is a symlink or non-directory (no-follow lstat).
-// ENOENT stops the walk so unregistered/missing targets still reach the normal post-check path.
-function checkNoSymlinkDirPath(p: string, label: string): string | undefined {
+// When requireExisting is true (F-r2-2: common dir), ENOENT fails closed pre-spawn.
+function checkNoSymlinkDirPath(
+  p: string,
+  label: string,
+  requireExisting = false,
+): string | undefined {
   if (p === "/") return undefined;
   let cur = "";
   for (const seg of p.slice(1).split("/")) {
@@ -181,7 +186,8 @@ function checkNoSymlinkDirPath(p: string, label: string): string | undefined {
       st = lstatSync(cur, { bigint: true });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") return undefined;
+      if (code === "ENOENT")
+        return requireExisting ? "Step 7 " + label + " does not exist: " + cur : undefined;
       return "Step 7 " + label + " cannot be lstat'd (" + (code ?? "UNKNOWN") + "): " + cur;
     }
     if (st.isSymbolicLink())
@@ -191,8 +197,10 @@ function checkNoSymlinkDirPath(p: string, label: string): string | undefined {
   return undefined;
 }
 
-// Allowlist for `-c <entry>` overrides emitted by readTreeConfig():
-// only empty filter.*.clean/smudge/process disables and filter.*.required=false.
+// Allowlist for `-c <entry>` overrides emitted by readTreeConfig() (F-r2-3):
+// only exact tree-config.ts keys (.clean=, .process=, .required=false) with
+// printable non-control driver names (allowing 0x20 space, rejecting < 0x20,
+// 0x7f, C1/non-ASCII, whitespace-only, and '=').
 function isAllowedStep7ConfigOverride(entry: string): boolean {
   if (entry.includes("\0") || entry.includes("\n") || entry.includes("\r")) return false;
   const eq = entry.indexOf("=");
@@ -202,8 +210,10 @@ function isAllowedStep7ConfigOverride(entry: string): boolean {
   if (!key.startsWith("filter.")) return false;
   const lastDot = key.lastIndexOf(".");
   if (lastDot <= "filter.".length) return false;
+  const driver = key.slice("filter.".length, lastDot);
+  if (driver.trim() === "" || !/^[\x20-\x7e]+$/u.test(driver) || driver.includes("=")) return false;
   const varName = key.slice(lastDot + 1);
-  if (varName === "clean" || varName === "smudge" || varName === "process") return val === "";
+  if (varName === "clean" || varName === "process") return val === "";
   if (varName === "required") return val === "false";
   return false;
 }
@@ -215,9 +225,9 @@ function sanitizeStderrTail(raw: string): string {
   let inSpace = true;
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
-    // Strip ANSI CSI escape sequences (ESC '[' ... final byte 0x40..0x7e).
-    if (code === 0x1b && raw.charCodeAt(i + 1) === 0x5b) {
-      i += 2;
+    // Strip ANSI CSI (ESC '[' ... 0x40..0x7e) and C1 CSI (0x9b ... 0x40..0x7e) (O-r2-3).
+    if ((code === 0x1b && raw.charCodeAt(i + 1) === 0x5b) || code === 0x9b) {
+      i += code === 0x1b ? 2 : 1;
       while (i < raw.length) {
         const b = raw.charCodeAt(i);
         if (b >= 0x40 && b <= 0x7e) break;
@@ -225,7 +235,21 @@ function sanitizeStderrTail(raw: string): string {
       }
       continue;
     }
-    if (code < 0x20 || code === 0x7f) {
+    // Strip OSC sequences (ESC ']' or C1 0x9d ... BEL / ESC '\' / C1 ST 0x9c) (O-r2-3).
+    if ((code === 0x1b && raw.charCodeAt(i + 1) === 0x5d) || code === 0x9d) {
+      i += code === 0x1b ? 2 : 1;
+      while (i < raw.length) {
+        const b = raw.charCodeAt(i);
+        if (b === 0x07 || b === 0x9c) break;
+        if (b === 0x1b && raw.charCodeAt(i + 1) === 0x5c) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
       if (!inSpace) {
         out += " ";
         inSpace = true;
@@ -239,6 +263,104 @@ function sanitizeStderrTail(raw: string): string {
   if (cleaned === "") return "";
   if (hasUserinfo(cleaned)) return "[redacted: contains URL userinfo]";
   return cleaned.length > 512 ? cleaned.slice(0, 512) + "..." : cleaned;
+}
+
+const blockedLoaderEnvKeys = new Set([
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "GCONV_PATH",
+  "LD_DEBUG_OUTPUT",
+  "HOSTALIASES",
+]);
+
+// F-r2-1: take a single flat snapshot of payload (primitive strings for argv,
+// own enumerable string entries into a null-prototype object for env, flat
+// numeric lockFds) ONCE before validation so getters or prototype chains cannot
+// cause an in-process TOCTOU between validateStep7Payload() and superviseMutator().
+function snapshotStep7Payload(
+  raw: Step7LaunchPayload,
+):
+  | { readonly ok: true; readonly snapshot: Step7LaunchPayload }
+  | { readonly ok: false; readonly error: string } {
+  const cwd = raw.cwd;
+  const canonicalTarget = raw.canonicalTarget;
+  const canonicalAdmin = raw.canonicalAdmin;
+  const headOid = raw.headOid;
+  const branch = raw.branch;
+  const attemptId = raw.attemptId;
+  const rawArgv: unknown = raw.argv;
+  const rawEnv: unknown = raw.env;
+  const rawLockFds: unknown = raw.lockFds;
+
+  if (
+    typeof cwd !== "string" ||
+    typeof canonicalTarget !== "string" ||
+    typeof canonicalAdmin !== "string" ||
+    typeof headOid !== "string" ||
+    (branch !== null && typeof branch !== "string") ||
+    typeof attemptId !== "string"
+  )
+    return { ok: false, error: "Step 7 payload metadata must contain primitive strings." };
+
+  if (!Array.isArray(rawArgv)) return { ok: false, error: "Step 7 argv must be an array." };
+  const argvLen = rawArgv.length;
+  const argv: string[] = [];
+  for (let i = 0; i < argvLen; i++) {
+    if (!Object.hasOwn(rawArgv, i))
+      return { ok: false, error: "Step 7 argv must not be sparse or inherit elements." };
+    const token: unknown = rawArgv[i];
+    if (typeof token !== "string")
+      return { ok: false, error: "Step 7 argv entries must be primitive strings." };
+    argv.push(token);
+  }
+
+  if (!Array.isArray(rawLockFds)) return { ok: false, error: "Step 7 lockFds must be an array." };
+  const lockFds: number[] = [];
+  for (let i = 0; i < rawLockFds.length; i++) {
+    if (!Object.hasOwn(rawLockFds, i))
+      return { ok: false, error: "Step 7 lockFds must not be sparse." };
+    const fd: unknown = rawLockFds[i];
+    if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0)
+      return { ok: false, error: "Step 7 lockFds must contain non-negative integer FDs." };
+    lockFds.push(fd);
+  }
+
+  if (typeof rawEnv !== "object" || rawEnv === null || Array.isArray(rawEnv))
+    return { ok: false, error: "Step 7 env must be a plain object." };
+  const envRecord = rawEnv as Record<string, unknown>;
+  const proto: unknown = Object.getPrototypeOf(envRecord);
+  if (proto !== null && proto !== Object.prototype)
+    return { ok: false, error: "Step 7 env must not have a custom prototype." };
+  if (proto === Object.prototype) {
+    for (const key of Object.keys(Object.prototype)) {
+      if (!Object.hasOwn(envRecord, key))
+        return { ok: false, error: "Step 7 env must not inherit prototype property: " + key };
+    }
+  }
+  const env = Object.create(null) as NodeJS.ProcessEnv;
+  for (const key of Object.keys(envRecord)) {
+    const val: unknown = envRecord[key];
+    if (val === undefined) continue;
+    if (typeof val !== "string")
+      return { ok: false, error: "Step 7 env value must be a primitive string: " + key };
+    env[key] = val;
+  }
+
+  return {
+    ok: true,
+    snapshot: {
+      cwd,
+      argv,
+      env,
+      lockFds,
+      canonicalTarget,
+      canonicalAdmin,
+      headOid,
+      branch,
+      attemptId,
+    },
+  };
 }
 
 function validateStep7Payload(
@@ -266,7 +388,8 @@ function validateStep7Payload(
   )
     return "Step 7 payload paths do not match dispatch record.";
 
-  const commonPathErr = checkNoSymlinkDirPath(common, "common dir");
+  // F-r2-2: require common to exist as a real non-symlink directory pre-spawn.
+  const commonPathErr = checkNoSymlinkDirPath(common, "common dir", true);
   if (commonPathErr !== undefined) return commonPathErr;
   const targetPathErr = checkNoSymlinkDirPath(payload.canonicalTarget, "canonicalTarget");
   if (targetPathErr !== undefined) return targetPathErr;
@@ -323,10 +446,13 @@ function validateStep7Payload(
   if (dashCCount !== 1) return "Step 7 argv must pass exactly one -C <canonical-common>.";
   if (gitDirCount !== 1) return "Step 7 argv must pass exactly one --git-dir=<canonical-common>.";
 
-  // Strict env allowlist: reject any GIT_* key outside pinnedGitEnvironment(),
-  // and verify all pinned environment defaults remain intact.
+  // Strict env allowlist: reject dynamic loader overrides (F-r2-1), any GIT_* key
+  // outside pinnedGitEnvironment(), and verify all pinned defaults remain intact.
   for (const [key, value] of Object.entries(payload.env)) {
-    if (value !== undefined && key.startsWith("GIT_") && !(key in pinnedGitEnvDefaults))
+    if (value === undefined) continue;
+    if (blockedLoaderEnvKeys.has(key))
+      return "Step 7 env contains disallowed loader variable: " + key;
+    if (key.startsWith("GIT_") && !(key in pinnedGitEnvDefaults))
       return "Step 7 env contains disallowed GIT_* variable: " + key;
   }
   for (const [key, expected] of Object.entries(pinnedGitEnvDefaults)) {
@@ -359,17 +485,26 @@ export async function removeCandidate(
   const commitBudgetMs = options.commitBudgetMs ?? defaultCommitBudgetMs;
   const postBudgetMs = options.postBudgetMs ?? defaultPostBudgetMs;
   const lstatPath = options.lstatPath ?? defaultLstatPath;
-  const { payload, dispatchRecord } = options;
+  const { dispatchRecord } = options;
 
+  // F-r2-1: take a single flat snapshot of payload ONCE before any validation or spawn.
+  const snapRes = snapshotStep7Payload(options.payload);
+  const fallbackTarget = hexToPathBytes(dispatchRecord.canonicalTargetHex);
+  const fallbackAdmin = hexToPathBytes(dispatchRecord.canonicalAdminHex);
+  const canonicalTargetBytes = snapRes.ok
+    ? utf8PathBytes(snapRes.snapshot.canonicalTarget)
+    : (fallbackTarget ?? Buffer.alloc(0));
+  const canonicalAdminStr = snapRes.ok
+    ? snapRes.snapshot.canonicalAdmin
+    : (fallbackAdmin?.toString("utf8") ?? "");
   const commonBytes = utf8PathBytes(options.common);
-  const canonicalTargetBytes = utf8PathBytes(payload.canonicalTarget);
   const rawTargetBytes = hexToPathBytes(dispatchRecord.rawTargetHex) ?? canonicalTargetBytes;
   const rawTargetLatin1 = rawTargetBytes.toString("latin1");
   const journalBase = options.journalDir ?? defaultJournalDir();
   const dispatchPath =
     journalBase !== undefined
       ? dispatchRecordPath(journalBase, commonBytes, canonicalTargetBytes)
-      : payload.canonicalTarget;
+      : canonicalTargetBytes.toString("utf8");
 
   const rawListNext =
     options.listCommand ?? "git -C " + shellQuote(options.repo) + " worktree list --porcelain";
@@ -387,14 +522,10 @@ export async function removeCandidate(
         : { targetUtf8Valid: false }),
       ...(options.recoveryCommand === undefined ? {} : { configuredH: options.recoveryCommand }),
     });
-  const journalDirCheck: DirectoryCheckOptions = {
-    ...options.journalDirCheck,
-    excluded: [
-      ...(options.journalDirCheck?.excluded ?? []),
-      payload.canonicalTarget,
-      payload.canonicalAdmin,
-    ],
-  };
+  const journalDirCheck = withExcludedDirs(options.journalDirCheck, [
+    ...(snapRes.ok ? [snapRes.snapshot.canonicalTarget, snapRes.snapshot.canonicalAdmin] : []),
+    ...(canonicalAdminStr !== "" ? [canonicalAdminStr] : []),
+  ]);
 
   const abortPreSpawn = async (
     recordReason: string,
@@ -443,7 +574,7 @@ export async function removeCandidate(
   };
 
   // Pre-spawn guards: verify active Git handle and strict Step 7 payload allowlist
-  // (including no-follow symlink checks on common/target/admin) before spawning Git.
+  // (using ONLY the single flat snapshot) before spawning Git.
   try {
     gitProgramPath(options.program);
   } catch (error) {
@@ -452,6 +583,11 @@ export async function removeCandidate(
       error instanceof Error ? error.message : String(error),
     );
   }
+
+  if (!snapRes.ok) {
+    return abortPreSpawn(snapRes.error, snapRes.error);
+  }
+  const payload = snapRes.snapshot;
 
   const payloadProblem = validateStep7Payload(payload, options.common, dispatchRecord);
   if (payloadProblem !== undefined) {

@@ -1,7 +1,14 @@
 import { readdirSync, readFileSync } from "node:fs";
 
 import { shellQuote, ToolError } from "../shared/output.ts";
-import type { Options, Context, Failure, Pass, ProcessMountSnapshotter } from "./gate.ts";
+import {
+  createOptions,
+  type Options,
+  type Context,
+  type Failure,
+  type Pass,
+  type ProcessMountSnapshotter,
+} from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
 import { gitProgram, gitSelectionActive, requireProgram, withGitSelection } from "./git-program.ts";
@@ -272,15 +279,16 @@ async function inspectInventoryBody(
     }
     processes = processObservation(options.processes, witness);
   }
-  const effective: Options = { ...options, cwd };
-  if (mountTable !== undefined) effective.mountTable = mountTable;
+  const effective: Options = createOptions(options);
+  effective.cwd = cwd;
+  effective.mountTable = mountTable;
   effectiveOptions = effective;
   const retry = policyRetry(effective);
   const safeRetry = hasUserinfo(retry) ? "swarmready help worktree" : retry;
   try {
     return await witness.wrapHelper(repoScope, async () => {
       if (program === undefined || !(await validPolicy(effective, git)))
-        delete effective.defaultBranch;
+        effective.defaultBranch = undefined;
       const effectiveRetry = policyRetry(effective);
       const lookup = (data: string[]) => lookupIdentities(data, program ?? null);
       const { targets, shared, identities } = await resolveIdentities(
@@ -294,7 +302,9 @@ async function inspectInventoryBody(
         ...targets.filter((t) => t !== undefined),
       ];
       const contexts = entries.map((entry, index): Context => {
-        const ctx: Context = {
+        return {
+          admin: undefined,
+          treeConfig: undefined,
           ownership,
           processes,
           entry,
@@ -309,9 +319,16 @@ async function inspectInventoryBody(
           registeredPaths,
           gitRepo,
           retry: effectiveRetry,
+          processScanAllowsSecondary: undefined,
+          forgeObservation: undefined,
+          processScanObservedAt: undefined,
+          mountTable,
+          containerInspection: undefined,
+          evidenceFiles: undefined,
+          ignoredEntries: undefined,
+          prunedDisposable: undefined,
+          sparseSkipWorktree: undefined,
         };
-        if (mountTable !== undefined) ctx.mountTable = mountTable;
-        return ctx;
       });
       activeContexts = contexts;
       const decisions = await gateVerdicts(contexts);

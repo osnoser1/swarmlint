@@ -2414,3 +2414,504 @@ void test("O1 & O2: stderrTail redacts URL userinfo and control chars; NaN postB
   assert.equal(res2.reason, "remove-failed");
   assert.equal(events2.includes("post:worktree-list"), false);
 });
+
+// =========================================================================
+// 13. #661 hardening regressions (F-r2-1, F-r2-2, F-r2-3, O-r2-1, O-r2-3)
+// =========================================================================
+void test("#661 F-r2-1/F-r2-2/F-r2-3/O-r2-1/O-r2-3 hardening regressions", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, git } = makeFixture(t);
+  const wt = join(root, "wt-661");
+  git(repo, "worktree", "add", "--detach", wt, "HEAD");
+  const target = realpathSync(wt);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  writeFileSync(join(target, "dirty.txt"), "keep-me\n");
+  const pinRes = await captureCheckoutPins(utf8PathBytes(target), utf8PathBytes(admin));
+  assert.equal(pinRes.ok, true);
+
+  const spawnMarker = join(root, "git-661-spawned");
+  const evilBin = join(root, "evil-bin-661");
+  mkdirSync(evilBin, { mode: 0o700 });
+  makeRealGitWrapper(
+    t,
+    root,
+    `case "$*" in
+      *"worktree remove"*)
+        printf 'spawned' > ${JSON.stringify(spawnMarker)}
+        exec "$REAL_GIT" "$@"
+        ;;
+      *)
+        exec "$REAL_GIT" "$@"
+        ;;
+    esac`,
+  );
+  const processMount = createLinuxProcessMountProvider({ readMountinfo: () => baseMountinfo });
+  const baseline = processMount.readMountSnapshot();
+
+  const runRejected = async (
+    label: string,
+    mutate: (base: Step7LaunchPayload) => {
+      payload: Step7LaunchPayload;
+      effectiveCommon?: string;
+    },
+  ) => {
+    rmSync(spawnMarker, { force: true });
+    const admission = createLinuxAdmissionProvider({ lockDir });
+    const hold = await admission.acquire(
+      [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold, label);
+    try {
+      const { payload: basePayload, dispatch } = makePayloadAndDispatch({
+        common,
+        target,
+        admin,
+        head,
+        branch: null,
+        pins: pinRes.pins,
+        lockFds: admission.mutatorFds(hold),
+        lockFiles: admission.lockPaths(hold),
+        journalDir,
+      });
+      const built = mutate(basePayload);
+      const res = await withGitSelection(async () =>
+        removeCandidate({
+          repo,
+          common: built.effectiveCommon ?? common,
+          program: requireProgram(gitProgram()),
+          payload: built.payload,
+          dispatchRecord: dispatch,
+          baselineMountTable: baseline,
+          admission,
+          hold,
+          processMount,
+          journalDir,
+          retryCommand: "R-661",
+        }),
+      );
+      assert.equal(res.ok, false, label);
+      assert.equal(res.reason, "remove-failed", label);
+      assert.equal(res.mutated, false, label + " must fail pre-spawn with mutated: false");
+      assert.equal(existsSync(spawnMarker), false, label + " must not spawn Git");
+      assert.equal(existsSync(target), true, label + " must preserve checkout");
+    } finally {
+      await admission.release(hold);
+    }
+  };
+
+  // F-r2-1: prototype-inherited GIT_EXEC_PATH on env must be rejected pre-spawn.
+  await runRejected("env_proto_GIT_EXEC_PATH", (base) => {
+    const protoEnv = Object.create({ GIT_EXEC_PATH: evilBin }) as NodeJS.ProcessEnv;
+    Object.assign(protoEnv, base.env);
+    return { payload: { ...base, env: protoEnv } };
+  });
+
+  // F-r2-1: TOCTOU getter on env.GIT_EXEC_PATH (undefined on 1st read, evilBin on 2nd)
+  // must never reach superviseMutator because a single flat snapshot is validated & passed.
+  {
+    rmSync(spawnMarker, { force: true });
+    const envProbe = join(root, "env-probe-661");
+    makeRealGitWrapper(
+      t,
+      root,
+      `case "$*" in
+        *"worktree remove"*)
+          printf '%s' "\${GIT_EXEC_PATH:-UNSET}" > ${JSON.stringify(envProbe)}
+          exec "$REAL_GIT" "$@"
+          ;;
+        *)
+          exec "$REAL_GIT" "$@"
+          ;;
+      esac`,
+    );
+    const admission = createLinuxAdmissionProvider({ lockDir });
+    const hold = await admission.acquire(
+      [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold);
+    try {
+      const { payload: basePayload, dispatch } = makePayloadAndDispatch({
+        common,
+        target,
+        admin,
+        head,
+        branch: null,
+        pins: pinRes.pins,
+        lockFds: admission.mutatorFds(hold),
+        lockFiles: admission.lockPaths(hold),
+        journalDir,
+      });
+      const toctouEnv: NodeJS.ProcessEnv = { ...basePayload.env };
+      let reads = 0;
+      Object.defineProperty(toctouEnv, "GIT_EXEC_PATH", {
+        enumerable: true,
+        get() {
+          reads++;
+          return reads === 1 ? undefined : evilBin;
+        },
+      });
+      await withGitSelection(async () =>
+        removeCandidate({
+          repo,
+          common,
+          program: requireProgram(gitProgram()),
+          payload: { ...basePayload, env: toctouEnv },
+          dispatchRecord: dispatch,
+          baselineMountTable: baseline,
+          admission,
+          hold,
+          processMount,
+          journalDir,
+          retryCommand: "R-661-TOCTOU-ENV",
+        }),
+      );
+      assert.equal(reads, 1, "env_getter_toctou_GIT_EXEC_PATH must read each env key at most once");
+      if (existsSync(envProbe)) {
+        assert.equal(readFileSync(envProbe, "utf8"), "UNSET");
+      }
+    } finally {
+      await admission.release(hold);
+    }
+  }
+
+  // F-r2-1: TOCTOU getter on argv that returns a valid token first then "--force" on 2nd read
+  // must read argv ONCE so "--force" can never reach superviseMutator.
+  {
+    const argvProbe = join(root, "argv-probe-661");
+    makeRealGitWrapper(
+      t,
+      root,
+      `case "$*" in
+        *"worktree remove"*)
+          printf '%s' "$*" > ${JSON.stringify(argvProbe)}
+          exec "$REAL_GIT" "$@"
+          ;;
+        *)
+          exec "$REAL_GIT" "$@"
+          ;;
+      esac`,
+    );
+    const admission = createLinuxAdmissionProvider({ lockDir });
+    const hold = await admission.acquire(
+      [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold);
+    try {
+      const { payload: basePayload, dispatch } = makePayloadAndDispatch({
+        common,
+        target,
+        admin,
+        head,
+        branch: null,
+        pins: pinRes.pins,
+        lockFds: admission.mutatorFds(hold),
+        lockFiles: admission.lockPaths(hold),
+        journalDir,
+      });
+      const toctouArgv = [...basePayload.argv];
+      const firstToken = toctouArgv[0] ?? "--no-optional-locks";
+      let argvReads = 0;
+      Object.defineProperty(toctouArgv, 0, {
+        enumerable: true,
+        get() {
+          argvReads++;
+          return argvReads === 1 ? firstToken : "--force";
+        },
+      });
+      await withGitSelection(async () =>
+        removeCandidate({
+          repo,
+          common,
+          program: requireProgram(gitProgram()),
+          payload: { ...basePayload, argv: toctouArgv },
+          dispatchRecord: dispatch,
+          baselineMountTable: baseline,
+          admission,
+          hold,
+          processMount,
+          journalDir,
+          retryCommand: "R-661-TOCTOU-ARGV",
+        }),
+      );
+      assert.equal(argvReads, 1, "argv_getter_force must read each argv slot at most once");
+      assert.equal(existsSync(target), true, "dirty worktree must not be force-removed");
+      if (existsSync(argvProbe)) {
+        assert.doesNotMatch(readFileSync(argvProbe, "utf8"), /--force/u);
+      }
+    } finally {
+      await admission.release(hold);
+    }
+  }
+
+  // Restore marker wrapper for the remaining pre-spawn rejection cases.
+  makeRealGitWrapper(
+    t,
+    root,
+    `case "$*" in
+      *"worktree remove"*)
+        printf 'spawned' > ${JSON.stringify(spawnMarker)}
+        exec "$REAL_GIT" "$@"
+        ;;
+      *)
+        exec "$REAL_GIT" "$@"
+        ;;
+    esac`,
+  );
+
+  // F-r2-1: LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, GCONV_PATH, LD_DEBUG_OUTPUT, HOSTALIASES rejected pre-spawn.
+  for (const key of [
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "GCONV_PATH",
+    "LD_DEBUG_OUTPUT",
+    "HOSTALIASES",
+  ] as const) {
+    await runRejected(key, (base) => ({
+      payload: { ...base, env: { ...base.env, [key]: "/tmp/evil-" + key.toLowerCase() } },
+    }));
+  }
+
+  // F2: pinnedGitEnvironment() strips loader/glibc env vars from parent process.env.
+  {
+    const loaderKeys = [
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH",
+      "LD_AUDIT",
+      "GCONV_PATH",
+      "LD_DEBUG_OUTPUT",
+      "HOSTALIASES",
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+    for (const k of loaderKeys) {
+      saved.set(k, process.env[k]);
+      process.env[k] = "/tmp/parent-" + k.toLowerCase();
+    }
+    try {
+      const pinned = pinnedGitEnvironment();
+      for (const k of loaderKeys) {
+        assert.equal(pinned[k], undefined, "pinnedGitEnvironment must strip " + k);
+      }
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  }
+
+  // F-r2-2: missing common directory fails pre-spawn with mutated: false.
+  const missingCommon = join(root, "no-such-common.git");
+  await runRejected("common_ENOENT", (base) => ({
+    effectiveCommon: missingCommon,
+    payload: {
+      ...base,
+      cwd: missingCommon,
+      argv: [
+        ...pinnedGitSettings,
+        "-C",
+        missingCommon,
+        "--git-dir=" + missingCommon,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    },
+  }));
+
+  // F-r2-3: ANSI bytes in filter driver name and .smudge= rejected pre-spawn.
+  await runRejected("ansi_driver_name", (base) => ({
+    payload: {
+      ...base,
+      argv: [
+        ...pinnedGitSettings,
+        "-c",
+        "filter.evil\u001b[31m.clean=",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    },
+  }));
+  await runRejected("disallowed_smudge_override", (base) => ({
+    payload: {
+      ...base,
+      argv: [
+        ...pinnedGitSettings,
+        "-c",
+        "filter.lfs.smudge=",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    },
+  }));
+  await runRejected("whitespace_only_driver_name", (base) => ({
+    payload: {
+      ...base,
+      argv: [
+        ...pinnedGitSettings,
+        "-c",
+        "filter.   .clean=",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    },
+  }));
+
+  // F1 (#661 F-r2-3 regression): legitimate filter driver name containing space (0x20) is allowed.
+  {
+    rmSync(spawnMarker, { force: true });
+    const admission = createLinuxAdmissionProvider({ lockDir });
+    const hold = await admission.acquire(
+      [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold);
+    try {
+      const { payload, dispatch } = makePayloadAndDispatch({
+        common,
+        target,
+        admin,
+        head,
+        branch: null,
+        pins: pinRes.pins,
+        lockFds: admission.mutatorFds(hold),
+        lockFiles: admission.lockPaths(hold),
+        journalDir,
+      });
+      await withGitSelection(async () =>
+        removeCandidate({
+          repo,
+          common,
+          program: requireProgram(gitProgram()),
+          payload: {
+            ...payload,
+            argv: [
+              ...pinnedGitSettings,
+              "-c",
+              "filter.with space.clean=",
+              "-c",
+              "filter.with space.process=",
+              "-c",
+              "filter.with space.required=false",
+              "-C",
+              common,
+              "--git-dir=" + common,
+              "worktree",
+              "remove",
+              "--",
+              target,
+            ],
+          },
+          dispatchRecord: dispatch,
+          baselineMountTable: baseline,
+          admission,
+          hold,
+          processMount,
+          journalDir,
+          retryCommand: "R-661-F1-SPACE",
+        }),
+      );
+      assert.equal(
+        existsSync(spawnMarker),
+        true,
+        "F1: filter.with space.clean= must be allowed to spawn git worktree remove",
+      );
+    } finally {
+      await admission.release(hold);
+    }
+  }
+
+  // O-r2-1: procHidesPeers() must fail closed when /proc mount root (fields[3]) is not "/".
+  assert.equal(
+    groupHasLiveMembers(42424, {
+      platform: "linux",
+      kill: () => true,
+      readdir: () => ["42424"],
+      readFile: () => "42424 (git) Z 1 42424 42424 0 -1 0",
+      readMountinfo: () => "21 20 0:4 /sub /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n",
+    }),
+    true,
+    "O-r2-1: non-root /proc mount must fail closed",
+  );
+
+  // O-r2-3: sanitizeStderrTail strips OSC (BEL & ST) and C1 CSI (\u009b) escapes.
+  makeRealGitWrapper(
+    t,
+    root,
+    `case "$*" in
+      *"worktree remove"*)
+        printf '\\033]0;evil-title\\007\\033]2;evil-st\\033\\\\\\302\\23331mfatal: clean-msg\\302\\2330m\\n' >&2
+        exit 128
+        ;;
+      *)
+        exec "$REAL_GIT" "$@"
+        ;;
+    esac`,
+  );
+  {
+    const admission = createLinuxAdmissionProvider({ lockDir });
+    const hold = await admission.acquire(
+      [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold);
+    try {
+      const { payload, dispatch } = makePayloadAndDispatch({
+        common,
+        target,
+        admin,
+        head,
+        branch: null,
+        pins: pinRes.pins,
+        lockFds: admission.mutatorFds(hold),
+        lockFiles: admission.lockPaths(hold),
+        journalDir,
+      });
+      const res = await withGitSelection(async () =>
+        removeCandidate({
+          repo,
+          common,
+          program: requireProgram(gitProgram()),
+          payload,
+          dispatchRecord: dispatch,
+          baselineMountTable: baseline,
+          admission,
+          hold,
+          processMount,
+          journalDir,
+          retryCommand: "R-661-O-r2-3",
+        }),
+      );
+      assert.equal(res.ok, false);
+      assert.doesNotMatch(res.detail, /evil-title|evil-st/u);
+      assert.equal(res.detail.includes("\u001b"), false);
+      assert.equal(res.detail.includes("\u009b"), false);
+      assert.match(res.detail, /fatal: clean-msg/u);
+    } finally {
+      await admission.release(hold);
+    }
+  }
+});

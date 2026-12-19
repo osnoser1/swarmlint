@@ -1,5 +1,5 @@
 import { shellQuote } from "../shared/output.ts";
-import type { Context, Failure, Options } from "./gate.ts";
+import { emptyOptions, type Context, type Failure, type Options } from "./gate.ts";
 import { policyRetry, validPolicy } from "./gates/protected-branch.ts";
 import { gitProgram, requireProgram } from "./git-program.ts";
 import {
@@ -13,9 +13,10 @@ import {
   type GitInspection,
   type PeerGitEntry,
 } from "./git.ts";
-import { lookupIdentities, resolveIdentities } from "./identity-batch.ts";
+import { lookupIdentities, resolveIdentities, type Identity } from "./identity-batch.ts";
 import { checkIndex, gateVerdicts } from "./inventory.ts";
 import { latin1PathBytes } from "./journal.ts";
+import { defaultWitnessDir } from "./lock-dir.ts";
 import type { Table } from "./mounts.ts";
 import { ownershipPass, type Ownership } from "./ownership.ts";
 import type { StallWitnessProvider } from "./platform.ts";
@@ -55,11 +56,11 @@ export interface PeerGitBaseline {
 }
 
 export interface EligibilityOptions extends Options {
-  readonly passBudgetMs?: number;
-  readonly processMount?: LinuxProcessMountProvider;
-  readonly validationChildren?: ReadonlyMap<string, readonly string[]>;
-  readonly capturePeerGitBaseline?: boolean;
-  readonly runner?: GitInspection;
+  readonly passBudgetMs?: number | undefined;
+  readonly processMount?: LinuxProcessMountProvider | undefined;
+  readonly validationChildren?: ReadonlyMap<string, readonly string[]> | undefined;
+  readonly capturePeerGitBaseline?: boolean | undefined;
+  readonly runner?: GitInspection | undefined;
 }
 
 export interface EligibilityResult {
@@ -95,7 +96,7 @@ function verifyValidationSubtrees(
   declared: ReadonlyMap<string, readonly string[]> | undefined,
   entries: readonly Registration[],
   targets: readonly (string | undefined)[],
-  identities: readonly { candidate: { target: string; admin: string } | undefined }[],
+  identities: readonly Identity[],
   common: string,
 ): Map<string, string[]> {
   const verified = new Map<string, string[]>();
@@ -152,13 +153,18 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       if (cap <= 0) return Promise.reject(new Error("Eligibility pass exceeded deadline"));
       return inspectGit(requireProgram(program), cwd, args, ceiling, cap);
     });
-  const witness: StallWitnessProvider = options.stallWitness ?? createLinuxStallWitness();
+  const witnessDir = defaultWitnessDir(options.lockDir);
+  const witness: StallWitnessProvider =
+    options.stallWitness ?? createLinuxStallWitness(witnessDir === undefined ? {} : { witnessDir });
   const processMount =
     options.processMount ??
     createLinuxProcessMountProvider({
       ...(options.processes === undefined ? {} : { processSource: options.processes }),
       witness,
       monotonic,
+      ...(options.containersConfig === undefined
+        ? {}
+        : { containersConfig: options.containersConfig }),
     });
 
   const { repo } = options;
@@ -166,25 +172,33 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
     discoverGit(program, repo, options.cwd, query, options.runner);
   const gitRepo = "git -C " + shellQuote(repo);
 
-  const { entries, common, cwd } = await witness.wrapHelper(
-    discoverWitnessScope(repo),
-    async () => {
-      const discoveredEntries = registrations(await discover("registrations"));
-      const output = await discover("common-dir");
-      if (output[output.length - 1] !== 10) throw new Error("Incomplete Git common directory");
-      const cap = remainingTimeout();
-      if (cap <= 0) throw new Error("Discovery exceeded monotonic deadline");
-      const discoveredCommon = await outside("real", utf8.decode(output.subarray(0, -1)), "", cap);
-      const cwdCap = remainingTimeout();
-      if (cwdCap <= 0) throw new Error("Discovery exceeded monotonic deadline");
-      const discoveredCwd = await outside("real", options.cwd, "", cwdCap);
-      return { entries: discoveredEntries, common: discoveredCommon, cwd: discoveredCwd };
-    },
-  );
+  let entries!: Registration[];
+  let common!: string;
+  let cwd!: string;
+  await witness.wrapHelper<void>(discoverWitnessScope(repo), async () => {
+    const discoveredEntries = registrations(await discover("registrations"));
+    const output = await discover("common-dir");
+    if (output[output.length - 1] !== 10) throw new Error("Incomplete Git common directory");
+    const cap = remainingTimeout();
+    if (cap <= 0) throw new Error("Discovery exceeded monotonic deadline");
+    const discoveredCommon = await outside("real", utf8.decode(output.subarray(0, -1)), "", cap);
+    const cwdCap = remainingTimeout();
+    if (cwdCap <= 0) throw new Error("Discovery exceeded monotonic deadline");
+    const discoveredCwd = await outside("real", options.cwd, "", cwdCap);
+    entries = discoveredEntries;
+    common = discoveredCommon;
+    cwd = discoveredCwd;
+  });
 
   const repoScope = repoWitnessScope(common);
+  const ownershipOptions: Options = emptyOptions(options.repo, cwd);
+  ownershipOptions.refs = options.refs;
+  ownershipOptions.patterns = options.patterns;
+  ownershipOptions.ownership = options.ownership;
+  ownershipOptions.now = options.now;
+  ownershipOptions.releasedAt = options.releasedAt;
   const ownership = await ownershipPass(
-    options,
+    ownershipOptions,
     entries.find((entry) => entry.head)?.head.length ?? 0,
     witness,
     repoScope,
@@ -196,7 +210,13 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
   let activeContexts: Context[] = [];
   let effectiveOptions: Options | undefined;
   const processes: Context["processes"] = async (candidates, allow) => {
-    scanPromise ??= processMount.scanBatchWithSnapshot(candidates, allow);
+    scanPromise ??= processMount.scanBatchWithSnapshot(
+      candidates,
+      allow,
+      options.containersConfig === undefined
+        ? undefined
+        : { containersConfig: options.containersConfig },
+    );
     const scanned = await scanPromise;
     processScanObservedAt = scanned.observedAt;
     if (options.mountTable === undefined) {
@@ -217,16 +237,47 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
     return scanned.view;
   };
 
-  return witness.wrapHelper(repoScope, async () => {
-    const effective: Options = {
-      ...options,
-      cwd,
-      deadlineMs,
-      ...(mountTable === undefined ? {} : { mountTable }),
-    };
+  let result!: EligibilityResult;
+  await witness.wrapHelper<void>(repoScope, async () => {
+    const effective: Options = emptyOptions(options.repo, cwd);
+    effective.ignored = options.ignored;
+    effective.proof = options.proof;
+    effective.ownership = options.ownership;
+    effective.processAllowlist = options.processAllowlist;
+    effective.now = options.now;
+    effective.forge = options.forge;
+    effective.remoteLookup = options.remoteLookup;
+    effective.trustedRemotes = options.trustedRemotes;
+    effective.lookupTimeoutMs = options.lookupTimeoutMs;
+    effective.identityLookup = options.identityLookup;
+    effective.releasedAt = options.releasedAt;
+    effective.processes = options.processes;
+    effective.defaultBranch = options.defaultBranch;
+    effective.refs = options.refs;
+    effective.patterns = options.patterns;
+    effective.minIdleHours = options.minIdleHours;
+    effective.walkBudgetMs = options.walkBudgetMs;
+    effective.monotonic = options.monotonic;
+    effective.stallWitness = options.stallWitness;
+    effective.journalDir = options.journalDir;
+    effective.lockDir = options.lockDir;
+    effective.recoveryCommand = options.recoveryCommand;
+    effective.journalDirCheck = options.journalDirCheck;
+    effective.admissionProbe = options.admissionProbe;
+    effective.journalLstat = options.journalLstat;
+    effective.automatic = options.automatic;
+    effective.autoRetireEnabled = options.autoRetireEnabled;
+    effective.optOutLabels = options.optOutLabels;
+    effective.singlePathRetry = options.singlePathRetry;
+    effective.mountTable = mountTable;
+    effective.processMount = undefined;
+    effective.treeLstat = options.treeLstat;
+    effective.excludedSubtrees = options.excludedSubtrees;
+    effective.deadlineMs = deadlineMs;
+    effective.containersConfig = options.containersConfig;
     effectiveOptions = effective;
     if (program === undefined || !(await validPolicy(effective, git)))
-      delete effective.defaultBranch;
+      effective.defaultBranch = undefined;
     const effectiveRetry = policyRetry(effective);
     const lookup = (data: string[]) => lookupIdentities(data, program ?? null);
     const { targets, shared, identities } = await resolveIdentities(
@@ -251,7 +302,9 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
     ];
 
     const contexts = entries.map((entry, index): Context => {
-      const ctx: Context = {
+      return {
+        admin: undefined,
+        treeConfig: undefined,
         ownership,
         processes,
         entry,
@@ -266,43 +319,58 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
         registeredPaths,
         gitRepo,
         retry: effectiveRetry,
-        ...(mountTable === undefined ? {} : { mountTable }),
-        ...(options.containersConfig === "none"
-          ? { containerInspection: "skipped-by-config" as const }
-          : {}),
+        processScanAllowsSecondary: undefined,
+        forgeObservation: undefined,
+        processScanObservedAt: undefined,
+        mountTable,
+        containerInspection: options.containersConfig === "none" ? "skipped-by-config" : undefined,
+        evidenceFiles: undefined,
+        ignoredEntries: undefined,
+        prunedDisposable: undefined,
+        sparseSkipWorktree: undefined,
       };
-      return ctx;
     });
     activeContexts = contexts;
 
     let decisions: Map<Context, EligibilityDecision>;
     if (monotonic() >= deadlineMs) {
-      decisions = new Map(
-        contexts.map((context) => [
-          context,
-          {
-            verdict: "keep",
-            reason: "inspection-timeout",
-            next: hasUserinfo(effectiveRetry) ? "swarmready help worktree" : effectiveRetry,
-          },
-        ]),
-      );
+      decisions = new Map<Context, EligibilityDecision>();
+      const timeoutNext = hasUserinfo(effectiveRetry) ? "swarmready help worktree" : effectiveRetry;
+      for (const context of contexts) {
+        decisions.set(context, {
+          verdict: "keep",
+          reason: "inspection-timeout",
+          next: timeoutNext,
+        });
+      }
     } else {
       try {
         decisions = await gateVerdicts(contexts);
       } catch (error) {
         const reason =
           error instanceof StalledWitnessError ? "inspection-timeout" : "inspection-incomplete";
-        decisions = new Map(
-          contexts.map((context) => [
-            context,
-            {
-              verdict: "keep",
-              reason,
-              next: hasUserinfo(effectiveRetry) ? "swarmready help worktree" : effectiveRetry,
-            },
-          ]),
-        );
+        const errNext = hasUserinfo(effectiveRetry) ? "swarmready help worktree" : effectiveRetry;
+        decisions = new Map<Context, EligibilityDecision>();
+        for (const context of contexts) {
+          decisions.set(context, {
+            verdict: "keep",
+            reason,
+            next: errNext,
+          });
+        }
+      }
+    }
+
+    // On Linux, if checkout-process was bypassed by a test harness preload and
+    // no scan ran yet, still read a live mountinfo snapshot so Step 6 has a real
+    // baseline (failing closed if /proc/self/mountinfo is unreadable).
+    if (scanPromise === undefined && process.platform === "linux" && mountTable === undefined) {
+      try {
+        mountTable = processMount.readMountSnapshot();
+        effective.mountTable = mountTable;
+        for (const ctx of contexts) ctx.mountTable = mountTable;
+      } catch {
+        // Leave mountTable undefined so the fail-closed check below keeps passing candidates.
       }
     }
 
@@ -375,7 +443,7 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       };
     });
 
-    return {
+    result = {
       common,
       cwd,
       entries,
@@ -386,4 +454,5 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       candidates,
     };
   });
+  return result;
 }

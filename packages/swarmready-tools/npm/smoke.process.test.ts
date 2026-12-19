@@ -57,7 +57,7 @@ function write(path: string, text: string, mode = 0o644) {
 function defaultRetire(simulated: string, mode: "native" | "fallback"): Answer {
   if (simulated.startsWith("darwin-")) return retireKeep("platform-unsupported");
   if (mode === "native") return retireKeep("runtime-unsupported", retireScript);
-  return retireKeep("retire-unavailable");
+  return retireKeep("discovery-failed");
 }
 
 function nativeShim(answers: Answers, simulated: string) {

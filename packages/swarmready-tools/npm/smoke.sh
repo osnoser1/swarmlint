@@ -31,8 +31,8 @@ if (r?.ok === true) {
 }
 # npm bins are links, so PATH holds only the selected runtime. Retire keeps
 # and exits 1: platform-unsupported on macOS, runtime-unsupported for the
-# native build and retire-unavailable for Node.js. Without Node.js or the
-# native build it exits 127 and never runs Bun.
+# native build and discovery-failed for Node.js without git on PATH. Without
+# Node.js or the native build it exits 127 and never runs Bun.
 check_retire() {
   status=0
   PATH=$PWD/runtime node_modules/.bin/swarmready worktree retire --repo-dir repo --json \
@@ -47,7 +47,7 @@ check_retire() {
   case $target:$mode in
     darwin-*:*) expected=platform-unsupported ;;
     *:native) expected=runtime-unsupported ;;
-    *) expected=retire-unavailable ;;
+    *) expected=discovery-failed ;;
   esac
   got=$(EXPECTED=$expected node -e 'let r; try { r = require("./retire.json") } catch {}
 const code = r?.error?.code, row = Array.isArray(r?.data) ? r.data[0] : undefined;

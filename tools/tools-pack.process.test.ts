@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -71,13 +71,30 @@ void test(
         for (const path of ["SKILL.md", "references/maintenance.md", "references/recovery.md"])
           assert.ok(existsSync(join(skill, path)), path);
         evidenceSmoke(bin, project);
-        // The launcher runs retire under this Node.js, which keeps every checkout.
-        const retire = JSON.parse(run(bin, ["worktree", "retire", "--json"], project, 1)) as {
+        // The launcher runs retire under this Node.js; project is not a Git repository.
+        // Keep XDG_STATE_HOME outside /tmp so Linux stall-witness setup reaches discovery.
+        const stateBase =
+          process.env.XDG_STATE_HOME !== undefined &&
+          process.env.XDG_STATE_HOME !== "" &&
+          !process.env.XDG_STATE_HOME.startsWith("/tmp")
+            ? process.env.XDG_STATE_HOME
+            : join(homedir(), ".local", "state");
+        mkdirSync(stateBase, { recursive: true, mode: 0o700 });
+        const retireState = mkdtempSync(join(stateBase, "tools-pack-state-"));
+        t.after(() => rmSync(retireState, { recursive: true, force: true }));
+        const retire = JSON.parse(
+          run(
+            "env",
+            ["XDG_STATE_HOME=" + retireState, bin, "worktree", "retire", "--json"],
+            project,
+            1,
+          ),
+        ) as {
           data: { reason: string }[];
         };
         assert.equal(
           retire.data[0]?.reason,
-          process.platform === "linux" ? "retire-unavailable" : "platform-unsupported",
+          process.platform === "linux" ? "discovery-failed" : "platform-unsupported",
         );
       });
     }

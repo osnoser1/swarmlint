@@ -109,7 +109,7 @@ function validOwnedFile(stat: BigIntStats, uid: number): boolean {
     stat.isFile() &&
     stat.nlink === 1n &&
     stat.uid === BigInt(uid) &&
-    (stat.mode & 0o777n) === 0o600n &&
+    (stat.mode & 0o7777n) === 0o600n &&
     stat.size >= 0n &&
     stat.size <= BigInt(advisoryMaxBytes)
   );
@@ -293,7 +293,7 @@ export function publishAdvisoryCache(options: PublishAdvisoryOptions): PublishAd
   try {
     fileFd = openSync(tempPath, openFlags, 0o600);
     const stat = fstatSync(fileFd, { bigint: true });
-    if (!stat.isFile() || stat.uid !== BigInt(uid) || (stat.mode & 0o777n) !== 0o600n)
+    if (!stat.isFile() || stat.uid !== BigInt(uid) || (stat.mode & 0o7777n) !== 0o600n)
       throw new Error("Created advisory cache file does not have owner-only mode 0600.");
     writeFileSync(fileFd, bytes);
     fsyncSync(fileFd);

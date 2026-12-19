@@ -47,21 +47,56 @@ export async function revalidateCandidates(
     options.proof === undefined
       ? undefined
       : {
-          ...options.proof,
+          store: options.proof.store,
+          repo: options.proof.repo,
+          root: options.proof.root,
           neededUntil: Math.max(options.proof.neededUntil, neededUntil),
+          now: options.proof.now,
         };
 
   const evalOptions: EligibilityOptions = {
-    ...options,
-    stallWitness: witness,
-    monotonic,
-    passBudgetMs,
-    deadlineMs,
+    ignored: options.ignored,
+    proof,
+    ownership: options.ownership,
+    processAllowlist: options.processAllowlist,
+    now: options.now,
+    forge: options.forge,
+    remoteLookup: options.remoteLookup,
+    trustedRemotes: options.trustedRemotes,
+    lookupTimeoutMs: options.lookupTimeoutMs,
+    identityLookup: options.identityLookup,
     releasedAt: options.releasedAt,
-    ...(proof === undefined ? {} : { proof }),
+    processes: options.processes,
+    repo: options.repo,
+    cwd: options.cwd,
+    defaultBranch: options.defaultBranch,
+    refs: options.refs,
+    patterns: options.patterns,
+    minIdleHours: options.minIdleHours,
+    walkBudgetMs: options.walkBudgetMs,
+    monotonic,
+    stallWitness: witness,
+    journalDir: options.journalDir,
+    lockDir: options.lockDir,
+    recoveryCommand: options.recoveryCommand,
+    journalDirCheck: options.journalDirCheck,
+    admissionProbe: options.admissionProbe,
+    journalLstat: options.journalLstat,
+    automatic: options.automatic,
+    autoRetireEnabled: options.autoRetireEnabled,
+    optOutLabels: options.optOutLabels,
+    singlePathRetry: options.singlePathRetry,
+    mountTable: undefined,
+    processMount: options.processMount,
+    treeLstat: options.treeLstat,
+    excludedSubtrees: options.excludedSubtrees,
+    deadlineMs,
+    containersConfig: options.containersConfig,
+    passBudgetMs,
+    validationChildren: options.validationChildren,
     capturePeerGitBaseline: true,
+    runner: options.runner,
   };
-  delete evalOptions.mountTable;
   const eligibility = await evaluateEligibility(evalOptions);
 
   const rawListNext = "git -C " + shellQuote(options.repo) + " worktree list --porcelain";
@@ -73,6 +108,18 @@ export async function revalidateCandidates(
   const commonBytes = utf8PathBytes(eligibility.common);
   const updated: CandidateEligibility[] = [];
 
+  const withKeep = (
+    item: CandidateEligibility,
+    reason: string,
+    next: string,
+  ): CandidateEligibility => ({
+    entry: item.entry,
+    target: item.target,
+    admin: item.admin,
+    context: item.context,
+    decision: { verdict: "keep", reason, next },
+  });
+
   for (const item of eligibility.candidates) {
     if (item.decision.verdict !== "pass") {
       updated.push(item);
@@ -81,30 +128,17 @@ export async function revalidateCandidates(
     const target = item.target;
     const admin = item.admin;
     if (target === undefined || admin === undefined) {
-      updated.push({
-        ...item,
-        decision: { verdict: "keep", reason: "checkout-changed", next: listNext },
-      });
+      updated.push(withKeep(item, "checkout-changed", listNext));
       continue;
     }
     const expectedPins = options.expectedPinsByTarget.get(target);
     if (expectedPins === undefined) {
-      updated.push({
-        ...item,
-        decision: { verdict: "keep", reason: "checkout-changed", next: listNext },
-      });
+      updated.push(withKeep(item, "checkout-changed", listNext));
       continue;
     }
     const remaining = Math.min(inspectionTimeout, Math.floor(deadlineMs - monotonic()));
     if (remaining <= 0) {
-      updated.push({
-        ...item,
-        decision: {
-          verdict: "keep",
-          reason: "inspection-timeout",
-          next: safeRetryFor(item),
-        },
-      });
+      updated.push(withKeep(item, "inspection-timeout", safeRetryFor(item)));
       continue;
     }
     const livePins = await captureCheckoutPins(utf8PathBytes(target), utf8PathBytes(admin), {
@@ -114,28 +148,32 @@ export async function revalidateCandidates(
     });
     if (!livePins.ok) {
       const timedOut = livePins.reason === "inspection-timeout";
-      updated.push({
-        ...item,
-        decision: {
-          verdict: "keep",
-          reason: timedOut ? "inspection-timeout" : "checkout-changed",
-          next: timedOut ? safeRetryFor(item) : listNext,
-        },
-      });
+      updated.push(
+        withKeep(
+          item,
+          timedOut ? "inspection-timeout" : "checkout-changed",
+          timedOut ? safeRetryFor(item) : listNext,
+        ),
+      );
       continue;
     }
     if (!pinsEqual(expectedPins, livePins.pins)) {
-      updated.push({
-        ...item,
-        decision: { verdict: "keep", reason: "checkout-changed", next: listNext },
-      });
+      updated.push(withKeep(item, "checkout-changed", listNext));
       continue;
     }
     updated.push(item);
   }
 
   return {
-    ...eligibility,
+    common: eligibility.common,
+    cwd: eligibility.cwd,
+    entries: eligibility.entries,
+    ownership: eligibility.ownership,
+    mountTable: eligibility.mountTable,
+    processScanObservedAt: eligibility.processScanObservedAt,
+    ...(eligibility.peerGitBaseline === undefined
+      ? {}
+      : { peerGitBaseline: eligibility.peerGitBaseline }),
     candidates: updated,
   };
 }
