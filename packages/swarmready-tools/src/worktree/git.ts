@@ -97,6 +97,12 @@ export type GitInspection = (
 export type RemoteLookup = (cwd: string, args: string[], timeout: number) => Promise<Buffer>;
 export type DiscoveryQuery = "registrations" | "common-dir";
 
+export const pinnedGitSettings: readonly string[] = [...settings, ...checkoutSettings];
+
+export function pinnedGitEnvironment(ceiling?: string): NodeJS.ProcessEnv {
+  return environment(false, ceiling);
+}
+
 // ceiling: Git does not look in or above this directory for a repository.
 export function inspectGit(
   program: GitProgram,
@@ -184,8 +190,14 @@ export function superviseIdentity(
   git: GitProgram,
   source: string,
   data: string[],
+  timeout = inspectionTimeout,
 ): Promise<Buffer> {
-  return superviseNode(node, source, [Buffer.from(gitProgramPath(git)).toString("hex"), ...data]);
+  return superviseNode(
+    node,
+    source,
+    [Buffer.from(gitProgramPath(git)).toString("hex"), ...data],
+    timeout,
+  );
 }
 
 // This prelude runs in the supervised worker. Its caller decodes and checks
