@@ -133,10 +133,20 @@ else if (mode === "observer-fds") {
   }
   if (paths.size !== 2) throw new Error("Use a separate result file for each observer.");
 } else if (mode === "supervise-native-group") {
+  if (!lock) throw new Error("Pass a non-empty scratch directory for supervise-native-group.");
+  const trackedPids = new Set<number>();
+  function killTracked(pid: number): void {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
   function procStat(pid: number): { parent: number; group: number } | undefined {
     try {
       const fields = readFileSync("/proc/" + String(pid) + "/stat", "utf8").split(" ");
-      if (fields[2] !== "Z") return { parent: Number(fields[3]), group: Number(fields[4]) };
+      if (fields[2] !== "Z" && fields[2] !== "X")
+        return { parent: Number(fields[3]), group: Number(fields[4]) };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ESRCH") throw error;
@@ -149,13 +159,7 @@ else if (mode === "observer-fds") {
       await delay(10);
     const survivors = pids.filter((pid) => procStat(pid) !== undefined);
     if (survivors.length > 0) {
-      for (const pid of survivors) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // Already gone.
-        }
-      }
+      for (const pid of survivors) killTracked(pid);
       throw new Error(label + ": " + survivors.join(","));
     }
   }
@@ -167,7 +171,7 @@ else if (mode === "observer-fds") {
     const pending = superviseProcess(
       shellProgram(),
       ["-c", 'sh "$1" "$2" & wait', "test", script, deadlineReady],
-      500,
+      1500,
       true,
     );
     const tick = Symbol("tick");
@@ -178,7 +182,9 @@ else if (mode === "observer-fds") {
     if (!existsSync(deadlineReady))
       throw new Error("Native deadline fixture did not publish grandchild PID.");
     const leaf = Number(readFileSync(deadlineReady, "utf8").trim());
+    if (Number.isInteger(leaf) && leaf > 1) trackedPids.add(leaf);
     const leader = procStat(leaf)?.parent;
+    if (leader !== undefined && leader > 1) trackedPids.add(leader);
     if (!Number.isInteger(leaf) || leaf <= 1 || leader === undefined || leader <= 1)
       throw new Error("Native deadline fixture recorded invalid PIDs.");
     if ((await pending) !== undefined) throw new Error("Native deadline must return undefined.");
@@ -201,10 +207,12 @@ else if (mode === "observer-fds") {
     if (!existsSync(exitReady))
       throw new Error("Native nonzero exit fixture did not publish grandchild PID.");
     const exitLeaf = Number(readFileSync(exitReady, "utf8").trim());
+    if (Number.isInteger(exitLeaf) && exitLeaf > 1) trackedPids.add(exitLeaf);
     if (!Number.isInteger(exitLeaf) || exitLeaf <= 1)
       throw new Error("Native nonzero exit fixture recorded invalid PID.");
     await waitGone([exitLeaf], "Native nonzero leader exit left grandchild alive");
   } finally {
+    for (const pid of trackedPids) if (procStat(pid) !== undefined) killTracked(pid);
     rmSync(work, { recursive: true, force: true });
   }
 } else if (mode === "check-fds") {

@@ -145,7 +145,8 @@ void test("WL-git-removal-failed remove-failed exits 1 without --json", () => {
 function stat(pid: number) {
   try {
     const fields = fs.readFileSync("/proc/" + String(pid) + "/stat", "utf8").split(" ");
-    if (fields[2] !== "Z") return { parent: Number(fields[3]), group: Number(fields[4]) };
+    if (fields[2] !== "Z" && fields[2] !== "X")
+      return { parent: Number(fields[3]), group: Number(fields[4]) };
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     if (code !== "ENOENT" && code !== "ESRCH") throw error;
