@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { contract, reasonExit } from "./contract.ts";
@@ -107,8 +110,22 @@ void test("Bun, Deno and old Node.js keep with a non-looping next", async () => 
   }
 });
 
-void test("supported Linux Node.js reaches discovery and fails closed on non-repo directory", async () => {
-  const row = (await retire(["--repo-dir", "/no-such-repo-a"], true, linuxNode)).rows[0];
+void test("supported Linux Node.js reaches discovery and fails closed on non-repo directory", async (t) => {
+  const base =
+    process.env.XDG_STATE_HOME !== undefined &&
+    process.env.XDG_STATE_HOME !== "" &&
+    !process.env.XDG_STATE_HOME.startsWith("/tmp")
+      ? process.env.XDG_STATE_HOME
+      : join(homedir(), ".local", "state");
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  const stateDir = mkdtempSync(join(base, "retire-test-state-"));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const row = (
+    await retire(["--repo-dir", "/no-such-repo-a"], true, {
+      ...linuxNode,
+      env: { ...process.env, XDG_STATE_HOME: stateDir },
+    })
+  ).rows[0];
   assert.ok(row !== undefined);
   assert.equal(row.reason, "discovery-failed");
   assert.equal(row.next, "git -C /no-such-repo-a worktree list --porcelain");
