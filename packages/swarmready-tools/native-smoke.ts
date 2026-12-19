@@ -99,6 +99,8 @@ try {
   if (process.platform === "linux") {
     run(process.execPath, ["native-probe.ts", "observer-fds"]);
     run(probe, ["observer-fds"]);
+    run(process.execPath, ["native-probe.ts", "supervise-native-group", dir]);
+    run(probe, ["supervise-native-group", dir]);
     const repo = join(dir, "repo");
     const topic = join(dir, "topic");
     run("git", ["init", "-q", "-b", "main", repo]);

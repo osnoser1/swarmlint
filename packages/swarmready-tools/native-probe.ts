@@ -1,5 +1,13 @@
 import { Buffer } from "node:buffer";
-import { existsSync, readlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -124,6 +132,81 @@ else if (mode === "observer-fds") {
     paths.add(results[0].slice(results[0].indexOf(" 1 -> ") + 6));
   }
   if (paths.size !== 2) throw new Error("Use a separate result file for each observer.");
+} else if (mode === "supervise-native-group") {
+  function procStat(pid: number): { parent: number; group: number } | undefined {
+    try {
+      const fields = readFileSync("/proc/" + String(pid) + "/stat", "utf8").split(" ");
+      if (fields[2] !== "Z") return { parent: Number(fields[3]), group: Number(fields[4]) };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ESRCH") throw error;
+    }
+    return undefined;
+  }
+  async function waitGone(pids: number[], label: string): Promise<void> {
+    const end = performance.now() + 1000;
+    while (pids.some((pid) => procStat(pid) !== undefined) && performance.now() < end)
+      await delay(10);
+    const survivors = pids.filter((pid) => procStat(pid) !== undefined);
+    if (survivors.length > 0) {
+      for (const pid of survivors) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+      throw new Error(label + ": " + survivors.join(","));
+    }
+  }
+  const work = mkdtempSync(join(lock, "group-"));
+  try {
+    const script = join(work, "block");
+    writeFileSync(script, 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1"\nexec sleep 15\n');
+    const deadlineReady = join(work, "deadline-ready");
+    const pending = superviseProcess(
+      shellProgram(),
+      ["-c", 'sh "$1" "$2" & wait', "test", script, deadlineReady],
+      500,
+      true,
+    );
+    const tick = Symbol("tick");
+    while (!existsSync(deadlineReady)) {
+      const step = await Promise.race([delay(10, tick), pending]);
+      if (step !== tick) break;
+    }
+    if (!existsSync(deadlineReady))
+      throw new Error("Native deadline fixture did not publish grandchild PID.");
+    const leaf = Number(readFileSync(deadlineReady, "utf8").trim());
+    const leader = procStat(leaf)?.parent;
+    if (!Number.isInteger(leaf) || leaf <= 1 || leader === undefined || leader <= 1)
+      throw new Error("Native deadline fixture recorded invalid PIDs.");
+    if ((await pending) !== undefined) throw new Error("Native deadline must return undefined.");
+    await waitGone([leaf, leader], "Native deadline left process group member alive");
+
+    const exitReady = join(work, "exit-ready");
+    const exitResult = await superviseProcess(
+      shellProgram(),
+      [
+        "-c",
+        'sh "$1" "$2" & while [ ! -f "$2" ]; do sleep 0.01; done; exit 1',
+        "test",
+        script,
+        exitReady,
+      ],
+      5000,
+      true,
+    );
+    if (exitResult !== undefined) throw new Error("Native nonzero exit must return undefined.");
+    if (!existsSync(exitReady))
+      throw new Error("Native nonzero exit fixture did not publish grandchild PID.");
+    const exitLeaf = Number(readFileSync(exitReady, "utf8").trim());
+    if (!Number.isInteger(exitLeaf) || exitLeaf <= 1)
+      throw new Error("Native nonzero exit fixture recorded invalid PID.");
+    await waitGone([exitLeaf], "Native nonzero leader exit left grandchild alive");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 } else if (mode === "check-fds") {
   const inherited = "/proc/self/fd/3";
   if (!existsSync(inherited)) throw new Error("Pass a pipe on fd 3.");
