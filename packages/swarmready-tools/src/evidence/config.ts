@@ -461,7 +461,12 @@ function nonempty(value: string | undefined) {
   return value === "" ? undefined : value;
 }
 
-const configRootOrigins = new WeakSet<StoreConfig>();
+const CONFIG_ROOT_ORIGIN = Symbol("agent-evidence.config-root-origin");
+
+function configRootValue(options: StoreConfig): string | undefined {
+  const value = (options as Record<symbol, unknown>)[CONFIG_ROOT_ORIGIN];
+  return typeof value === "string" ? value : undefined;
+}
 
 export function loadEvidenceConfigResult(options: StoreConfig = {}): {
   config: StoreConfig;
@@ -507,7 +512,8 @@ export function loadEvidenceConfigResult(options: StoreConfig = {}): {
     root === undefined &&
     typeof result.root === "string" &&
     rootSource !== undefined &&
-    (rootSource.file !== OPTIONS || configRootOrigins.has(options));
+    (rootSource.file !== OPTIONS || configRootValue(options) === result.root);
+  if (rootFromConfig) (result as Record<symbol, unknown>)[CONFIG_ROOT_ORIGIN] = result.root;
   const shared = result.sensitivity as Partial<SensitivityConfig> | undefined;
   const guard = createCoreSensitivityPolicy();
   const core = adapt(guard);
@@ -528,7 +534,6 @@ export function loadEvidenceConfigResult(options: StoreConfig = {}): {
       "repos." + key + ".",
     );
   }
-  if (rootFromConfig) configRootOrigins.add(config);
   return { config, rootFromConfig };
 }
 

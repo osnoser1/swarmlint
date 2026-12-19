@@ -22,6 +22,7 @@ import {
 const refusal = "EVIDENCE_ROOT_OUTSIDE_BOUNDARY";
 const runnerKeys = [
   "NODE_TEST_CONTEXT",
+  "NODE_TEST_WORKER_ID",
   "VITEST",
   "JEST_WORKER_ID",
   "NODE_ENV",
@@ -159,6 +160,7 @@ void test("under a test runner without a boundary, configured and default HOME r
   const digest = "a".repeat(64);
   const runners: ReadonlyArray<readonly [string, Record<string, string>]> = [
     ["NODE_TEST_CONTEXT", { NODE_TEST_CONTEXT: "child" }],
+    ["NODE_TEST_WORKER_ID", { NODE_TEST_WORKER_ID: "1" }],
     ["VITEST", { VITEST: "true" }],
     ["JEST_WORKER_ID", { JEST_WORKER_ID: "1" }],
     ["Bun / NODE_ENV=test", { NODE_ENV: "test" }],
@@ -287,6 +289,56 @@ void test("under a test runner without a boundary, configured and default HOME r
     assert.ok(list.envelope.error.nextAction.includes("AGENT_EVIDENCE_ROOT"));
     assert.deepEqual(tree(home), before);
   });
+
+  await t.test(
+    "preserves config root provenance across object spread without false-refusing overridden root",
+    async () => {
+      const spreadConfigDir = join(project, "spread-xdg-config");
+      mkdirSync(join(spreadConfigDir, "agent-evidence"), { recursive: true, mode: 0o700 });
+      const spreadConfigured = join(project, "spread-configured");
+      writeFileSync(
+        join(spreadConfigDir, "agent-evidence", "config.json"),
+        JSON.stringify({ schemaVersion: 1, root: spreadConfigured }),
+        { mode: 0o600 },
+      );
+
+      process.env = {
+        ...savedEnv,
+        HOME: home,
+        XDG_CONFIG_HOME: spreadConfigDir,
+        XDG_STATE_HOME: xdgState,
+      };
+      clearRunnerEnv(process.env);
+      process.env.NODE_TEST_CONTEXT = "child";
+      delete process.env.AGENT_EVIDENCE_ROOT;
+      delete process.env.AGENT_EVIDENCE_ROOT_WITHIN;
+      delete process.env.AGENT_EVIDENCE_CONFIG;
+      delete process.env.AGENT_EVIDENCE_ALLOW_UNBOUNDED_IN_TESTS;
+
+      const loaded = loadEvidenceConfig();
+      const spread = { ...loaded, quotas: { diskHeadroomBytes: 0 } };
+      assert.throws(() => createEvidenceStore(spread), { code: refusal });
+      assert.equal(existsSync(spreadConfigured), false);
+
+      const sched = await runEvidenceCli(["prune", "--print-schedule", "cron"], {
+        config: { ...loaded },
+      });
+      assert.equal(sched.exitCode, 1);
+      assert.equal(sched.envelope.error?.code, refusal);
+      assert.equal(existsSync(spreadConfigured), false);
+
+      const overrideSpread = join(project, "spread-override-store");
+      createEvidenceStore({ ...loaded, root: overrideSpread });
+      assert.ok(existsSync(overrideSpread));
+
+      const mutated = loadEvidenceConfig();
+      const overrideMutated = join(project, "mutated-override-store");
+      mutated.root = overrideMutated;
+      createEvidenceStore(mutated);
+      assert.ok(existsSync(overrideMutated));
+      assert.equal(existsSync(spreadConfigured), false);
+    },
+  );
 
   await t.test(
     "allows XDG_STATE_HOME without config root, programmatic root, boundary, escape hatch, and non-runner env",

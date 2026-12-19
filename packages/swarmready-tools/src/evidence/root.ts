@@ -9,6 +9,7 @@ function nonempty(value: string | undefined): string | undefined {
 
 export function detectedTestRunner(): string | undefined {
   if (nonempty(process.env.NODE_TEST_CONTEXT) !== undefined) return "NODE_TEST_CONTEXT";
+  if (nonempty(process.env.NODE_TEST_WORKER_ID) !== undefined) return "NODE_TEST_WORKER_ID";
   if (nonempty(process.env.VITEST) !== undefined) return "VITEST";
   if (nonempty(process.env.JEST_WORKER_ID) !== undefined) return "JEST_WORKER_ID";
   if (process.env.NODE_ENV === "test") return "NODE_ENV=test";
