@@ -584,3 +584,203 @@ void test("loadSetupConfig rejects FIFO config file without hanging", (t) => {
   assert.equal(rFifo.ok, false);
   assert.match(rFifo.detail, /regular file/iu);
 });
+
+void test("B1 verifies real Git v4 index larger than 64 KiB read buffer", async (t) => {
+  const dir = makeTempDir(t, "preflight-v4-big-");
+  const primary = join(dir, "primary");
+  const target = join(dir, "wt-1");
+  mkdirSync(join(primary, "a"), { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main", primary]);
+  execFileSync("git", ["-C", primary, "config", "user.name", "Test"]);
+  execFileSync("git", ["-C", primary, "config", "user.email", "fixture@localhost"]);
+  execFileSync("git", ["-C", primary, "update-index", "--index-version", "4"]);
+  const pad = "x".repeat(180);
+  for (let i = 0; i < 300; i++) {
+    writeFileSync(join(primary, "a", String(i).padStart(4, "0") + "-" + pad + ".txt"), "v\n");
+  }
+  writeFileSync(join(primary, "z-last.txt"), "ok\n");
+  execFileSync("git", ["-C", primary, "add", "."]);
+  execFileSync("git", ["-C", primary, "commit", "-q", "-m", "v4 big index"]);
+  // Remove early directory so parser crosses the 64 KiB boundary before finding z-last.txt.
+  rmSync(join(primary, "a"), { recursive: true, force: true });
+  execFileSync("git", ["-C", primary, "worktree", "add", "-q", "-b", "wt-1", target, "HEAD"]);
+
+  const res = await preflightSetup({ config: makeConfig({ steps: [] }), target });
+  assert.equal(res.ok, true, res.ok ? "" : res.detail);
+  assert.equal(res.canonicalPrimary, primary);
+});
+
+void test("B2 handles Git split-index on normal and --separate-git-dir repos", async (t) => {
+  const dir = makeTempDir(t, "preflight-split-");
+  const config = makeConfig({ steps: [] });
+
+  // Normal split-index repo (clean and modified) must pass.
+  const primary = join(dir, "primary");
+  const wt = join(dir, "wt-normal");
+  mkdirSync(primary, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main", primary]);
+  execFileSync("git", ["-C", primary, "config", "user.name", "Test"]);
+  execFileSync("git", ["-C", primary, "config", "user.email", "fixture@localhost"]);
+  writeFileSync(join(primary, "a.txt"), "a\n");
+  writeFileSync(join(primary, "b.txt"), "b\n");
+  execFileSync("git", ["-C", primary, "add", "."]);
+  execFileSync("git", ["-C", primary, "commit", "-q", "-m", "init"]);
+  execFileSync("git", ["-C", primary, "update-index", "--split-index"]);
+  execFileSync("git", ["-C", primary, "worktree", "add", "-q", "-b", "wt-normal", wt, "HEAD"]);
+
+  const rClean = await preflightSetup({ config, target: wt });
+  assert.equal(rClean.ok, true, rClean.ok ? "" : rClean.detail);
+  assert.equal(rClean.canonicalPrimary, primary);
+
+  writeFileSync(join(primary, "a.txt"), "modified\n");
+  execFileSync("git", ["-C", primary, "add", "a.txt"]);
+  const rMod = await preflightSetup({ config, target: wt });
+  assert.equal(rMod.ok, true, rMod.ok ? "" : rMod.detail);
+
+  // --separate-git-dir holder/.git with core.splitIndex=true (entryCount=0 in index) must fail.
+  const holder = join(dir, "holder");
+  const work = join(holder, "work");
+  const wtSep = join(dir, "wt-sep");
+  mkdirSync(holder, { recursive: true });
+  execFileSync("git", [
+    "init",
+    "-q",
+    "-b",
+    "main",
+    "--separate-git-dir",
+    join(holder, ".git"),
+    work,
+  ]);
+  execFileSync("git", ["-C", work, "config", "user.name", "Test"]);
+  execFileSync("git", ["-C", work, "config", "user.email", "fixture@localhost"]);
+  execFileSync("git", ["-C", work, "config", "core.splitIndex", "true"]);
+  writeFileSync(join(work, "a.txt"), "a\n");
+  writeFileSync(join(work, "b.txt"), "b\n");
+  execFileSync("git", ["-C", work, "add", "."]);
+  execFileSync("git", ["-C", work, "commit", "-q", "-m", "init"]);
+  execFileSync("git", ["-C", work, "checkout", "-q", "HEAD"]);
+  execFileSync("git", ["-C", work, "worktree", "add", "-q", "-b", "wt-sep", wtSep, "HEAD"]);
+
+  const rSep = await preflightSetup({ config, target: wtSep });
+  assert.equal(rSep.ok, false);
+  assert.equal(rSep.reason, "setup-source-invalid");
+  assert.match(rSep.detail, /separate-git-dir/iu);
+});
+
+void test("F1 rejects v4 index path amplification and dir-vs-file collision", async (t) => {
+  const dir = makeTempDir(t, "preflight-f1-");
+  const config = makeConfig({ steps: [] });
+
+  // Tracked regular file named "work" must not match directory holder/work/.
+  const holder = join(dir, "holder");
+  const work = join(holder, "work");
+  const wt = join(dir, "wt-col");
+  mkdirSync(holder, { recursive: true });
+  execFileSync("git", [
+    "init",
+    "-q",
+    "-b",
+    "main",
+    "--separate-git-dir",
+    join(holder, ".git"),
+    work,
+  ]);
+  execFileSync("git", ["-C", work, "config", "user.name", "Test"]);
+  execFileSync("git", ["-C", work, "config", "user.email", "fixture@localhost"]);
+  writeFileSync(join(work, "work"), "regular-file\n");
+  execFileSync("git", ["-C", work, "add", "work"]);
+  execFileSync("git", ["-C", work, "commit", "-q", "-m", "file named work"]);
+  execFileSync("git", ["-C", work, "worktree", "add", "-q", "-b", "wt-col", wt, "HEAD"]);
+
+  const rCol = await preflightSetup({ config, target: wt });
+  assert.equal(rCol.ok, false);
+  assert.equal(rCol.reason, "setup-source-invalid");
+
+  // Crafted v4 index whose entry exceeds maxIndexPathBytes must fail closed without OOM.
+  const primary2 = join(dir, "primary2");
+  const wt2 = join(dir, "wt2");
+  mkdirSync(primary2, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main", primary2]);
+  execFileSync("git", ["-C", primary2, "config", "user.name", "Test"]);
+  execFileSync("git", ["-C", primary2, "config", "user.email", "fixture@localhost"]);
+  writeFileSync(join(primary2, "ok.txt"), "ok\n");
+  execFileSync("git", ["-C", primary2, "add", "ok.txt"]);
+  execFileSync("git", ["-C", primary2, "commit", "-q", "-m", "init"]);
+  execFileSync("git", ["-C", primary2, "worktree", "add", "-q", "-b", "wt2", wt2, "HEAD"]);
+
+  const hdr = Buffer.alloc(12);
+  hdr.write("DIRC", 0, "ascii");
+  hdr.writeUInt32BE(4, 4);
+  hdr.writeUInt32BE(1, 8);
+  const fixed = Buffer.alloc(40 + 20 + 2);
+  fixed.writeUInt32BE(0o100644, 24);
+  const hugePath = Buffer.concat([
+    Buffer.alloc(1, 0),
+    Buffer.alloc(70000, 0x61),
+    Buffer.alloc(1, 0),
+  ]);
+  writeFileSync(
+    join(primary2, ".git", "index"),
+    Buffer.concat([hdr, fixed, hugePath, Buffer.alloc(20)]),
+  );
+
+  const rHuge = await preflightSetup({ config, target: wt2 });
+  assert.equal(rHuge.ok, false);
+  assert.equal(rHuge.reason, "setup-source-invalid");
+  assert.match(rHuge.detail, /Cannot verify Git index entries/iu);
+});
+
+void test("F2 kills delta mutants D1, D2, D6, and D7", async (t) => {
+  const dir = makeTempDir(t, "preflight-f2-");
+  const { primary, target } = createRepoWithWorktree(dir);
+  const config = makeConfig({ steps: [] });
+
+  // D1: forged .git inside primary pointing at <common>/worktrees/fake without back-pointer.
+  const fakeAdmin = join(primary, ".git", "worktrees", "fake-d1");
+  mkdirSync(fakeAdmin, { recursive: true });
+  const forgedD1 = join(primary, ".worktrees", "fake-d1");
+  mkdirSync(forgedD1, { recursive: true });
+  writeFileSync(join(forgedD1, ".git"), "gitdir: " + fakeAdmin + "\n");
+  const rD1 = await preflightSetup({ config, source: primary, target: forgedD1 });
+  assert.equal(rD1.ok, false);
+  assert.equal(rD1.reason, "setup-target-is-primary");
+
+  // D2: submodule-style .git inside primary pointing at <common>/modules/sub WITH back-pointer.
+  const fakeMod = join(primary, ".git", "modules", "sub-d2");
+  mkdirSync(fakeMod, { recursive: true });
+  const forgedD2 = join(primary, ".worktrees", "sub-d2");
+  mkdirSync(forgedD2, { recursive: true });
+  writeFileSync(join(forgedD2, ".git"), "gitdir: " + fakeMod + "\n");
+  writeFileSync(join(fakeMod, "gitdir"), join(forgedD2, ".git") + "\n");
+  const rD2 = await preflightSetup({ config, source: primary, target: forgedD2 });
+  assert.equal(rD2.ok, false);
+  assert.equal(rD2.reason, "setup-target-is-primary");
+
+  // D7: mountinfo line with extra space-separated tokens after "-".
+  const rD7Ok = await preflightSetup({
+    config,
+    source: primary,
+    target,
+    platform: "linux",
+    readFdinfo: () => "mnt_id:\t99\n",
+    readMountinfo: () => "99 1 8:1 / /home rw - ext4 /dev/sda1 rw extra\n",
+  });
+  assert.equal(rD7Ok.ok, true);
+  const rD7Tmp = await preflightSetup({
+    config,
+    source: primary,
+    target,
+    platform: "linux",
+    readFdinfo: () => "mnt_id:\t42\n",
+    readMountinfo: () => "42 1 0:30 / /run rw - tmpfs tmpfs rw extra\n",
+  });
+  assert.equal(rD7Tmp.ok, false);
+  assert.equal(rD7Tmp.reason, "setup-target-tmp");
+
+  // D6: truncated/corrupt .git/index fails closed in common-dir mode.
+  writeFileSync(join(primary, ".git", "index"), Buffer.from("CORRUPT"));
+  const rD6 = await preflightSetup({ config, target });
+  assert.equal(rD6.ok, false);
+  assert.equal(rD6.reason, "setup-source-invalid");
+  assert.match(rD6.detail, /Cannot verify Git index entries/iu);
+});

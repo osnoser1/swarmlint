@@ -26,6 +26,7 @@ const linuxCloseOnExec = process.platform === "linux" ? closeOnExec : 0;
 const controlChars = /[\p{Cc}]/u;
 const maxSymlinkHops = 40;
 const maxIndexBufferBytes = 16 * 1024 * 1024;
+const maxIndexPathBytes = 65536;
 const tmpFilesystems = new Set(["tmpfs", "ramfs"]);
 
 export type SetupPreflightReason =
@@ -584,18 +585,39 @@ function isSafeIndexPath(name: Buffer): boolean {
   while (start <= name.length) {
     let end = name.indexOf(0x2f, start);
     if (end < 0) end = name.length;
-    if (end - start === 2 && name[start] === 0x2e && name[start + 1] === 0x2e) return false;
+    const segLen = end - start;
+    if (segLen === 0) return false;
+    if (segLen === 1 && name[start] === 0x2e) return false;
+    if (segLen === 2 && name[start] === 0x2e && name[start + 1] === 0x2e) return false;
+    if (
+      segLen === 4 &&
+      name[start] === 0x2e &&
+      name[start + 1] === 0x67 &&
+      name[start + 2] === 0x69 &&
+      name[start + 3] === 0x74
+    ) {
+      return false;
+    }
     if (end === name.length) break;
     start = end + 1;
   }
   return true;
 }
 
-function indexEntryExistsInPrimary(primaryBuf: Buffer, slashBuf: Buffer, name: Buffer): boolean {
+function indexEntryExistsInPrimary(
+  primaryBuf: Buffer,
+  slashBuf: Buffer,
+  name: Buffer,
+  mode: number,
+): boolean {
   if (!isSafeIndexPath(name)) return false;
+  const fileType = mode >>> 12;
+  if (fileType !== 0o10 && fileType !== 0o12 && fileType !== 0o16) return false;
   try {
-    lstatSync(Buffer.concat([primaryBuf, slashBuf, name]), { bigint: true });
-    return true;
+    const st = lstatSync(Buffer.concat([primaryBuf, slashBuf, name]), { bigint: true });
+    if (fileType === 0o10) return st.isFile();
+    if (fileType === 0o12) return st.isSymbolicLink();
+    return st.isDirectory();
   } catch {
     return false;
   }
@@ -604,17 +626,20 @@ function indexEntryExistsInPrimary(primaryBuf: Buffer, slashBuf: Buffer, name: B
 type IndexPresenceStatus = "no-entries" | "has-tracked-file" | "all-missing" | "error";
 
 // Verify read-only (zero writes, zero subprocesses) that at least one tracked
-// entry in commonDir/index exists in canonicalPrimary. Catches a
-// --separate-git-dir named ".git" even when its holder directory is non-empty.
+// entry in commonDir/index (or its split-index sharedindex.<oid>) exists in
+// canonicalPrimary with a matching file type. Catches a --separate-git-dir named
+// ".git" even when its holder directory is non-empty or uses core.splitIndex.
 function verifyPrimaryMatchesCommonIndex(
   commonDir: string,
   canonicalPrimary: string,
+  indexPath: string = join(commonDir, "index"),
+  depth = 0,
 ): IndexPresenceStatus {
   const hashLen = indexHashLength(commonDir);
   let fd: number;
   try {
     fd = openSync(
-      join(commonDir, "index"),
+      indexPath,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | linuxCloseOnExec,
     );
   } catch (error) {
@@ -639,12 +664,14 @@ function verifyPrimaryMatchesCommonIndex(
     const version = header.readUInt32BE(4);
     if (version !== 2 && version !== 3 && version !== 4) return "error";
     const entryCount = header.readUInt32BE(8);
-    if (entryCount === 0) return "no-entries";
 
     let buf = Buffer.alloc(65536);
     let pos = 0;
     let end = 0;
     let eof = false;
+    let bytesRead = 12n;
+
+    const remainingBytes = (): bigint => st.size - bytesRead + BigInt(end - pos);
 
     const ensure = (needed: number): boolean => {
       if (end - pos >= needed) return true;
@@ -669,7 +696,19 @@ function verifyPrimaryMatchesCommonIndex(
           eof = true;
           return end - pos >= needed;
         }
+        bytesRead += BigInt(n);
         end += n;
+      }
+      return true;
+    };
+
+    const skipBytes = (count: bigint): boolean => {
+      let left = count;
+      while (left > 0n) {
+        const chunk = left > 65536n ? 65536 : Number(left);
+        if (!ensure(chunk)) return false;
+        pos += chunk;
+        left -= BigInt(chunk);
       }
       return true;
     };
@@ -679,15 +718,46 @@ function verifyPrimaryMatchesCommonIndex(
       for (;;) {
         const nul = buf.indexOf(0x00, searchFrom);
         if (nul >= 0 && nul < end) {
+          if (nul - pos > maxIndexPathBytes) return undefined;
           const slice = Buffer.from(buf.subarray(pos, nul));
           pos = nul + 1;
           return slice;
         }
-        searchFrom = end;
         if (eof) return undefined;
         const currentLen = end - pos;
+        if (currentLen > maxIndexPathBytes) return undefined;
         if (!ensure(currentLen + 1)) return undefined;
+        searchFrom = pos + currentLen;
       }
+    };
+
+    const scanLinkExtension = (): { ok: true; oidHex: string | undefined } | { ok: false } => {
+      let linkOidHex: string | undefined;
+      const hashLenBig = BigInt(hashLen);
+      while (remainingBytes() > hashLenBig) {
+        if (remainingBytes() < hashLenBig + 8n) return { ok: false };
+        if (!ensure(8)) return { ok: false };
+        const sig = buf.toString("ascii", pos, pos + 4);
+        const extSize = buf.readUInt32BE(pos + 4);
+        pos += 8;
+        const extSizeBig = BigInt(extSize);
+        if (extSizeBig > remainingBytes() - hashLenBig) return { ok: false };
+        if (sig === "link") {
+          if (extSize < hashLen) return { ok: false };
+          if (!ensure(hashLen)) return { ok: false };
+          const oid = Buffer.from(buf.subarray(pos, pos + hashLen));
+          pos += hashLen;
+          if (oid.some((b) => b !== 0)) {
+            if (linkOidHex !== undefined) return { ok: false };
+            linkOidHex = oid.toString("hex");
+          }
+          if (!skipBytes(extSizeBig - hashLenBig)) return { ok: false };
+        } else if (!skipBytes(extSizeBig)) {
+          return { ok: false };
+        }
+      }
+      if (remainingBytes() !== hashLenBig) return { ok: false };
+      return { ok: true, oidHex: linkOidHex };
     };
 
     const primaryBuf = Buffer.from(canonicalPrimary, "utf8");
@@ -697,6 +767,7 @@ function verifyPrimaryMatchesCommonIndex(
 
     for (let i = 0; i < entryCount; i++) {
       if (!ensure(fixedLen)) return "error";
+      const mode = buf.readUInt32BE(pos + 24);
       const flags = buf.readUInt16BE(pos + 40 + hashLen);
       const extended = (version === 3 || version === 4) && (flags & 0x4000) !== 0;
       const headerBytes = fixedLen + (extended ? 2 : 0);
@@ -721,13 +792,7 @@ function verifyPrimaryMatchesCommonIndex(
         }
         const entryBodyLen = headerBytes + actualNameLen;
         const totalEntryLen = ((entryBodyLen >> 3) + 1) << 3;
-        let remainingPad = totalEntryLen - entryBodyLen;
-        while (remainingPad > 0) {
-          const chunk = Math.min(remainingPad, 65536);
-          if (!ensure(chunk)) return "error";
-          pos += chunk;
-          remainingPad -= chunk;
-        }
+        if (!skipBytes(BigInt(totalEntryLen - entryBodyLen))) return "error";
       } else {
         if (!ensure(1)) return "error";
         let c = buf[pos++] as number;
@@ -741,15 +806,30 @@ function verifyPrimaryMatchesCommonIndex(
         if (stripLen > prevName.length) return "error";
         const suffix = readUntilNul();
         if (suffix === undefined) return "error";
-        nameBuf = Buffer.concat([prevName.subarray(0, prevName.length - stripLen), suffix]);
+        const prefixLen = prevName.length - stripLen;
+        if (prefixLen + suffix.length > maxIndexPathBytes) return "error";
+        nameBuf = Buffer.concat([prevName.subarray(0, prefixLen), suffix]);
         prevName = nameBuf;
       }
 
-      if (indexEntryExistsInPrimary(primaryBuf, slashBuf, nameBuf)) {
+      if (indexEntryExistsInPrimary(primaryBuf, slashBuf, nameBuf, mode)) {
         return "has-tracked-file";
       }
     }
-    return "all-missing";
+
+    const linkExt = scanLinkExtension();
+    if (!linkExt.ok) return "error";
+    if (linkExt.oidHex !== undefined) {
+      if (depth > 0) return "error";
+      const shared = verifyPrimaryMatchesCommonIndex(
+        commonDir,
+        canonicalPrimary,
+        join(commonDir, "sharedindex." + linkExt.oidHex),
+        depth + 1,
+      );
+      return shared === "no-entries" ? "error" : shared;
+    }
+    return entryCount === 0 ? "no-entries" : "all-missing";
   } catch {
     return "error";
   } finally {
