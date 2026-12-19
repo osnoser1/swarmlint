@@ -224,6 +224,36 @@ for runner in dash busybox bash; do
   # No node on PATH: the native build hears that none was found.
   PATH=$tmp/empty "${shell[@]}" "$bin" worktree retire > "$tmp/out"
   test "$(cat "$ENV_FILE")" = "$root|"
+  # An exported bash function 'node' must not make the probe and exec diverge (#609).
+  if [[ $runner == bash ]]; then
+    func='() { printf swarmready-node-374; }'
+    # Empty PATH falls back to the native build (both bash and bash-as-sh).
+    env "BASH_FUNC_node%%=$func" PATH=$tmp/empty "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err"
+    test ! -s "$tmp/err"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+    test "$(cat "$ENV_FILE")" = "$root|"
+    env "BASH_FUNC_node%%=$func" PATH=$tmp/empty "${shell[0]}" -c \
+      'exec -a sh "$1" "$2" worktree retire' _ "${shell[0]}" "$bin" > "$tmp/out" 2> "$tmp/err"
+    test ! -s "$tmp/err"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+    test "$(cat "$ENV_FILE")" = "$root|"
+    # A /bin/true shim on PATH is probed and rejected, never exec'd.
+    printf '#!/bin/sh\nexit 0\n' > "$tmp/shim/node"
+    chmod +x "$tmp/shim/node"
+    env "BASH_FUNC_node%%=$func" PATH=$tmp/shim "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err"
+    test ! -s "$tmp/err"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+    test "$(cat "$ENV_FILE")" = "$root|an unrecognized runtime at $tmp/shim/node"
+    # Bun on PATH is probed and rejected, falling back to the native build.
+    env "BASH_FUNC_node%%=$func" FAKE_RUNTIME=bun PATH=$tmp/node "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err"
+    test ! -s "$tmp/err"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+    test "$(cat "$ENV_FILE")" = "$root|Bun 1.4.3 at $tmp/node/node"
+    # A valid Node on PATH still runs dist/cli.js when the function is exported.
+    env "BASH_FUNC_node%%=$func" PATH=$tmp/node "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err"
+    test ! -s "$tmp/err"
+    printf '%s\0' node "$root/dist/cli.js" worktree retire | cmp - "$tmp/out"
+  fi
   # Other commands never get the retire variables.
   PATH=$tmp/node "${shell[@]}" "$bin" worktree inventory > "$tmp/out"
   test "$(cat "$ENV_FILE")" = "unset|unset"

@@ -1,5 +1,8 @@
 #!/bin/sh
 set -eu
+# Clear any exported shell functions so command -v resolves executables on PATH
+# rather than functions that exec would bypass (#609).
+unset -f node bun 2>/dev/null || true
 name=${0##*/}
 case $name in
   swarmready-evidence) set -- evidence "$@" ;;
@@ -55,17 +58,21 @@ if [ -n "$retire" ]; then
   node=
   found=
   if node=$(command -v node); then
-    # exec would read a leading dash as an option, and dash has no exec --.
-    case $node in -*) node=./$node ;; esac
-    # Both the exit status and the sentinel must agree before exec.
-    if found=$("$node" -e "$probe" 2>/dev/null) && [ "$found" = swarmready-node-374 ]; then
-      exec "$node" "$root/dist/cli.js" "$@"
-    fi
-    case $found in
-      'the native build' | 'Bun '* | 'Deno '* | 'Node.js '*) ;;
-      *) found='an unrecognized runtime' ;;
+    case $node in
+      */*)
+        # exec would read a leading dash as an option, and dash has no exec --.
+        case $node in -*) node=./$node ;; esac
+        # Both the exit status and the sentinel must agree before exec.
+        if found=$("$node" -e "$probe" 2>/dev/null) && [ "$found" = swarmready-node-374 ]; then
+          exec "$node" "$root/dist/cli.js" "$@"
+        fi
+        case $found in
+          'the native build' | 'Bun '* | 'Deno '* | 'Node.js '*) ;;
+          *) found='an unrecognized runtime' ;;
+        esac
+        found="$found at $node"
+        ;;
     esac
-    found="$found at $node"
   fi
   # Never fall back to Bun. The native build reports runtime-unsupported
   # with this package root in its next command.
