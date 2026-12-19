@@ -487,7 +487,13 @@ function scan(fs: Proc, inspector?: number) {
 export function linuxPaths(fs: Proc = proc, inspector?: number): View {
   try {
     const view = scan(fs, inspector);
-    return view.changed ? scan(fs, inspector) : view;
+    const chosen = view.changed ? scan(fs, inspector) : view;
+    return {
+      paths: chosen.paths,
+      complete: chosen.complete,
+      partial: chosen.partial,
+      match: chosen.match,
+    };
   } catch {
     return { paths: [], complete: false };
   }

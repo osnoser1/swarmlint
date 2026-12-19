@@ -5,7 +5,12 @@ import { shellQuote } from "../../shared/output.ts";
 import { exported } from "../export-proof.ts";
 import type { Gate, Context, Failure } from "../gate.ts";
 import { inspectionTimeout } from "../git.ts";
-import { disposableError, validDisposable, type IgnoredPolicy } from "../ignored-policy.ts";
+import {
+  disposableError,
+  emptyIgnoredPolicy,
+  validDisposable,
+  type IgnoredPolicy,
+} from "../ignored-policy.ts";
 import { matches } from "../pattern.ts";
 
 // --no-empty-directory can omit ignored files in a mixed untracked directory.
@@ -57,7 +62,7 @@ export async function inspectIgnored(
   admin: Context["admin"],
   recordTo?: Context,
 ): Promise<Failure | undefined> {
-  const policy = options.ignored ?? {};
+  const policy = options.ignored ?? emptyIgnoredPolicy();
   const command =
     "git -C " + shellQuote(registeredPath) + " -c core.excludesFile=/dev/null " + list.join(" ");
   const failure = { reason: "ignored-inspection-failed", next: command };

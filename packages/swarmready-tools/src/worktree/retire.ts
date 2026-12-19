@@ -1,7 +1,16 @@
 import { isAbsolute, resolve } from "node:path";
 
-import { shellQuote, ToolError } from "../shared/output.ts";
+import { shellQuote, type Warning } from "../shared/output.ts";
 import { missingSeam, platformSeams } from "./platform.ts";
+import {
+  runRetire,
+  type CandidateReleaseConfig,
+  type DiscardConfirmation,
+  type ExecuteRetireOptions,
+  type ParsedRetireArgs,
+  type RetireRow,
+  type RetireRuntimeOverrides,
+} from "./retire-run.ts";
 import {
   currentRuntime,
   describeRuntime,
@@ -10,14 +19,18 @@ import {
   type RuntimeFacts,
 } from "./runtime.ts";
 
-// Step 1.1 of retire: platform first, then runtime. This slice never removes
-// anything: every path ends in a Keep that the contract declares.
+export type {
+  CandidateReleaseConfig,
+  DiscardConfirmation,
+  ExecuteRetireOptions,
+  ParsedRetireArgs,
+  RetireRow,
+  RetireRuntimeOverrides,
+};
 
-export interface RetireRow {
-  readonly verdict: "keep";
-  readonly reason: "platform-unsupported" | "runtime-unsupported" | "retire-unavailable";
-  readonly message: string;
-  readonly next: string;
+export interface RetireResult {
+  readonly rows: readonly RetireRow[];
+  readonly warnings: readonly Warning[];
 }
 
 export interface RetireEnvironment {
@@ -30,6 +43,7 @@ export interface RetireEnvironment {
   // Set by the launcher when it routes retire to the native build.
   readonly packageRoot: string | undefined;
   readonly launcherNode: string | undefined;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 export function retireEnvironment(): RetireEnvironment {
@@ -41,6 +55,7 @@ export function retireEnvironment(): RetireEnvironment {
     script: process.argv[1],
     packageRoot: process.env.SWARMREADY_PACKAGE_ROOT,
     launcherNode: process.env.SWARMREADY_LAUNCHER_NODE,
+    env: process.env,
   };
 }
 
@@ -100,47 +115,34 @@ function runtimeRow(env: RetireEnvironment, args: readonly string[], json: boole
   };
 }
 
-function usage(): never {
-  throw new ToolError(
-    "WORKTREE_USAGE",
-    "Invalid worktree command or option.",
-    "Run swarmready help worktree.",
-  );
-}
-
-// Accept only the options this slice reads. Later slices add the selectors.
-function parseRetire(args: readonly string[]): void {
-  let repo = false;
-  for (let i = 0; i < args.length; i += 2) {
-    const value = args[i + 1];
-    if (args[i] !== "--repo-dir" || repo || value === undefined || value === "") usage();
-    if (value.startsWith("--")) usage();
-    repo = true;
-  }
-}
-
-export function retire(
+// Step 1.1 platform/runtime gate. Only Linux under Node.js >=22.17.0 loads
+// the Node-only retirement orchestrator (retire-run.ts).
+export async function retire(
   args: readonly string[],
   json: boolean,
   env: RetireEnvironment = retireEnvironment(),
-): RetireRow {
+  overrides?: RetireRuntimeOverrides,
+): Promise<RetireResult> {
   const seams = platformSeams(env.platform);
   const repo = repoOf(args, env.cwd);
-  if (missingSeam(seams) === "platform-unsupported")
+  if (missingSeam(seams) === "platform-unsupported") {
     return {
-      verdict: "keep",
-      reason: "platform-unsupported",
-      message: "worktree retire runs only on Linux; this is " + env.platform + ".",
-      next: inventoryNext(repo),
+      rows: [
+        {
+          verdict: "keep",
+          reason: "platform-unsupported",
+          message: "worktree retire runs only on Linux; this is " + env.platform + ".",
+          next: inventoryNext(repo),
+        },
+      ],
+      warnings: [],
     };
-  if (!supportedRuntime(env.runtime)) return runtimeRow(env, args, json);
-  parseRetire(args);
-  // The removal sequence is not wired in this release, even once every
-  // Linux provider exists.
-  return {
-    verdict: "keep",
-    reason: missingSeam(seams) ?? "retire-unavailable",
-    message: "This release does not retire checkouts yet. Inventory reports them read-only.",
-    next: inventoryNext(repo),
-  };
+  }
+  if (!supportedRuntime(env.runtime)) {
+    return {
+      rows: [runtimeRow(env, args, json)],
+      warnings: [],
+    };
+  }
+  return runRetire(args, json, env, overrides);
 }

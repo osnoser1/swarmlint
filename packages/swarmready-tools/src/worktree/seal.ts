@@ -36,6 +36,7 @@ import {
   latin1PathBytes,
   pathBytesToHex,
   utf8PathBytes,
+  withExcludedDirs,
   writeDispatchRecord,
   type CheckoutPins,
   type DispatchRecord,
@@ -102,6 +103,7 @@ export type SealCandidateResult =
   | {
       readonly ok: true;
       readonly payload: Step7LaunchPayload;
+      readonly dispatchRecord: DispatchRecord;
       readonly recoveryRecordPath: string;
       readonly dispatchPath: string;
       readonly finalMountTable: Table;
@@ -519,6 +521,7 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
         readonly reason: string;
         readonly next: string;
         readonly detail: string;
+        readonly batchHalted?: boolean;
       } => {
     options.onEvent?.("diff:" + label);
     let current: Table;
@@ -1625,10 +1628,7 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
       batchHalted: true,
     };
   }
-  const dispatchDirCheck: DirectoryCheckOptions = {
-    ...options.journalDirCheck,
-    excluded: [...(options.journalDirCheck?.excluded ?? []), target, admin],
-  };
+  const dispatchDirCheck = withExcludedDirs(options.journalDirCheck, [target, admin]);
   const dispatchRecord: DispatchRecord = {
     schema: 1,
     status: "remove-dispatched",
@@ -1682,6 +1682,7 @@ export async function sealCandidate(options: SealCandidateOptions): Promise<Seal
   return {
     ok: true,
     payload,
+    dispatchRecord,
     recoveryRecordPath: persisted.path,
     dispatchPath: writtenDispatch.path,
     finalMountTable: diff5.table,

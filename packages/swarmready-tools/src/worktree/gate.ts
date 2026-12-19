@@ -28,48 +28,134 @@ export interface ProcessMountSnapshotter {
 }
 
 export interface Options {
-  ignored?: IgnoredPolicy;
-  proof?: ProofPolicy;
-  ownership?: string;
-  processAllowlist?: string[];
-  now?: () => number;
-  forge?: Forge;
-  remoteLookup?: RemoteLookup;
-  trustedRemotes?: Map<string, string>;
-  lookupTimeoutMs?: number;
-  identityLookup?: Lookup;
-  releasedAt?: number;
-  processes?: () => string[] | import("./observation.ts").View;
+  ignored?: IgnoredPolicy | undefined;
+  proof?: ProofPolicy | undefined;
+  ownership?: string | undefined;
+  processAllowlist?: string[] | undefined;
+  now?: (() => number) | undefined;
+  forge?: Forge | undefined;
+  remoteLookup?: RemoteLookup | undefined;
+  trustedRemotes?: Map<string, string> | undefined;
+  lookupTimeoutMs?: number | undefined;
+  identityLookup?: Lookup | undefined;
+  releasedAt?: number | undefined;
+  processes?: (() => string[] | import("./observation.ts").View) | undefined;
   repo: string;
   cwd: string;
-  defaultBranch?: string;
+  defaultBranch?: string | undefined;
   refs: string[];
   patterns: string[];
-  minIdleHours?: number;
-  walkBudgetMs?: number;
-  monotonic?: () => number;
-  stallWitness?: import("./platform.ts").StallWitnessProvider;
-  journalDir?: string;
-  lockDir?: string;
-  recoveryCommand?: string;
-  journalDirCheck?: import("./lock-dir.ts").DirectoryCheckOptions;
-  admissionProbe?: (
-    keys: readonly import("./platform.ts").AdmissionKey[],
-  ) => Promise<import("./admission.ts").AdmissionProbeResult>;
-  journalLstat?: (
-    paths: readonly Buffer[],
-  ) => Promise<readonly import("./git.ts").PathStatResult[]>;
+  minIdleHours?: number | undefined;
+  walkBudgetMs?: number | undefined;
+  monotonic?: (() => number) | undefined;
+  stallWitness?: import("./platform.ts").StallWitnessProvider | undefined;
+  journalDir?: string | undefined;
+  lockDir?: string | undefined;
+  recoveryCommand?: string | undefined;
+  journalDirCheck?: import("./lock-dir.ts").DirectoryCheckOptions | undefined;
+  admissionProbe?:
+    | ((
+        keys: readonly import("./platform.ts").AdmissionKey[],
+      ) => Promise<import("./admission.ts").AdmissionProbeResult>)
+    | undefined;
+  journalLstat?:
+    | ((paths: readonly Buffer[]) => Promise<readonly import("./git.ts").PathStatResult[]>)
+    | undefined;
   // Step 3 / 5 retire eligibility options (B4, F3, F4, F15).
-  automatic?: boolean;
-  autoRetireEnabled?: boolean;
-  optOutLabels?: readonly string[];
-  singlePathRetry?: (context: Context) => string;
-  mountTable?: import("./mounts.ts").Table;
-  processMount?: ProcessMountSnapshotter;
-  treeLstat?: (path: string) => TreeStat;
-  excludedSubtrees?: ReadonlyMap<string, readonly string[]>;
-  deadlineMs?: number;
-  containersConfig?: "default" | "none";
+  automatic?: boolean | undefined;
+  autoRetireEnabled?: boolean | undefined;
+  optOutLabels?: readonly string[] | undefined;
+  singlePathRetry?: ((context: Context) => string) | undefined;
+  mountTable?: import("./mounts.ts").Table | undefined;
+  processMount?: ProcessMountSnapshotter | undefined;
+  treeLstat?: ((path: string) => TreeStat) | undefined;
+  excludedSubtrees?: ReadonlyMap<string, readonly string[]> | undefined;
+  deadlineMs?: number | undefined;
+  containersConfig?: "default" | "none" | undefined;
+}
+
+export function emptyOptions(repo: string, cwd: string): Options {
+  return {
+    ignored: undefined,
+    proof: undefined,
+    ownership: undefined,
+    processAllowlist: undefined,
+    now: undefined,
+    forge: undefined,
+    remoteLookup: undefined,
+    trustedRemotes: undefined,
+    lookupTimeoutMs: 15000,
+    identityLookup: undefined,
+    releasedAt: undefined,
+    processes: undefined,
+    repo,
+    cwd,
+    defaultBranch: undefined,
+    refs: [],
+    patterns: [],
+    minIdleHours: undefined,
+    walkBudgetMs: undefined,
+    monotonic: undefined,
+    stallWitness: undefined,
+    journalDir: undefined,
+    lockDir: undefined,
+    recoveryCommand: undefined,
+    journalDirCheck: undefined,
+    admissionProbe: undefined,
+    journalLstat: undefined,
+    automatic: undefined,
+    autoRetireEnabled: undefined,
+    optOutLabels: undefined,
+    singlePathRetry: undefined,
+    mountTable: undefined,
+    processMount: undefined,
+    treeLstat: undefined,
+    excludedSubtrees: undefined,
+    deadlineMs: undefined,
+    containersConfig: undefined,
+  };
+}
+
+export function createOptions(base: Options): Options {
+  return {
+    ignored: base.ignored,
+    proof: base.proof,
+    ownership: base.ownership,
+    processAllowlist: base.processAllowlist,
+    now: base.now,
+    forge: base.forge,
+    remoteLookup: base.remoteLookup,
+    trustedRemotes: base.trustedRemotes,
+    lookupTimeoutMs: base.lookupTimeoutMs,
+    identityLookup: base.identityLookup,
+    releasedAt: base.releasedAt,
+    processes: base.processes,
+    repo: base.repo,
+    cwd: base.cwd,
+    defaultBranch: base.defaultBranch,
+    refs: base.refs,
+    patterns: base.patterns,
+    minIdleHours: base.minIdleHours,
+    walkBudgetMs: base.walkBudgetMs,
+    monotonic: base.monotonic,
+    stallWitness: base.stallWitness,
+    journalDir: base.journalDir,
+    lockDir: base.lockDir,
+    recoveryCommand: base.recoveryCommand,
+    journalDirCheck: base.journalDirCheck,
+    admissionProbe: base.admissionProbe,
+    journalLstat: base.journalLstat,
+    automatic: base.automatic,
+    autoRetireEnabled: base.autoRetireEnabled,
+    optOutLabels: base.optOutLabels,
+    singlePathRetry: base.singlePathRetry,
+    mountTable: base.mountTable,
+    processMount: base.processMount,
+    treeLstat: base.treeLstat,
+    excludedSubtrees: base.excludedSubtrees,
+    deadlineMs: base.deadlineMs,
+    containersConfig: base.containersConfig,
+  };
 }
 export interface EvidenceFileSummary {
   readonly relPath: string;
@@ -91,8 +177,8 @@ export interface PrunedDisposableSummary {
   readonly ino: string;
 }
 export interface Context {
-  admin?: string;
-  treeConfig?: import("./tree-config.ts").TreeConfig;
+  admin?: string | undefined;
+  treeConfig?: import("./tree-config.ts").TreeConfig | undefined;
   ownership: import("./ownership.ts").Ownership;
   processes: ReturnType<typeof import("./observation.ts").processObservation>;
   entry: Registration;
@@ -107,19 +193,21 @@ export interface Context {
   registeredPaths: string[];
   gitRepo: string;
   retry: string;
-  processScanAllowsSecondary?: boolean;
-  forgeObservation?: {
-    readonly observedAt: number;
-    readonly expiresAt: number;
-    readonly maxAgeMs: number;
-  };
-  processScanObservedAt?: number;
-  mountTable?: import("./mounts.ts").Table;
-  containerInspection?: "skipped-by-config";
-  evidenceFiles?: EvidenceFileSummary[];
-  ignoredEntries?: IgnoredEntrySummary[];
-  prunedDisposable?: PrunedDisposableSummary[];
-  sparseSkipWorktree?: string[];
+  processScanAllowsSecondary?: boolean | undefined;
+  forgeObservation?:
+    | {
+        readonly observedAt: number;
+        readonly expiresAt: number;
+        readonly maxAgeMs: number;
+      }
+    | undefined;
+  processScanObservedAt?: number | undefined;
+  mountTable?: import("./mounts.ts").Table | undefined;
+  containerInspection?: "skipped-by-config" | undefined;
+  evidenceFiles?: EvidenceFileSummary[] | undefined;
+  ignoredEntries?: IgnoredEntrySummary[] | undefined;
+  prunedDisposable?: PrunedDisposableSummary[] | undefined;
+  sparseSkipWorktree?: string[] | undefined;
 }
 export interface Gate {
   order: number;

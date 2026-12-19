@@ -122,7 +122,10 @@ export const pinnedGitEnvDefaults: Readonly<Record<string, string>> = {
 };
 
 export function pinnedGitEnvironment(ceiling?: string): NodeJS.ProcessEnv {
-  return environment(false, ceiling);
+  const env: NodeJS.ProcessEnv = environment(false, ceiling);
+  delete env.LD_PRELOAD;
+  delete env.LD_LIBRARY_PATH;
+  return env;
 }
 
 // ceiling: Git does not look in or above this directory for a repository.
@@ -1399,9 +1402,13 @@ function procHidesPeers(readMountinfo: () => string): boolean {
   const line = mounts[0] ?? "";
   const sep = line.indexOf(" - ");
   if (sep < 0) return true;
+  const before = line.slice(0, sep).split(" ");
+  // O-r2-1: require a root /proc mount (fields[3] === "/") so a non-root bind
+  // mount at /proc cannot mask hidepid.
+  if (before[3] !== "/") return true;
   const after = line.slice(sep + 3).split(" ");
   if (after[0] !== "proc") return true;
-  const mountOpts = (line.slice(0, sep).split(" ")[5] ?? "").split(",");
+  const mountOpts = (before[5] ?? "").split(",");
   const superOpts = (after[2] ?? "").split(",");
   for (const option of [...mountOpts, ...superOpts]) {
     if (option.startsWith("hidepid=") && option !== "hidepid=off" && option !== "hidepid=0")

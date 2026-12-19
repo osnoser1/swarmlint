@@ -21,6 +21,7 @@ import {
   ensureRepoJournalDirectory,
   hashPathBytes,
   utf8PathBytes,
+  withExcludedDirs,
   type CheckoutPins,
 } from "./journal.ts";
 import { closeOnExec, currentUid, type DirectoryCheckOptions } from "./lock-dir.ts";
@@ -427,10 +428,11 @@ export async function executeManualEvidenceDiscard(
       };
     }
     const commonBytes = utf8PathBytes(options.common);
-    const repoJournalDir = ensureRepoJournalDirectory(journalBase, commonBytes, {
-      ...options.journalDirCheck,
-      excluded: [...(options.journalDirCheck?.excluded ?? []), options.target, options.admin],
-    });
+    const repoJournalDir = ensureRepoJournalDirectory(
+      journalBase,
+      commonBytes,
+      withExcludedDirs(options.journalDirCheck, [options.target, options.admin]),
+    );
     if (!repoJournalDir.ok) {
       return {
         ok: false,

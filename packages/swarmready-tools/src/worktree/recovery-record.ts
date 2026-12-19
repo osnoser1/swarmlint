@@ -18,6 +18,7 @@ import {
   ensureRepoJournalDirectory,
   hashPathBytes,
   pathBytesToHex,
+  withExcludedDirs,
   type CheckoutPins,
   type InodePin,
 } from "./journal.ts";
@@ -236,10 +237,11 @@ export function persistRecoveryRecord(
       batchHalted: true,
     };
   }
-  const repoDir = ensureRepoJournalDirectory(journalBase, input.commonBytes, {
-    ...options.journalDirCheck,
-    excluded: [...(options.journalDirCheck?.excluded ?? []), options.target, options.admin],
-  });
+  const repoDir = ensureRepoJournalDirectory(
+    journalBase,
+    input.commonBytes,
+    withExcludedDirs(options.journalDirCheck, [options.target, options.admin]),
+  );
   if (!repoDir.ok) {
     return {
       ok: false,

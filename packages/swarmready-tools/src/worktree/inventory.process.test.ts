@@ -285,7 +285,7 @@ void test("inventory text, duplicate IDs and contract", (t) => {
     }
   ).data;
   assert.equal(contract.version, 1);
-  assert.deepEqual(contract.capabilities, ["inventory"]);
+  assert.deepEqual(contract.capabilities, ["inventory", "retire"]);
   assert.equal(contract.invalidUtf8, "bytes:<hex>");
   for (const row of entries) assert.ok(contract.reasons.includes(row.reason));
 });

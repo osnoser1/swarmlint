@@ -28,6 +28,7 @@ import {
   ensureRepoJournalDirectory,
   hashPathBytes,
   utf8PathBytes,
+  withExcludedDirs,
 } from "./journal.ts";
 import { closeOnExec, currentUid, type DirectoryCheckOptions } from "./lock-dir.ts";
 import type { AdmissionHold } from "./platform.ts";
@@ -545,10 +546,7 @@ export async function executeResourceRelease(
       receipts,
     };
   }
-  const dirCheck: DirectoryCheckOptions = {
-    ...options.journalDirCheck,
-    excluded: [...(options.journalDirCheck?.excluded ?? []), options.target, options.admin],
-  };
+  const dirCheck = withExcludedDirs(options.journalDirCheck, [options.target, options.admin]);
   const repoJournalDir = ensureRepoJournalDirectory(journalBase, commonBytes, dirCheck);
   if (!repoJournalDir.ok) {
     return {

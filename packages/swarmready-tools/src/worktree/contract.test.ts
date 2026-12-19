@@ -10,9 +10,9 @@ const all = [...data.reasons, ...data.retire.reasons];
 
 void test("the contract keeps its version 1 shape", () => {
   assert.equal(data.version, 1);
-  assert.deepEqual(data.capabilities, ["inventory"]);
+  assert.deepEqual(data.capabilities, ["inventory", "retire"]);
   assert.equal(data.invalidUtf8, "bytes:<hex>");
-  assert.equal(data.retire.enabled, false);
+  assert.equal(data.retire.enabled, true);
   assert.deepEqual(data.reasons, [...data.reasons].sort());
   assert.deepEqual(data.retire.reasons, [...data.retire.reasons].sort());
 });

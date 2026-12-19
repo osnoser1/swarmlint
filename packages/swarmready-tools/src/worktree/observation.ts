@@ -197,10 +197,17 @@ async function batch(
       failure: "Process scan failed or exceeded " + deadline + " ms",
     };
   const { matches, ...view } = JSON.parse(output.toString()) as Scan;
-  if (!matches) return view;
+  if (!matches)
+    return {
+      paths: view.paths,
+      complete: view.complete,
+      ...(view.partial === undefined ? {} : { partial: view.partial }),
+    };
   const results = new Map(targets.map((target, i) => [target, matches[i]]));
   return {
-    ...view,
+    paths: view.paths,
+    complete: view.complete,
+    ...(view.partial === undefined ? {} : { partial: view.partial }),
     match(target) {
       const result = results.get(target);
       if (!result) throw new Error("Missing process result");

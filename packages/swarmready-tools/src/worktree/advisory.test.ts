@@ -254,8 +254,8 @@ void test("WL-invalid-advisory-cache rejects symlink, FIFO, hardlink, wrong owne
   assert.equal(pub.skipped, false);
   const validBytes = readFileSync(filePath);
 
-  // 1. Non-0600 modes (0644, 0700, 0400) rejected; exact 0600 accepted.
-  for (const badMode of [0o644, 0o700, 0o400]) {
+  // 1. Non-0600 modes (0644, 0700, 0400) and special bits (01600, 02600 #661 O-r2-2) rejected; exact 0600 accepted.
+  for (const badMode of [0o644, 0o700, 0o400, 0o1600, 0o2600]) {
     chmodSync(filePath, badMode);
     assert.equal(
       readAdvisoryCache({

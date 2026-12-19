@@ -281,18 +281,43 @@ export function generationCompletedPath(
   );
 }
 
+export function withExcludedDirs(
+  base: DirectoryCheckOptions | undefined,
+  extra: readonly string[],
+): DirectoryCheckOptions {
+  return {
+    ...(base?.label === undefined ? {} : { label: base.label }),
+    excluded: [...(base?.excluded ?? []), ...extra],
+    ...(base?.euid === undefined ? {} : { euid: base.euid }),
+    ...(base?.readMountinfo === undefined ? {} : { readMountinfo: base.readMountinfo }),
+    ...(base?.readFdinfo === undefined ? {} : { readFdinfo: base.readFdinfo }),
+    ...(base?.readFdPath === undefined ? {} : { readFdPath: base.readFdPath }),
+  };
+}
+
+function withJournalLabel(options: DirectoryCheckOptions): DirectoryCheckOptions {
+  return {
+    label: options.label ?? "Journal",
+    ...(options.excluded === undefined ? {} : { excluded: options.excluded }),
+    ...(options.euid === undefined ? {} : { euid: options.euid }),
+    ...(options.readMountinfo === undefined ? {} : { readMountinfo: options.readMountinfo }),
+    ...(options.readFdinfo === undefined ? {} : { readFdinfo: options.readFdinfo }),
+    ...(options.readFdPath === undefined ? {} : { readFdPath: options.readFdPath }),
+  };
+}
+
 export function verifyJournalDirectory(
   dir: string,
   options: DirectoryCheckOptions = {},
 ): DirectoryCheck {
-  return verifyLockDirectory(dir, { label: "Journal", ...options });
+  return verifyLockDirectory(dir, withJournalLabel(options));
 }
 
 export function ensureJournalDirectory(
   dir: string,
   options: DirectoryCheckOptions = {},
 ): DirectoryCheck {
-  return ensureLockDirectory(dir, { label: "Journal", ...options });
+  return ensureLockDirectory(dir, withJournalLabel(options));
 }
 
 export function ensureRepoJournalDirectory(

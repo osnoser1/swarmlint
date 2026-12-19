@@ -62,17 +62,15 @@ function cli(preloads: string[], ...args: string[]) {
 }
 const parse = (stdout: string) => JSON.parse(stdout) as Envelope;
 
-void test("retire on Linux Node.js keeps every checkout with retire-unavailable", (t) => {
+void test("retire on Linux Node.js previews read-only by default and keeps with missing policy", (t) => {
   const { repo, root } = fixture(t);
-  const result = cli([], "retire", "--repo-dir", repo, "--json");
-  assert.equal(result.status, 1, result.stderr);
+  const result = cli(["idle-process"], "retire", "--repo-dir", repo, "--json");
+  assert.equal(result.status, 0, result.stderr);
   const envelope = parse(result.stdout);
-  assert.equal(envelope.ok, false);
-  assert.equal(envelope.error?.code, "WORKTREE_ACTION_REQUIRED");
-  assert.deepEqual(
-    envelope.data.map((row) => [row.verdict, row.reason]),
-    [["keep", "retire-unavailable"]],
-  );
+  assert.equal(envelope.ok, true);
+  assert.equal(envelope.error, null);
+  assert.equal(envelope.data.length, 2);
+  for (const row of envelope.data) assert.equal(row.verdict, "keep");
   const inventory = cli(["idle-process"], "inventory", "--repo-dir", repo, "--json");
   assert.equal(inventory.status, 0, inventory.stderr);
   assert.equal(parse(inventory.stdout).data.length, 2);
@@ -80,12 +78,9 @@ void test("retire on Linux Node.js keeps every checkout with retire-unavailable"
   const usage = cli([], "retire", "--apply");
   assert.equal(usage.status, 2);
   assert.match(usage.stderr, /^WORKTREE_USAGE /u);
-  const human = cli([], "retire", "--repo-dir", repo);
-  assert.equal(human.status, 1);
-  assert.match(
-    human.stderr,
-    /^WORKTREE_ACTION_REQUIRED Action required: retire-unavailable\. .* swarmready worktree inventory --repo-dir '.*\/repo a' --json\n$/u,
-  );
+  const human = cli(["idle-process"], "retire", "--repo-dir", repo);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /^keep /u);
 });
 
 void test("macOS retire keeps with platform-unsupported and inventory still works", (t) => {
@@ -117,13 +112,14 @@ void test("runtime-unsupported names the script and its next command advances", 
   const unset = spawnSync("/bin/sh", ["-c", row.next], { env, encoding: "utf8" });
   assert.notEqual(unset.status, 0);
   assert.match(unset.stderr, /SWARMREADY_NODE: Node\.js 22\.17\.0 or later/u);
-  // With a supported Node.js it reaches the Linux retire path.
+  // With a supported Node.js it reaches the Linux retire path (bulk preview with missing policy).
   const advanced = spawnSync("/bin/sh", ["-c", row.next], {
     env: { ...env, SWARMREADY_NODE: process.execPath },
     encoding: "utf8",
   });
-  assert.equal(advanced.status, 1, advanced.stderr);
-  assert.equal(parse(advanced.stdout).data[0]?.reason, "retire-unavailable");
+  assert.equal(advanced.status, 0, advanced.stderr);
+  assert.equal(parse(advanced.stdout).data[0]?.verdict, "keep");
+  assert.equal(parse(advanced.stdout).data[0]?.reason, "primary-checkout");
 });
 
 void test("a real Node.js prints the probe sentinel through a pipe", () => {

@@ -3,9 +3,9 @@ import { resolve } from "node:path";
 import { ToolError, ToolResult } from "../shared/output.ts";
 import { contract, rowsError, type ExitRow } from "../worktree/contract.ts";
 import { github } from "../worktree/forge.ts";
-import type { Options } from "../worktree/gate.ts";
+import { emptyOptions, type Options } from "../worktree/gate.ts";
 import { protectTransports } from "../worktree/git.ts";
-import { ignoredFlags, ignoredOption } from "../worktree/ignored-policy.ts";
+import { emptyIgnoredPolicy, ignoredFlags, ignoredOption } from "../worktree/ignored-policy.ts";
 import { inventory, checkIndex } from "../worktree/inventory.ts";
 import { hasUserinfo } from "../worktree/remote-url.ts";
 import { retire } from "../worktree/retire.ts";
@@ -14,17 +14,23 @@ import { closeInherited } from "../worktree/supervise-process.ts";
 export const schema = {
   name: "worktree",
   description:
-    "Read-only inventory. Missing policy keeps checkouts. Repeat protected refs and ignored paths (* spans /). Evidence wins. Use --github-repo for PRs and --trusted-remote for detached HEAD and worktree refs. Set --ownership to none or trusted JSON with repo, requiredSources, maxAgeMs and file or command (argv, {repo-dir}) plus timeoutMs. Keep secrets out of printed argv. --process-allowlist replaces defaults.",
+    "Worktree inventory and guarded retire. Missing policy keeps checkouts. Repeat protected refs and ignored paths (* spans /). Evidence wins. Use --github-repo for PRs, --trusted-remote for detached HEAD, --ownership none|CONFIG, --apply with --path to retire.",
   commands: ["inventory", "contract", "retire"],
   flags: [
     "--help",
     "--json",
     "--repo-dir DIR",
+    "--path PATH",
+    "--apply",
+    "--branch NAME",
+    "--mode advise|auto",
+    "--user-config PATH",
+    "--discard-evidence REL=SHA256",
+    "--commit-timeout-ms N",
     "--ownership none|CONFIG",
     "--process-allowlist NAME[,NAME...]",
     "--min-idle-hours N",
     "--walk-budget-ms N",
-    "--mode advise|auto",
     "--default-branch NAME",
     "--protected-ref REF",
     "--protected-pattern GLOB",
@@ -45,7 +51,7 @@ function usage(): never {
 }
 export function parseOptions(args: string[]): Options {
   const cwd = process.cwd();
-  const options: Options = { repo: cwd, cwd, refs: [], patterns: [], lookupTimeoutMs: 15000 };
+  const options: Options = emptyOptions(cwd, cwd);
   let repository: string | undefined;
   let maxAge = 60000;
   for (let i = 0; i < args.length; i += 2) {
@@ -106,7 +112,11 @@ export function parseOptions(args: string[]): Options {
       if (!/^\d+(?:\.\d+)?$/u.test(value) || !Number.isFinite(Number(value))) usage();
       if (flag === "--min-idle-hours") options.minIdleHours = Number(value);
       else options.walkBudgetMs = Number(value);
-    } else if (flag === undefined || !ignoredOption((options.ignored ??= {}), flag, value)) usage();
+    } else if (
+      flag === undefined ||
+      !ignoredOption((options.ignored ??= emptyIgnoredPolicy()), flag, value)
+    )
+      usage();
   }
   if (repository !== undefined)
     options.forge = github(repository, options.lookupTimeoutMs ?? 15000, maxAge);
@@ -116,11 +126,38 @@ export async function run([command, ...args]: string[], json = true): Promise<un
   checkIndex();
   if (command === "contract" && !args.length) return contract();
   if (command === "retire") {
-    // Checks platform and runtime only. This release never removes a checkout.
-    const row = retire(args, json);
-    const human = [row.verdict, row.reason, row.message, row.next].join(" ");
-    const exit: ExitRow = { reason: row.reason, next: row.next, message: row.message };
-    return new ToolResult([row], human, rowsError([exit]));
+    if (process.argv[0] === "scriptc") closeInherited();
+    const cleanup = protectTransports();
+    try {
+      const result = await retire(args, json);
+      const error = rowsError(
+        result.rows.map((row): ExitRow => ({
+          reason: row.reason,
+          next: row.next,
+          ...(row.message === undefined ? {} : { message: row.message }),
+          ...(row.mutated === undefined ? {} : { mutated: row.mutated }),
+        })),
+      );
+      const human = result.rows
+        .map((row) =>
+          [
+            row.verdict,
+            ...(row.id === undefined ? [] : [row.id]),
+            row.reason,
+            ...(row.ownership === undefined ? [] : ["ownership=" + row.ownership]),
+            ...(row.container_inspection === undefined
+              ? []
+              : ["container_inspection=" + row.container_inspection]),
+            ...(row.message === undefined || row.message === "" ? [] : [row.message]),
+            ...(row.diagnostic === undefined ? [] : ["diagnostic=" + row.diagnostic]),
+            row.next,
+          ].join(" "),
+        )
+        .join("\n");
+      return new ToolResult(result.rows, human, error, [...result.warnings]);
+    } finally {
+      cleanup();
+    }
   }
   if (command !== "inventory") usage();
   // Native spawn passes through caller descriptors. A stalled Git must never

@@ -10,6 +10,7 @@ const declaredGateReasons = ["inspection-timeout"];
 const retireExits: Readonly<Record<string, 0 | 1>> = {
   retired: 0,
   "already-retired": 0,
+  eligible: 0,
   "user-retirement-disabled": 0,
   "unknown-retirement-preference": 0,
   "automatic-retirement-opt-out": 0,
@@ -89,12 +90,12 @@ export function contract(): Contract {
   for (const reason of [...reasons, ...retire].sort()) byReason[reason] = reasonExit(reason);
   return {
     version: 1,
-    capabilities: ["inventory"],
+    capabilities: ["inventory", "retire"],
     reasons,
     invalidUtf8: "bytes:<hex>",
     // Warnings never change a verdict or the exit code.
     warnings: ["advisory-unavailable"],
-    retire: { enabled: false, reasons: retire },
+    retire: { enabled: true, reasons: retire },
     exit: {
       byReason,
       afterMutation: 1,

@@ -22,16 +22,18 @@ const native = {
 };
 const inventoryNext = "swarmready worktree inventory --repo-dir '/repo a' --json";
 
-void test("macOS keeps with platform-unsupported before any runtime check", () => {
+void test("macOS keeps with platform-unsupported before any runtime check", async () => {
   for (const runtime of [
     linuxNode,
     native,
     { ...linuxNode, runtime: { argv0: "bun", versions: { bun: "1.4.3" } } },
   ]) {
-    const row = retire(["--repo-dir", "/repo a", "--unknown"], true, {
+    const res = await retire(["--repo-dir", "/repo a", "--unknown"], true, {
       ...runtime,
       platform: "darwin",
     });
+    const row = res.rows[0];
+    assert.ok(row !== undefined);
     assert.equal(row.reason, "platform-unsupported");
     assert.equal(row.next, inventoryNext);
     assert.equal(reasonExit(row.reason), 1);
@@ -48,12 +50,15 @@ void test("inventory's no-op stall witness never blocks", async () => {
   await noopStallWitness.gcStaleActive("repo");
 });
 
-void test("the native build names the package root the launcher passed", () => {
-  const row = retire(["--repo-dir", "/repo a", "--path", "/trees/a b"], true, {
-    ...native,
-    packageRoot: "/opt/pkg",
-    launcherNode: "Bun 1.4.3 at /usr/bin/node",
-  });
+void test("the native build names the package root the launcher passed", async () => {
+  const row = (
+    await retire(["--repo-dir", "/repo a", "--path", "/trees/a b"], true, {
+      ...native,
+      packageRoot: "/opt/pkg",
+      launcherNode: "Bun 1.4.3 at /usr/bin/node",
+    })
+  ).rows[0];
+  assert.ok(row !== undefined);
   assert.equal(row.reason, "runtime-unsupported");
   assert.equal(
     row.next,
@@ -63,32 +68,37 @@ void test("the native build names the package root the launcher passed", () => {
   assert.ok(!row.next.includes("/path/to"));
   assert.ok(!row.next.includes("/usr/bin/node"));
   assert.match(
-    row.message,
+    row.message ?? "",
     /found the native build at \/pkg-native\/bin\/swarmready; node on PATH: Bun 1\.4\.3 at \/usr\/bin\/node\./u,
   );
 });
 
-void test("the native build without a known package root points to inventory", () => {
+void test("the native build without a known package root points to inventory", async () => {
   for (const packageRoot of [undefined, "relative/pkg", "/pkg\nx"]) {
-    const row = retire(["--repo-dir", "/repo a"], false, { ...native, packageRoot });
+    const row = (await retire(["--repo-dir", "/repo a"], false, { ...native, packageRoot }))
+      .rows[0];
+    assert.ok(row !== undefined);
     assert.equal(row.reason, "runtime-unsupported");
     assert.equal(row.next, inventoryNext);
   }
-  const none = retire([], false, { ...native, packageRoot: "/opt/pkg", launcherNode: "" });
-  assert.match(none.message, /node on PATH: none\./u);
+  const none = (await retire([], false, { ...native, packageRoot: "/opt/pkg", launcherNode: "" }))
+    .rows[0];
+  assert.ok(none !== undefined);
+  assert.match(none.message ?? "", /node on PATH: none\./u);
   assert.equal(none.next, nodeVariable + " /opt/pkg/dist/cli.js worktree retire");
 });
 
-void test("Bun, Deno and old Node.js keep with a non-looping next", () => {
+void test("Bun, Deno and old Node.js keep with a non-looping next", async () => {
   const runtimes = [
     [{ argv0: "/usr/bin/node", versions: { node: "24.3.0", bun: "1.4.3" } }, "Bun 1.4.3"],
     [{ argv0: "/usr/bin/deno", versions: { node: "24.2.0", deno: "2.5.0" } }, "Deno 2.5.0"],
     [{ argv0: "/usr/bin/node", versions: { node: "22.16.0" } }, "Node.js 22.16.0"],
   ] as const;
   for (const [runtime, name] of runtimes) {
-    const row = retire(["--repo-dir", "/repo a"], true, { ...linuxNode, runtime });
+    const row = (await retire(["--repo-dir", "/repo a"], true, { ...linuxNode, runtime })).rows[0];
+    assert.ok(row !== undefined);
     assert.equal(row.reason, "runtime-unsupported");
-    assert.ok(row.message.includes("found " + name + " at /usr/bin/node."), row.message);
+    assert.ok((row.message ?? "").includes("found " + name + " at /usr/bin/node."), row.message);
     assert.equal(
       row.next,
       nodeVariable + " /pkg/dist/cli.js worktree retire --repo-dir '/repo a' --json",
@@ -97,42 +107,48 @@ void test("Bun, Deno and old Node.js keep with a non-looping next", () => {
   }
 });
 
-void test("supported Linux Node.js keeps with retire-unavailable and never removes", () => {
-  const row = retire(["--repo-dir", "repo a"], true, linuxNode);
-  assert.equal(row.reason, "retire-unavailable");
-  assert.equal(row.next, "swarmready worktree inventory --repo-dir '/work/repo a' --json");
+void test("supported Linux Node.js reaches discovery and fails closed on non-repo directory", async () => {
+  const row = (await retire(["--repo-dir", "/no-such-repo-a"], true, linuxNode)).rows[0];
+  assert.ok(row !== undefined);
+  assert.equal(row.reason, "discovery-failed");
+  assert.equal(row.next, "git -C /no-such-repo-a worktree list --porcelain");
   assert.ok(contract().retire.reasons.includes(row.reason));
-  assert.equal(
-    retire([], true, linuxNode).next,
-    "swarmready worktree inventory --repo-dir /work --json",
-  );
+  assert.equal(reasonExit(row.reason), 1);
 });
 
-void test("retire flag errors exit 2 after the platform and runtime checks", () => {
+void test("retire flag errors exit 2 after the platform and runtime checks", async () => {
   for (const args of [
-    ["--path", "/x"],
+    ["--apply"],
+    ["--branch", "feat", "--path", "/x"],
+    ["--branch", "feat", "--apply", "--path", "/x"],
     ["--repo-dir"],
     ["--repo-dir", ""],
     ["--repo-dir", "a", "--repo-dir", "b"],
     ["--repo-dir", "--json"],
+    ["--mode", "invalid"],
+    ["--commit-timeout-ms", "0"],
   ])
-    assert.throws(() => retire(args, true, linuxNode), { code: "WORKTREE_USAGE" }, args.join(" "));
+    await assert.rejects(
+      () => retire(args, true, linuxNode),
+      { code: "WORKTREE_USAGE" },
+      args.join(" "),
+    );
 });
 
-void test("the repository is found after boolean flags and never after --", () => {
+void test("the repository is found after boolean flags and never after --", async () => {
   const darwin = { ...linuxNode, platform: "darwin" as const };
   for (const args of [
     ["--apply", "--repo-dir", "/repo a"],
     ["--apply", "--path", "/x", "--repo-dir", "/repo a", "--repo-dir", "/other"],
     ["--mode", "auto", "--dry", "--repo-dir", "/repo a"],
   ])
-    assert.equal(retire(args, true, darwin).next, inventoryNext, args.join(" "));
+    assert.equal((await retire(args, true, darwin)).rows[0]?.next, inventoryNext, args.join(" "));
   for (const args of [
     ["--", "--repo-dir", "/repo a"],
     ["--apply", "--repo-dir", "--json"],
   ])
     assert.equal(
-      retire(args, true, darwin).next,
+      (await retire(args, true, darwin)).rows[0]?.next,
       "swarmready worktree inventory --repo-dir /work --json",
       args.join(" "),
     );

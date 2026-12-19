@@ -1,12 +1,23 @@
 import { shellQuote, ToolError } from "../shared/output.ts";
 
 export interface IgnoredPolicy {
-  evidence?: string[];
-  disposable?: string[];
-  copiedConfig?: string[];
-  unknownBytes?: number;
-  classifyCommand?: string;
-  exportCommand?: string;
+  evidence?: string[] | undefined;
+  disposable?: string[] | undefined;
+  copiedConfig?: string[] | undefined;
+  unknownBytes?: number | undefined;
+  classifyCommand?: string | undefined;
+  exportCommand?: string | undefined;
+}
+
+export function emptyIgnoredPolicy(): IgnoredPolicy {
+  return {
+    evidence: undefined,
+    disposable: undefined,
+    copiedConfig: undefined,
+    unknownBytes: undefined,
+    classifyCommand: undefined,
+    exportCommand: undefined,
+  };
 }
 
 export const ignoredFlags = [
@@ -56,7 +67,7 @@ export function ignoredOption(policy: IgnoredPolicy, flag: string, value: string
   return true;
 }
 
-export function ignoredRetry(policy: IgnoredPolicy = {}): string[] {
+export function ignoredRetry(policy: IgnoredPolicy = emptyIgnoredPolicy()): string[] {
   const args: string[] = [];
   for (const pattern of policy.evidence ?? []) args.push("--ignored-evidence", shellQuote(pattern));
   for (const pattern of policy.disposable ?? [])

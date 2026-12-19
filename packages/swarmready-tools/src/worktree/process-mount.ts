@@ -116,7 +116,14 @@ export function createLinuxProcessMountProvider(
   }
 
   async function scanBatch(targets: readonly string[], _deadline: number): Promise<View> {
-    const { view } = await scanBatchWithSnapshot(targets.map((target) => ({ target })));
+    const { view } = await scanBatchWithSnapshot(
+      targets.map(
+        (target): { readonly target: string | undefined; readonly admin?: string | undefined } => ({
+          target,
+          admin: undefined,
+        }),
+      ),
+    );
     return view;
   }
 
