@@ -207,6 +207,36 @@ void test("Step 3/4: user preference reader handles absent, off, autoRetireEnabl
   const bad = await readUserRetireConfig({ configPath: linkPath });
   assert.equal(bad.status, "unknown");
   assert.equal(bad.reason, "unknown-retirement-preference");
+
+  // rev662-r1 F5: reject group/other-writable modes (0666, 0620, 0602).
+  for (const badMode of [0o666, 0o620, 0o602] as const) {
+    const modeCfg = join(configDir, "mode-" + badMode.toString(8) + ".json");
+    writeFileSync(modeCfg, JSON.stringify({ retire: "advise" }), { mode: 0o600 });
+    chmodSync(modeCfg, badMode);
+    const res = await readUserRetireConfig({ configPath: modeCfg });
+    assert.equal(res.status, "unknown", "mode 0" + badMode.toString(8) + " must be rejected");
+    assert.equal(res.reason, "unknown-retirement-preference");
+  }
+
+  // rev662-r1 F5: reject symlink parent directory pointing into excludedRoots (both existing & ENOENT).
+  const excludedRepo = join(configDir, "fake-repo");
+  mkdirSync(excludedRepo, { recursive: true, mode: 0o700 });
+  const inRepoCfg = join(excludedRepo, "repo-cfg.json");
+  writeFileSync(inRepoCfg, JSON.stringify({ retire: "advise" }), { mode: 0o600 });
+  const symToRepo = join(configDir, "sym-to-repo");
+  symlinkSync(excludedRepo, symToRepo);
+  const viaSymExisting = await readUserRetireConfig({
+    configPath: join(symToRepo, "repo-cfg.json"),
+    excludedRoots: [excludedRepo],
+  });
+  assert.equal(viaSymExisting.status, "unknown");
+  assert.equal(viaSymExisting.reason, "unknown-retirement-preference");
+  const viaSymMissing = await readUserRetireConfig({
+    configPath: join(symToRepo, "nonexistent.json"),
+    excludedRoots: [excludedRepo],
+  });
+  assert.equal(viaSymMissing.status, "unknown");
+  assert.equal(viaSymMissing.reason, "unknown-retirement-preference");
 });
 
 void test("Step 4: F9/F12 rechecks, WL-unsafe-record-entry, WL-release-plan, WL-release-progress resume, rank-2 pool lock, and SIGTERM-ignoring hook", async (t) => {

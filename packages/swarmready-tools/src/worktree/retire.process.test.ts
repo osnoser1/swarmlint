@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -18,12 +18,28 @@ delete env.SWARMREADY_NODE;
 delete env.SWARMREADY_PACKAGE_ROOT;
 delete env.SWARMREADY_LAUNCHER_NODE;
 
+function nonTmpRoot(): string {
+  const state = process.env.XDG_STATE_HOME;
+  if (state !== undefined && state !== "" && !state.startsWith("/tmp")) {
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    return state;
+  }
+  const fallback = join(homedir(), ".local", "state");
+  mkdirSync(fallback, { recursive: true, mode: 0o700 });
+  return fallback;
+}
+
 function fixture(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "retire-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stateHome = realpathSync(mkdtempSync(join(nonTmpRoot(), "retire-state-")));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(stateHome, { recursive: true, force: true });
+  });
+  const childEnv: NodeJS.ProcessEnv = { ...env, XDG_STATE_HOME: stateHome };
   const repo = join(root, "repo a");
   const git = (...args: string[]) => {
-    const result = spawnSync("git", args, { env, encoding: "utf8" });
+    const result = spawnSync("git", args, { env: childEnv, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
   };
   git("init", "-q", "-b", "main", repo);
@@ -41,7 +57,7 @@ function fixture(t: TestContext) {
     "i",
   );
   git("-C", repo, "worktree", "add", "-q", "--detach", join(root, "topic"));
-  return { root, repo };
+  return { root, repo, childEnv };
 }
 
 type Envelope = {
@@ -49,13 +65,13 @@ type Envelope = {
   data: { reason: string; next: string; verdict: string; message: string }[];
   error: { code: string; message: string; nextAction: string } | null;
 };
-function cli(preloads: string[], ...args: string[]) {
+function cli(childEnv: NodeJS.ProcessEnv, preloads: string[], ...args: string[]) {
   const imports = preloads.flatMap((name) => [
     "--import",
     new URL("../test/" + name + ".ts", import.meta.url).href,
   ]);
   const result = spawnSync(process.execPath, [...imports, cliPath, "worktree", ...args], {
-    env,
+    env: childEnv,
     encoding: "utf8",
   });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -63,36 +79,43 @@ function cli(preloads: string[], ...args: string[]) {
 const parse = (stdout: string) => JSON.parse(stdout) as Envelope;
 
 void test("retire on Linux Node.js previews read-only by default and keeps with missing policy", (t) => {
-  const { repo, root } = fixture(t);
-  const result = cli(["idle-process"], "retire", "--repo-dir", repo, "--json");
+  const { repo, root, childEnv } = fixture(t);
+  const result = cli(childEnv, ["idle-process"], "retire", "--repo-dir", repo, "--json");
   assert.equal(result.status, 0, result.stderr);
   const envelope = parse(result.stdout);
   assert.equal(envelope.ok, true);
   assert.equal(envelope.error, null);
   assert.equal(envelope.data.length, 2);
   for (const row of envelope.data) assert.equal(row.verdict, "keep");
-  const inventory = cli(["idle-process"], "inventory", "--repo-dir", repo, "--json");
+  const inventory = cli(childEnv, ["idle-process"], "inventory", "--repo-dir", repo, "--json");
   assert.equal(inventory.status, 0, inventory.stderr);
   assert.equal(parse(inventory.stdout).data.length, 2);
   assert.ok(realpathSync(join(root, "topic")));
-  const usage = cli([], "retire", "--apply");
+  const usage = cli(childEnv, [], "retire", "--apply");
   assert.equal(usage.status, 2);
   assert.match(usage.stderr, /^WORKTREE_USAGE /u);
-  const human = cli(["idle-process"], "retire", "--repo-dir", repo);
+  const human = cli(childEnv, ["idle-process"], "retire", "--repo-dir", repo);
   assert.equal(human.status, 0, human.stderr);
   assert.match(human.stdout, /^keep /u);
 });
 
 void test("macOS retire keeps with platform-unsupported and inventory still works", (t) => {
-  const { repo } = fixture(t);
+  const { repo, childEnv } = fixture(t);
   for (const preloads of [["darwin-platform"], ["darwin-platform", "bun-runtime"]]) {
-    const result = cli(preloads, "retire", "--repo-dir", repo, "--path", "/x", "--json");
+    const result = cli(childEnv, preloads, "retire", "--repo-dir", repo, "--path", "/x", "--json");
     assert.equal(result.status, 1, result.stderr);
     const [row] = parse(result.stdout).data;
     assert.equal(row?.reason, "platform-unsupported");
     // The next command is inventory, and it runs on macOS.
     assert.equal(row.next, "swarmready worktree inventory --repo-dir '" + repo + "' --json");
-    const inventory = cli([...preloads, "idle-process"], "inventory", "--repo-dir", repo, "--json");
+    const inventory = cli(
+      childEnv,
+      [...preloads, "idle-process"],
+      "inventory",
+      "--repo-dir",
+      repo,
+      "--json",
+    );
     assert.equal(inventory.status, 0, inventory.stderr);
     const rows = parse(inventory.stdout).data;
     assert.equal(rows.length, 2);
@@ -101,20 +124,20 @@ void test("macOS retire keeps with platform-unsupported and inventory still work
 });
 
 void test("runtime-unsupported names the script and its next command advances", (t) => {
-  const { repo } = fixture(t);
-  const result = cli(["bun-runtime"], "retire", "--repo-dir", repo, "--json");
+  const { repo, childEnv } = fixture(t);
+  const result = cli(childEnv, ["bun-runtime"], "retire", "--repo-dir", repo, "--json");
   assert.equal(result.status, 1, result.stderr);
   const [row] = parse(result.stdout).data;
   assert.equal(row?.reason, "runtime-unsupported");
   assert.ok(row.message.includes("found Bun 1.4.3 at " + process.execPath + "."), row.message);
   assert.ok(row.next.includes(cliPath), row.next);
   // Without SWARMREADY_NODE the shell names what is missing instead of looping.
-  const unset = spawnSync("/bin/sh", ["-c", row.next], { env, encoding: "utf8" });
+  const unset = spawnSync("/bin/sh", ["-c", row.next], { env: childEnv, encoding: "utf8" });
   assert.notEqual(unset.status, 0);
   assert.match(unset.stderr, /SWARMREADY_NODE: Node\.js 22\.17\.0 or later/u);
   // With a supported Node.js it reaches the Linux retire path (bulk preview with missing policy).
   const advanced = spawnSync("/bin/sh", ["-c", row.next], {
-    env: { ...env, SWARMREADY_NODE: process.execPath },
+    env: { ...childEnv, SWARMREADY_NODE: process.execPath },
     encoding: "utf8",
   });
   assert.equal(advanced.status, 0, advanced.stderr);

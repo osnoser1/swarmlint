@@ -16,6 +16,11 @@ export interface LinuxProcessMountOptions {
   readonly processSource?: () => string[] | View;
   readonly witness?: StallWitnessProvider;
   readonly monotonic?: () => number;
+  readonly containersConfig?: "default" | "none";
+}
+
+export interface ScanBatchOptions {
+  readonly containersConfig?: "default" | "none";
 }
 
 export interface LinuxProcessMountProvider extends ProcessMountProvider {
@@ -31,6 +36,7 @@ export interface LinuxProcessMountProvider extends ProcessMountProvider {
       readonly admin?: string | undefined;
     }[],
     allowlist?: string[],
+    scanOptions?: ScanBatchOptions,
   ): Promise<{
     readonly view: View;
     readonly observedAt: number;
@@ -82,6 +88,7 @@ export function createLinuxProcessMountProvider(
       readonly admin?: string | undefined;
     }[],
     allowlist?: string[],
+    scanOptions?: ScanBatchOptions,
   ): Promise<{
     readonly view: View;
     readonly observedAt: number;
@@ -102,7 +109,12 @@ export function createLinuxProcessMountProvider(
         mountTable: undefined,
       };
     }
-    const observer = processObservation(options.processSource, options.witness);
+    const effectiveContainers = scanOptions?.containersConfig ?? options.containersConfig;
+    const observer = processObservation(
+      options.processSource,
+      options.witness,
+      effectiveContainers,
+    );
     const view = await observer(
       candidates.map(
         ({ target, admin }): { admin?: string | undefined; target: string | undefined } => ({

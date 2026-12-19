@@ -1,6 +1,14 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readlinkSync,
+  readSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { closeOnExec, currentUid } from "./lock-dir.ts";
 
@@ -49,8 +57,85 @@ export function defaultUserConfigPath(env: NodeJS.ProcessEnv = process.env): str
   return join(home, ".config", "swarmready", "worktree.json");
 }
 
+function normalizeDirPath(p: string): string {
+  const resolved = resolve(p);
+  return resolved.length > 1 && resolved.endsWith("/") ? resolved.slice(0, -1) : resolved;
+}
+
+// Canonicalize a path without calling realpathSync (allowed by worktree-program
+// lint guard): walks path segments via lstatSync/readlinkSync up to 40 symlinks.
+// If a trailing segment is ENOENT, returns the canonicalized existing ancestor
+// joined with the remaining lexical tail so symlink parents into excludedRoots
+// are still caught even when the target file does not exist.
+function canonicalizePrefix(
+  input: string,
+):
+  | { readonly ok: true; readonly canonical: string }
+  | { readonly ok: false; readonly detail: string } {
+  const normalized = normalizeDirPath(input);
+  let cur = "/";
+  const queue = normalized === "/" ? [] : normalized.slice(1).split("/");
+  let symlinks = 0;
+  while (queue.length > 0) {
+    const seg = queue.shift() as string;
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      cur = dirname(cur);
+      continue;
+    }
+    const next = cur === "/" ? "/" + seg : cur + "/" + seg;
+    let st: ReturnType<typeof lstatSync>;
+    try {
+      st = lstatSync(next, { bigint: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT") {
+        return { ok: true, canonical: join(cur, seg, ...queue) };
+      }
+      return { ok: false, detail: "cannot inspect user config parent (" + code + ")" };
+    }
+    if (st.isSymbolicLink()) {
+      symlinks++;
+      if (symlinks > 40) {
+        return { ok: false, detail: "user config parent symlink loop" };
+      }
+      let linkTarget: string;
+      try {
+        linkTarget = readlinkSync(next);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? "";
+        return { ok: false, detail: "cannot resolve user config parent symlink (" + code + ")" };
+      }
+      const targetResolved = isAbsolute(linkTarget)
+        ? normalizeDirPath(linkTarget)
+        : normalizeDirPath(resolve(cur, linkTarget));
+      cur = "/";
+      const rest = targetResolved === "/" ? [] : targetResolved.slice(1).split("/");
+      queue.unshift(...rest);
+    } else {
+      cur = next;
+    }
+  }
+  return { ok: true, canonical: cur };
+}
+
 function insideExcluded(path: string, excluded: readonly string[]): boolean {
-  return excluded.some((root) => path === root || path.startsWith(root + "/"));
+  const norm = normalizeDirPath(path);
+  return excluded.some((root) => {
+    const r = normalizeDirPath(root);
+    return norm === r || norm.startsWith(r + "/");
+  });
+}
+
+function expandExcludedRoots(excluded: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const root of excluded) {
+    if (!isAbsolute(root) || root.includes("\0")) continue;
+    out.add(normalizeDirPath(root));
+    const canon = canonicalizePrefix(root);
+    if (canon.ok) out.add(normalizeDirPath(canon.canonical));
+  }
+  return [...out];
 }
 
 // Read trusted user worktree preferences (outside repo/checkout) with
@@ -69,7 +154,18 @@ export function readUserRetireConfig(
       detail: "unusable user config path",
     });
   }
-  if (insideExcluded(path, options.excludedRoots ?? [])) {
+  const excluded = expandExcludedRoots(options.excludedRoots ?? []);
+  const parentCanon = canonicalizePrefix(dirname(path));
+  if (!parentCanon.ok) {
+    return Promise.resolve({
+      status: "unknown",
+      path,
+      reason: "unknown-retirement-preference",
+      next,
+      detail: parentCanon.detail,
+    });
+  }
+  if (insideExcluded(path, excluded) || insideExcluded(parentCanon.canonical, excluded)) {
     return Promise.resolve({
       status: "unknown",
       path,
@@ -119,6 +215,7 @@ export function readUserRetireConfig(
     !listed.isFile() ||
     listed.isSymbolicLink() ||
     listed.uid !== uid ||
+    (listed.mode & 0o022n) !== 0n ||
     listed.size > BigInt(configMaxBytes)
   ) {
     return Promise.resolve({
@@ -126,7 +223,8 @@ export function readUserRetireConfig(
       path,
       reason: "unknown-retirement-preference",
       next,
-      detail: "user config must be an owner-owned regular file within 64 KiB",
+      detail:
+        "user config must be an owner-owned non-group/world-writable regular file within 64 KiB",
     });
   }
 
@@ -155,6 +253,7 @@ export function readUserRetireConfig(
       opened.dev !== listed.dev ||
       opened.ino !== listed.ino ||
       opened.uid !== uid ||
+      (opened.mode & 0o022n) !== 0n ||
       opened.nlink !== 1n ||
       opened.size > BigInt(configMaxBytes)
     ) {
@@ -165,6 +264,34 @@ export function readUserRetireConfig(
         next,
         detail: "user config identity or safety check failed",
       });
+    }
+    if (process.platform === "linux" && excluded.length > 0) {
+      let fdCanonical: string;
+      try {
+        fdCanonical = readlinkSync("/proc/self/fd/" + String(fd));
+      } catch {
+        return Promise.resolve({
+          status: "unknown",
+          path,
+          reason: "unknown-retirement-preference",
+          next,
+          detail: "cannot verify canonical path of opened user config",
+        });
+      }
+      if (
+        !isAbsolute(fdCanonical) ||
+        fdCanonical.endsWith(" (deleted)") ||
+        insideExcluded(fdCanonical, excluded) ||
+        insideExcluded(dirname(fdCanonical), excluded)
+      ) {
+        return Promise.resolve({
+          status: "unknown",
+          path,
+          reason: "unknown-retirement-preference",
+          next,
+          detail: "user config path inside repository or checkout",
+        });
+      }
     }
     const buf = Buffer.alloc(configMaxBytes + 1);
     let len = 0;

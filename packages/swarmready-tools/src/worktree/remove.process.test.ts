@@ -2663,13 +2663,47 @@ void test("#661 F-r2-1/F-r2-2/F-r2-3/O-r2-1/O-r2-3 hardening regressions", async
     esac`,
   );
 
-  // F-r2-1: LD_PRELOAD and LD_LIBRARY_PATH rejected pre-spawn.
-  await runRejected("LD_PRELOAD", (base) => ({
-    payload: { ...base, env: { ...base.env, LD_PRELOAD: "/tmp/evil.so" } },
-  }));
-  await runRejected("LD_LIBRARY_PATH", (base) => ({
-    payload: { ...base, env: { ...base.env, LD_LIBRARY_PATH: "/tmp/evil-lib" } },
-  }));
+  // F-r2-1: LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, GCONV_PATH, LD_DEBUG_OUTPUT, HOSTALIASES rejected pre-spawn.
+  for (const key of [
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "GCONV_PATH",
+    "LD_DEBUG_OUTPUT",
+    "HOSTALIASES",
+  ] as const) {
+    await runRejected(key, (base) => ({
+      payload: { ...base, env: { ...base.env, [key]: "/tmp/evil-" + key.toLowerCase() } },
+    }));
+  }
+
+  // F2: pinnedGitEnvironment() strips loader/glibc env vars from parent process.env.
+  {
+    const loaderKeys = [
+      "LD_PRELOAD",
+      "LD_LIBRARY_PATH",
+      "LD_AUDIT",
+      "GCONV_PATH",
+      "LD_DEBUG_OUTPUT",
+      "HOSTALIASES",
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+    for (const k of loaderKeys) {
+      saved.set(k, process.env[k]);
+      process.env[k] = "/tmp/parent-" + k.toLowerCase();
+    }
+    try {
+      const pinned = pinnedGitEnvironment();
+      for (const k of loaderKeys) {
+        assert.equal(pinned[k], undefined, "pinnedGitEnvironment must strip " + k);
+      }
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  }
 
   // F-r2-2: missing common directory fails pre-spawn with mutated: false.
   const missingCommon = join(root, "no-such-common.git");
@@ -2726,6 +2760,88 @@ void test("#661 F-r2-1/F-r2-2/F-r2-3/O-r2-1/O-r2-3 hardening regressions", async
       ],
     },
   }));
+  await runRejected("whitespace_only_driver_name", (base) => ({
+    payload: {
+      ...base,
+      argv: [
+        ...pinnedGitSettings,
+        "-c",
+        "filter.   .clean=",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    },
+  }));
+
+  // F1 (#661 F-r2-3 regression): legitimate filter driver name containing space (0x20) is allowed.
+  {
+    rmSync(spawnMarker, { force: true });
+    const admission = createLinuxAdmissionProvider({ lockDir });
+    const hold = await admission.acquire(
+      [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold);
+    try {
+      const { payload, dispatch } = makePayloadAndDispatch({
+        common,
+        target,
+        admin,
+        head,
+        branch: null,
+        pins: pinRes.pins,
+        lockFds: admission.mutatorFds(hold),
+        lockFiles: admission.lockPaths(hold),
+        journalDir,
+      });
+      await withGitSelection(async () =>
+        removeCandidate({
+          repo,
+          common,
+          program: requireProgram(gitProgram()),
+          payload: {
+            ...payload,
+            argv: [
+              ...pinnedGitSettings,
+              "-c",
+              "filter.with space.clean=",
+              "-c",
+              "filter.with space.process=",
+              "-c",
+              "filter.with space.required=false",
+              "-C",
+              common,
+              "--git-dir=" + common,
+              "worktree",
+              "remove",
+              "--",
+              target,
+            ],
+          },
+          dispatchRecord: dispatch,
+          baselineMountTable: baseline,
+          admission,
+          hold,
+          processMount,
+          journalDir,
+          retryCommand: "R-661-F1-SPACE",
+        }),
+      );
+      assert.equal(
+        existsSync(spawnMarker),
+        true,
+        "F1: filter.with space.clean= must be allowed to spawn git worktree remove",
+      );
+    } finally {
+      await admission.release(hold);
+    }
+  }
 
   // O-r2-1: procHidesPeers() must fail closed when /proc mount root (fields[3]) is not "/".
   assert.equal(

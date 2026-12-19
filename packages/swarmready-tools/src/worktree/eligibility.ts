@@ -16,6 +16,7 @@ import {
 import { lookupIdentities, resolveIdentities, type Identity } from "./identity-batch.ts";
 import { checkIndex, gateVerdicts } from "./inventory.ts";
 import { latin1PathBytes } from "./journal.ts";
+import { defaultWitnessDir } from "./lock-dir.ts";
 import type { Table } from "./mounts.ts";
 import { ownershipPass, type Ownership } from "./ownership.ts";
 import type { StallWitnessProvider } from "./platform.ts";
@@ -152,13 +153,18 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
       if (cap <= 0) return Promise.reject(new Error("Eligibility pass exceeded deadline"));
       return inspectGit(requireProgram(program), cwd, args, ceiling, cap);
     });
-  const witness: StallWitnessProvider = options.stallWitness ?? createLinuxStallWitness();
+  const witnessDir = defaultWitnessDir(options.lockDir);
+  const witness: StallWitnessProvider =
+    options.stallWitness ?? createLinuxStallWitness(witnessDir === undefined ? {} : { witnessDir });
   const processMount =
     options.processMount ??
     createLinuxProcessMountProvider({
       ...(options.processes === undefined ? {} : { processSource: options.processes }),
       witness,
       monotonic,
+      ...(options.containersConfig === undefined
+        ? {}
+        : { containersConfig: options.containersConfig }),
     });
 
   const { repo } = options;
@@ -204,7 +210,13 @@ export async function evaluateEligibility(options: EligibilityOptions): Promise<
   let activeContexts: Context[] = [];
   let effectiveOptions: Options | undefined;
   const processes: Context["processes"] = async (candidates, allow) => {
-    scanPromise ??= processMount.scanBatchWithSnapshot(candidates, allow);
+    scanPromise ??= processMount.scanBatchWithSnapshot(
+      candidates,
+      allow,
+      options.containersConfig === undefined
+        ? undefined
+        : { containersConfig: options.containersConfig },
+    );
     const scanned = await scanPromise;
     processScanObservedAt = scanned.observedAt;
     if (options.mountTable === undefined) {

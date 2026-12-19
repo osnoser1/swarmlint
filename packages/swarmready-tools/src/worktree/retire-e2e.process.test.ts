@@ -12,6 +12,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -23,13 +24,21 @@ import {
   pathAdmissionKey,
   probeAdmissionHeld,
 } from "./admission.ts";
-import { advisoryCachePath, readAdvisoryCache } from "./advisory.ts";
+import { advisoryCachePath, publishAdvisoryCache, readAdvisoryCache } from "./advisory.ts";
 import { reasonExit, rowsError } from "./contract.ts";
 import type { Forge, Observation } from "./forge.ts";
 import { inventory } from "./inventory.ts";
-import { utf8PathBytes } from "./journal.ts";
+import {
+  createDispatchRecord,
+  dispatchRecordPath,
+  terminalRecordPath,
+  utf8PathBytes,
+  writeDispatchRecord,
+} from "./journal.ts";
 import { createLinuxProcessMountProvider } from "./process-mount.ts";
+import { captureCheckoutPins } from "./recovery.ts";
 import { retire, type RetireEnvironment, type RetireRuntimeOverrides } from "./retire.ts";
+import { StalledWitnessError } from "./stall-witness.ts";
 
 const cliPath = join(import.meta.dirname, "../cli.ts");
 const { execFileSync, spawnSync } = childProcess;
@@ -678,6 +687,42 @@ void test("WL-user-retirement-disabled keeps even explicit --path when user conf
   assert.equal(gitCalls, 0, "Step 1.3 retire: off must stop before Git discovery");
   assert.equal(existsSync(target), true);
 
+  // Mid-run flip to retire: "off" between Step 3 and Step 4.1 (caught by Step 4.1, kills M11!).
+  writeFileSync(userCfg, JSON.stringify({ retire: "advise" }) + "\n", { mode: 0o600 });
+  {
+    const basePM = idleProcessMount();
+    let scanCalls = 0;
+    let beforeSealCalled = false;
+    const flipOnStep3PM: typeof basePM = {
+      ...basePM,
+      scanBatchWithSnapshot: async (candidates, allowlist) => {
+        scanCalls++;
+        if (scanCalls === 1) {
+          writeFileSync(userCfg, JSON.stringify({ retire: "off" }) + "\n", { mode: 0o600 });
+        }
+        return basePM.scanBatchWithSnapshot(candidates, allowlist);
+      },
+    };
+    const step4Flip = await retire(
+      fx.baseFlags(["--path", target, "--user-config", userCfg]),
+      true,
+      fx.env,
+      fx.baseOverrides({
+        preferenceCommand: "cat " + userCfg,
+        processMount: flipOnStep3PM,
+        onBeforeSeal: () => {
+          beforeSealCalled = true;
+        },
+      }),
+    );
+    const step4Row = first(step4Flip.rows);
+    assert.equal(step4Row.verdict, "keep");
+    assert.equal(step4Row.reason, "user-retirement-disabled");
+    assert.equal(scanCalls, 1, "Step 4.1 must stop before Step 5 revalidation scan");
+    assert.equal(beforeSealCalled, false, "Step 4.1 must stop before Step 6 seal");
+    assert.equal(existsSync(target), true);
+  }
+
   // Mid-run flip to retire: "off" between Step 5 and Step 6 (caught by Step 6.1) keeps checkout!
   writeFileSync(userCfg, JSON.stringify({ retire: "advise" }) + "\n", { mode: 0o600 });
   const midFlip = await retire(
@@ -1144,5 +1189,459 @@ void test("WL-invalid-advisory-cache unwritable advisory dir emits advisory-unav
     assert.equal(readFileSync(join(fx.repo, "README.md"), "utf8"), "hello\n");
   } finally {
     chmodSync(fx.advisoryDir, 0o700);
+  }
+});
+
+// =========================================================================
+// rev662-r1 B1: stall witness respects lockDir/env.env.XDG_STATE_HOME over process.env
+// and maps StalledWitnessError to admission-unavailable / inspection-timeout preserving diagnostic
+// =========================================================================
+void test("rev662-r1 B1: lockDir and env.env.XDG_STATE_HOME override /tmp process.env.XDG_STATE_HOME and preserve witness diagnostics", async (t) => {
+  const fx = makeFixture(t);
+  const { target } = fx.addDetached("wt-b1-tmp");
+  const prevXdg = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = "/tmp/swarmready-b1-tmp-test";
+  try {
+    // 1. lockDir + env.env.XDG_STATE_HOME outside /tmp must override process.env.XDG_STATE_HOME=/tmp/...
+    const res = await retire(fx.baseFlags(["--path", target]), true, fx.env, fx.baseOverrides());
+    assert.equal(first(res.rows).verdict, "retired", JSON.stringify(res.rows));
+    assert.equal(existsSync(target), false);
+
+    // 2. Also without overrides.lockDir: env.env.XDG_STATE_HOME alone must override process.env.XDG_STATE_HOME=/tmp/...
+    const wt2 = fx.addDetached("wt-b1-env-only");
+    const envOnlyOverrides = fx.baseOverrides();
+    const { lockDir: _dropLockDir, ...withoutLockDir } = envOnlyOverrides;
+    const resEnv = await retire(fx.baseFlags(["--path", wt2.target]), true, fx.env, withoutLockDir);
+    assert.equal(first(resEnv.rows).verdict, "retired", JSON.stringify(resEnv.rows));
+    assert.equal(existsSync(wt2.target), false);
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevXdg;
+  }
+
+  // 3. Unusable witness/flock/mountinfo (witnessPath === undefined) -> admission-unavailable (never discovery-failed), preserving diagnostic.
+  const wt3 = fx.addDetached("wt-b1-unusable");
+  const unavailDiag = "Stall witness directory or flock is unavailable.";
+  const unavailRes = await retire(
+    fx.baseFlags(["--path", wt3.target]),
+    true,
+    fx.env,
+    fx.baseOverrides({
+      stallWitness: {
+        probeStalled: () => Promise.resolve("unknown"),
+        gcStaleActive: () => Promise.resolve(),
+        handleTimeout: () => Promise.resolve(),
+        wrapHelper: () =>
+          Promise.reject(new StalledWitnessError("path-abc", undefined, unavailDiag)),
+      },
+    }),
+  );
+  const unavailRow = first(unavailRes.rows);
+  assert.equal(unavailRow.verdict, "keep");
+  assert.equal(unavailRow.reason, "admission-unavailable");
+  assert.equal(unavailRow.diagnostic, unavailDiag);
+  assert.equal(unavailRow.message?.includes(unavailDiag), true, unavailRow.message);
+
+  // 4. Stalled witness (witnessPath !== undefined) -> inspection-timeout (never discovery-failed), preserving diagnostic.
+  const stalledPath = join(fx.lockDir, "witness", "stalled-path-abc.lock");
+  const stalledDiag = "fuser -v " + stalledPath;
+  const stalledRes = await retire(
+    fx.baseFlags(["--path", wt3.target]),
+    true,
+    fx.env,
+    fx.baseOverrides({
+      stallWitness: {
+        probeStalled: () => Promise.resolve("stalled"),
+        gcStaleActive: () => Promise.resolve(),
+        handleTimeout: () => Promise.resolve(),
+        wrapHelper: () =>
+          Promise.reject(new StalledWitnessError("path-abc", stalledPath, stalledDiag)),
+      },
+    }),
+  );
+  const stalledRow = first(stalledRes.rows);
+  assert.equal(stalledRow.verdict, "keep");
+  assert.equal(stalledRow.reason, "inspection-timeout");
+  assert.equal(stalledRow.diagnostic, stalledDiag);
+  assert.equal(stalledRow.message?.includes(stalledDiag), true, stalledRow.message);
+});
+
+// =========================================================================
+// rev662-r1 F3: WL-bulk-preview computes applyCmd AFTER scanOrphanJournal findings
+// =========================================================================
+void test("rev662-r1 F3: WL-bulk-preview excludes orphan recovery-required targets from applyCmd and preserves branch-1-intact", async (t) => {
+  const fx = makeFixture(t);
+  const wtB4 = fx.addDetached("wt-f3-b4");
+  const wtB1 = fx.addDetached("wt-f3-b1");
+  const wtClean = fx.addDetached("wt-f3-clean");
+
+  // Branch 4 mismatched-pin dispatch on wtB4 -> recovery-required.
+  const pinB4 = await captureCheckoutPins(utf8PathBytes(wtB4.target), utf8PathBytes(wtB4.admin));
+  assert.equal(pinB4.ok, true);
+  const dispB4 = createDispatchRecord({
+    commonBytes: utf8PathBytes(fx.common),
+    canonicalTargetBytes: utf8PathBytes(wtB4.target),
+    rawTargetBytes: utf8PathBytes(wtB4.target),
+    canonicalAdminBytes: utf8PathBytes(wtB4.admin),
+    branch: null,
+    headOid: fx.head,
+    pins: { ...pinB4.pins, target: { ...pinB4.pins.target, ino: "999999999999" } },
+  });
+  assert.equal(writeDispatchRecord(fx.journalDir, dispB4).ok, true);
+
+  // Branch 1 intact dispatch on wtB1 -> stays eligible for live Step 2.5 reconciliation.
+  const pinB1 = await captureCheckoutPins(utf8PathBytes(wtB1.target), utf8PathBytes(wtB1.admin));
+  assert.equal(pinB1.ok, true);
+  const dispB1 = createDispatchRecord({
+    commonBytes: utf8PathBytes(fx.common),
+    canonicalTargetBytes: utf8PathBytes(wtB1.target),
+    rawTargetBytes: utf8PathBytes(wtB1.target),
+    canonicalAdminBytes: utf8PathBytes(wtB1.admin),
+    branch: null,
+    headOid: fx.head,
+    pins: pinB1.pins,
+  });
+  assert.equal(writeDispatchRecord(fx.journalDir, dispB1).ok, true);
+
+  const res = await retire(fx.baseFlags(), true, fx.env, fx.baseOverrides());
+  const rowB4 = res.rows.find((r) => r.path === wtB4.target);
+  const rowB1 = res.rows.find((r) => r.path === wtB1.target);
+  const rowClean = res.rows.find((r) => r.path === wtClean.target);
+  assert.ok(rowB4 !== undefined);
+  assert.ok(rowB1 !== undefined);
+  assert.ok(rowClean !== undefined);
+  assert.equal(rowB4.verdict, "keep");
+  assert.equal(rowB4.reason, "recovery-required");
+  assert.equal(rowB1.verdict, "retire");
+  assert.equal(rowClean.verdict, "retire");
+  assert.equal(
+    rowClean.next.includes(wtB4.target),
+    false,
+    "applyCmd must NOT include recovery-required target wtB4: " + rowClean.next,
+  );
+  assert.equal(rowClean.next.includes(wtClean.target), true);
+  assert.equal(rowClean.next.includes(wtB1.target), true);
+  assert.equal(rowB1.next, rowClean.next);
+});
+
+// =========================================================================
+// rev662-r1 F4: incomplete WL-bulk-preview & partial --mode auto must NOT overwrite advisory cache
+// =========================================================================
+void test("rev662-r1 F4: incomplete bulk preview and partial --mode auto do not overwrite advisory cache", async (t) => {
+  // 1. Incomplete WL-bulk-preview (unreadable mountinfo -> unknown-checkout-process) preserves existing cache.
+  {
+    const fx = makeFixture(t);
+    const wt1 = fx.addDetached("wt-f4-prev");
+    const pub = publishAdvisoryCache({
+      commonBytes: utf8PathBytes(fx.common),
+      eligiblePaths: [utf8PathBytes(wt1.target)],
+      minIdleHours: 1,
+      completeUnfilteredRun: true,
+      stateDir: fx.advisoryDir,
+    });
+    assert.equal(pub.ok, true);
+    const brokenPM = createLinuxProcessMountProvider({
+      readMountinfo: () => {
+        throw new Error("EACCES");
+      },
+      processSource: () => ({ paths: [], complete: false, partial: true }),
+    });
+    const res = await retire(
+      fx.baseFlags(),
+      true,
+      fx.env,
+      fx.baseOverrides({ processMount: brokenPM }),
+    );
+    const row = res.rows.find((r) => r.path === wt1.target);
+    assert.equal(row?.reason, "unknown-checkout-process");
+    const after = readAdvisoryCache({
+      commonBytes: utf8PathBytes(fx.common),
+      expectedMinIdleHours: 1,
+      stateDir: fx.advisoryDir,
+    });
+    assert.equal(after?.count, 1, "incomplete bulk preview must not overwrite existing cache");
+  }
+
+  // 2. Incomplete WL-bulk-preview (corrupt invalid-journal finding) preserves existing cache.
+  {
+    const fx = makeFixture(t);
+    const wt1 = fx.addDetached("wt-f4-jcorrupt");
+    const pub = publishAdvisoryCache({
+      commonBytes: utf8PathBytes(fx.common),
+      eligiblePaths: [utf8PathBytes(wt1.target)],
+      minIdleHours: 1,
+      completeUnfilteredRun: true,
+      stateDir: fx.advisoryDir,
+    });
+    assert.equal(pub.ok, true);
+    const badJournal = dispatchRecordPath(
+      fx.journalDir,
+      utf8PathBytes(fx.common),
+      utf8PathBytes(wt1.target),
+    );
+    mkdirSync(join(badJournal, ".."), { recursive: true, mode: 0o700 });
+    writeFileSync(badJournal, "{corrupt-json", { mode: 0o600 });
+    await retire(fx.baseFlags(), true, fx.env, fx.baseOverrides());
+    const after = readAdvisoryCache({
+      commonBytes: utf8PathBytes(fx.common),
+      expectedMinIdleHours: 1,
+      stateDir: fx.advisoryDir,
+    });
+    assert.equal(after?.count, 1, "bulk preview with invalid-journal must not overwrite cache");
+  }
+
+  // 3. Partial unfiltered --mode auto (one candidate hits admission-timeout) does not publish/overwrite cache.
+  {
+    const fx = makeFixture(t);
+    const wtA = fx.addDetached("wt-f4-auto-a");
+    const wtB = fx.addDetached("wt-f4-auto-b");
+    const userCfg = join(fx.configDir, "worktree.json");
+    writeFileSync(userCfg, JSON.stringify({ retire: "auto", autoRetireEnabled: true }) + "\n", {
+      mode: 0o600,
+    });
+    const pub = publishAdvisoryCache({
+      commonBytes: utf8PathBytes(fx.common),
+      eligiblePaths: [utf8PathBytes(wtB.target)],
+      minIdleHours: 1,
+      completeUnfilteredRun: true,
+      stateDir: fx.advisoryDir,
+    });
+    assert.equal(pub.ok, true);
+
+    const adm = createLinuxAdmissionProvider({ lockDir: fx.lockDir });
+    const holdB = await adm.acquire(
+      [pathAdmissionKey(fx.common, wtB.target), adminAdmissionKey(fx.common, wtB.admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(holdB);
+    try {
+      const res = await retire(
+        fx.baseFlags(["--mode", "auto", "--user-config", userCfg]),
+        true,
+        fx.env,
+        fx.baseOverrides({ admitBudgetMs: 60 }),
+      );
+      const rowA = res.rows.find((r) => r.path === wtA.target);
+      const rowB = res.rows.find((r) => r.path === wtB.target);
+      assert.equal(rowA?.verdict, "retired");
+      assert.equal(rowB?.reason, "admission-timeout");
+      const after = readAdvisoryCache({
+        commonBytes: utf8PathBytes(fx.common),
+        expectedMinIdleHours: 1,
+        stateDir: fx.advisoryDir,
+      });
+      assert.equal(
+        after?.count,
+        1,
+        "partial --mode auto with admission-timeout must not overwrite cache",
+      );
+    } finally {
+      await adm.release(holdB);
+    }
+  }
+});
+
+// =========================================================================
+// rev662-r1 F6: containers: "none" skips runtimeSockets() / containerMounts()
+// =========================================================================
+void test("rev662-r1 F6: containers none actually skips container runtime socket queries and emits skipped-by-config", async (t) => {
+  const fx = makeFixture(t);
+  const { target } = fx.addDetached("wt-f6-containers");
+  const sockPath = join(fx.root, "docker.sock");
+  let socketRequests = 0;
+  const server = createServer((req, res) => {
+    socketRequests++;
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/containers/json") {
+      res.end(JSON.stringify([{ Id: "c1" }]));
+      return;
+    }
+    if (req.url === "/containers/c1/json") {
+      res.end(JSON.stringify({ Mounts: [{ Type: "bind", Source: target }] }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  const userCfg = join(fx.configDir, "worktree.json");
+  writeFileSync(userCfg, JSON.stringify({ retire: "advise", containers: "none" }) + "\n", {
+    mode: 0o600,
+  });
+
+  const prevDockerHost = process.env.DOCKER_HOST;
+  process.env.DOCKER_HOST = "unix://" + sockPath;
+  try {
+    // Pass real processMount (no processSource mock, only reading host mountinfo) to exercise observation.ts!
+    const overrides = fx.baseOverrides();
+    const { processMount: _dropMockPM, ...realMountOverrides } = overrides;
+    const res = await retire(
+      fx.baseFlags(["--user-config", userCfg]),
+      true,
+      fx.env,
+      realMountOverrides,
+    );
+    const row = res.rows.find((r) => r.path === target);
+    assert.ok(row !== undefined, JSON.stringify(res.rows));
+    assert.equal(row.container_inspection, "skipped-by-config");
+    assert.notEqual(
+      row.reason,
+      "container-mount",
+      "containers: none must skip container runtime sockets",
+    );
+    assert.equal(socketRequests, 0, "containers: none must make 0 container socket requests");
+  } finally {
+    if (prevDockerHost === undefined) delete process.env.DOCKER_HOST;
+    else process.env.DOCKER_HOST = prevDockerHost;
+  }
+});
+
+// =========================================================================
+// rev662-r1 F7: buildCandidateItem !pinRes.ok early Keep, Step 4.1 !== true, and haltState before Pass 2
+// =========================================================================
+void test("rev662-r1 F7: !pinRes.ok returns early Keep, Step 4.1 rejects unset autoRetireEnabled, and Step 3 halt aborts Pass 2", async (t) => {
+  // 1. buildCandidateItem returns early Keep row on !pinRes.ok (missing .git file) without entering Step 2.5/4/6.
+  {
+    const fx = makeFixture(t);
+    const { target } = fx.addDetached("wt-f7-nopins");
+    let step3Ran = false;
+    let deletedGitFile = false;
+    const basePM = idleProcessMount();
+    const res = await retire(
+      fx.baseFlags(["--path", target]),
+      true,
+      fx.env,
+      fx.baseOverrides({
+        stallWitness: {
+          probeStalled: () => Promise.resolve("clear"),
+          gcStaleActive: () => Promise.resolve(),
+          handleTimeout: () => Promise.resolve(),
+          wrapHelper: async (scope, run) => {
+            if (scope.startsWith("repo-") && !deletedGitFile) {
+              deletedGitFile = true;
+              rmSync(join(target, ".git"), { force: true });
+            }
+            return run();
+          },
+        },
+        processMount: {
+          ...basePM,
+          scanBatchWithSnapshot: (...args) => {
+            step3Ran = true;
+            return basePM.scanBatchWithSnapshot(...args);
+          },
+        },
+      }),
+    );
+    const row = first(res.rows);
+    assert.equal(row.verdict, "keep");
+    assert.equal(row.reason, "checkout-changed");
+    assert.equal(step3Ran, false, "buildCandidateItem !pinRes.ok must return early before Step 3");
+  }
+
+  // 2. Step 4.1 under --mode auto rejects mid-run unset autoRetireEnabled (not just explicit false).
+  {
+    const fx = makeFixture(t);
+    const { target } = fx.addDetached("wt-f7-auto-unset");
+    const userCfg = join(fx.configDir, "worktree.json");
+    writeFileSync(userCfg, JSON.stringify({ retire: "auto", autoRetireEnabled: true }) + "\n", {
+      mode: 0o600,
+    });
+    const basePM = idleProcessMount();
+    let scanCalls = 0;
+    let beforeSealCalled = false;
+    const flipOnStep3PM: typeof basePM = {
+      ...basePM,
+      scanBatchWithSnapshot: async (candidates, allowlist) => {
+        scanCalls++;
+        if (scanCalls === 1) {
+          // Remove autoRetireEnabled key (undefined, not false!)
+          writeFileSync(userCfg, JSON.stringify({ retire: "advise" }) + "\n", { mode: 0o600 });
+        }
+        return basePM.scanBatchWithSnapshot(candidates, allowlist);
+      },
+    };
+    const res = await retire(
+      fx.baseFlags(["--mode", "auto", "--path", target, "--user-config", userCfg]),
+      true,
+      fx.env,
+      fx.baseOverrides({
+        processMount: flipOnStep3PM,
+        onBeforeSeal: () => {
+          beforeSealCalled = true;
+        },
+      }),
+    );
+    const row = first(res.rows);
+    assert.equal(row.verdict, "keep");
+    assert.equal(row.reason, "unverified-policy");
+    assert.equal(scanCalls, 1, "Step 4.1 must stop before Step 5 when autoRetireEnabled is unset");
+    assert.equal(beforeSealCalled, false);
+    assert.equal(existsSync(target), true);
+  }
+
+  // 3. When Step 2.5 sets haltState.halted and remaining Pass 1 candidates fail Step 3 (step4Candidates.length === 0),
+  // Pass 2 contended groups must immediately receive batch-halted instead of waiting for admitBudgetMs.
+  {
+    const fx = makeFixture(t);
+    const wt2 = fx.addDetached("wt-f7-halt-0-dirty");
+    const wt1 = fx.addDetached("wt-f7-halt-1-recfail");
+    const wt3 = fx.addDetached("wt-f7-halt-2-pass2");
+    // wt1 has an intact Branch 1 dispatch record -> Step 2.5 tries to write aborted terminal record -> fails with record-failed when journalDir is 0500!
+    const pin1 = await captureCheckoutPins(utf8PathBytes(wt1.target), utf8PathBytes(wt1.admin));
+    assert.equal(pin1.ok, true);
+    const disp1 = createDispatchRecord({
+      commonBytes: utf8PathBytes(fx.common),
+      canonicalTargetBytes: utf8PathBytes(wt1.target),
+      rawTargetBytes: utf8PathBytes(wt1.target),
+      canonicalAdminBytes: utf8PathBytes(wt1.admin),
+      branch: null,
+      headOid: fx.head,
+      pins: pin1.pins,
+    });
+    assert.equal(writeDispatchRecord(fx.journalDir, disp1).ok, true);
+    // wt2 is dirty -> survives Step 2.5, fails Step 3 -> step4Candidates.length === 0!
+    writeFileSync(join(wt2.target, "README.md"), "dirty-wt2\n");
+    // Hold lock on wt3 so wt3 is contended for Pass 2!
+    const adm = createLinuxAdmissionProvider({ lockDir: fx.lockDir });
+    const hold3 = await adm.acquire(
+      [pathAdmissionKey(fx.common, wt3.target), adminAdmissionKey(fx.common, wt3.admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold3);
+    // Block only wt1's aborted terminal record write (EISDIR on rename) while keeping repo journal dir 0700
+    // so wt2 passes Step 2.5 ("clear") into Step 3, wt1 fails Step 2.5 with record-failed (haltState.halted = true),
+    // wt2 fails Step 3 with tracked-edits (step4Candidates.length === 0), and Pass 2 contender wt3 halts immediately!
+    const blockedAbortedPath = terminalRecordPath(
+      fx.journalDir,
+      utf8PathBytes(fx.common),
+      utf8PathBytes(wt1.target),
+      "aborted",
+    );
+    mkdirSync(blockedAbortedPath, { recursive: true, mode: 0o700 });
+    writeFileSync(join(blockedAbortedPath, "blocker"), "x");
+    try {
+      const res = await retire(
+        fx.baseFlags(["--apply", "--path", wt2.target, "--path", wt1.target, "--path", wt3.target]),
+        true,
+        fx.env,
+        fx.baseOverrides({ admitBudgetMs: 3000 }),
+      );
+      const byPath = new Map(res.rows.map((r) => [r.path, r]));
+      assert.equal(byPath.get(wt1.target)?.reason, "record-failed");
+      assert.equal(byPath.get(wt2.target)?.reason, "tracked-edits");
+      assert.equal(
+        byPath.get(wt3.target)?.reason,
+        "batch-halted",
+        "Pass 2 contender must receive batch-halted immediately, not admission-timeout",
+      );
+    } finally {
+      rmSync(blockedAbortedPath, { recursive: true, force: true });
+      await adm.release(hold3);
+    }
   }
 });

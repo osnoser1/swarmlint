@@ -44,7 +44,12 @@ import {
   type CheckoutPins,
   type DispatchRecord,
 } from "./journal.ts";
-import { currentUid, type DirectoryCheckOptions } from "./lock-dir.ts";
+import {
+  currentUid,
+  defaultLockDir,
+  defaultWitnessDir,
+  type DirectoryCheckOptions,
+} from "./lock-dir.ts";
 import type { AdmissionHold, AdmissionKey, StallWitnessProvider } from "./platform.ts";
 import {
   createLinuxProcessMountProvider,
@@ -85,6 +90,30 @@ import { withoutWitnessContext } from "./witness-context.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const defaultDiscoverBudgetMs = 5000;
+
+const incompleteAdvisoryReasons = new Set([
+  "unknown-checkout-process",
+  "inspection-timeout",
+  "inspection-incomplete",
+  "admission-timeout",
+  "stat-timeout",
+  "invalid-journal",
+  "batch-halted",
+]);
+
+function hasIncompleteRows(rows: readonly RetireRow[]): boolean {
+  return rows.some((row) => incompleteAdvisoryReasons.has(row.reason));
+}
+
+function orphanScanHasErrors(scan: Awaited<ReturnType<typeof scanOrphanJournal>>): boolean {
+  return (
+    scan.degraded ||
+    scan.findings.some(
+      (f) =>
+        f.kind === "stat-timeout" || f.kind === "invalid-journal" || f.kind === "admin-unverified",
+    )
+  );
+}
 
 export interface RetireRow {
   readonly id?: string;
@@ -509,9 +538,11 @@ export async function executeRetire(execOptions: ExecuteRetireOptions): Promise<
   if (overrides.forge !== undefined) options.forge = overrides.forge;
   if (overrides.remoteLookup !== undefined) options.remoteLookup = overrides.remoteLookup;
   if (overrides.processes !== undefined) options.processes = overrides.processes;
-  if (overrides.journalDir !== undefined) options.journalDir = overrides.journalDir;
+  const resolvedJournalDir = overrides.journalDir ?? defaultJournalDir(processEnv);
+  if (resolvedJournalDir !== undefined) options.journalDir = resolvedJournalDir;
   if (overrides.journalDirCheck !== undefined) options.journalDirCheck = overrides.journalDirCheck;
-  if (overrides.lockDir !== undefined) options.lockDir = overrides.lockDir;
+  const resolvedLockDir = overrides.lockDir ?? defaultLockDir(processEnv);
+  if (resolvedLockDir !== undefined) options.lockDir = resolvedLockDir;
   if (overrides.recoveryCommand !== undefined) options.recoveryCommand = overrides.recoveryCommand;
 
   const commitBudgetMs = overrides.commitBudgetMs ?? parsed.commitTimeoutMs;
@@ -595,13 +626,20 @@ export async function executeRetire(execOptions: ExecuteRetireOptions): Promise<
   const effectiveOptOutLabels = overrides.optOutLabels ?? initialPref.optOutLabels;
   const containersConfig = initialPref.containers;
 
-  const witness: StallWitnessProvider = overrides.stallWitness ?? createLinuxStallWitness();
+  const witnessDir = defaultWitnessDir(options.lockDir, processEnv);
+  const witness: StallWitnessProvider =
+    overrides.stallWitness ??
+    createLinuxStallWitness({
+      witnessDir: witnessDir ?? "",
+      ...(overrides.lockDirCheck === undefined ? {} : { dirCheck: overrides.lockDirCheck }),
+    });
   const processMount: LinuxProcessMountProvider =
     overrides.processMount ??
     createLinuxProcessMountProvider({
       ...(options.processes === undefined ? {} : { processSource: options.processes }),
       witness,
       monotonic,
+      containersConfig,
     });
 
   const selectionContext: RetireSelectionContext = {
@@ -644,13 +682,32 @@ export async function executeRetire(execOptions: ExecuteRetireOptions): Promise<
     });
     return result;
   } catch (error) {
-    if (error instanceof StalledWitnessError || error instanceof ToolError) {
+    if (error instanceof StalledWitnessError) {
+      const reason =
+        error.witnessPath !== undefined ? "inspection-timeout" : "admission-unavailable";
+      const diagnostic = error.diagnostic.trim();
+      const message =
+        diagnostic === "" || error.message.includes(diagnostic)
+          ? error.message
+          : error.message + " " + diagnostic;
+      if (diagnostic === "") {
+        return {
+          rows: [{ verdict: "keep", reason, message, next: listCmd }],
+          warnings,
+        };
+      }
+      return {
+        rows: [{ verdict: "keep", reason, message, next: listCmd, diagnostic }],
+        warnings,
+      };
+    }
+    if (error instanceof ToolError) {
       return {
         rows: [
           {
             verdict: "keep",
             reason: "discovery-failed",
-            message: error instanceof Error ? error.message : String(error),
+            message: error.message,
             next: listCmd,
           },
         ],
@@ -778,6 +835,7 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
       cwd = discoveredCwd;
     });
   } catch (error) {
+    if (error instanceof StalledWitnessError) throw error;
     return {
       rows: [
         {
@@ -940,15 +998,6 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
   // --- WL-bulk-preview: unfiltered default run makes ZERO mutations ---
   if (isBulkPreview) {
     const step3 = await evaluateEligibility(buildEvalOptions(passBudgetMs, true));
-    const eligibleTargets = step3.candidates
-      .filter((c) => c.decision.verdict === "pass" && c.target !== undefined)
-      .map((c) => c.target as string);
-    const applyCmd = buildBulkApplyCommand(
-      options,
-      eligibleTargets,
-      parsed.userConfigPath,
-      commitBudgetMs,
-    );
 
     const rows: RetireRow[] = step3.candidates.map((c): RetireRow => {
       if (c.decision.verdict === "pass") {
@@ -960,7 +1009,7 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
           ownership: step3.ownership.mode,
           verdict: "retire",
           reason: "eligible",
-          next: applyCmd,
+          next: listCmd,
           ...(c.context.containerInspection === undefined
             ? {}
             : { container_inspection: c.context.containerInspection }),
@@ -981,7 +1030,7 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
       };
     });
 
-    // Surface any B12 unresolved remove-dispatched orphan records.
+    // Surface any B12 unresolved remove-dispatched orphan records BEFORE computing applyCmd.
     const orphanScan = await scanOrphanJournal({
       repo: options.repo,
       commonBytes,
@@ -992,10 +1041,14 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
         ...(c.admin === undefined ? {} : { canonicalAdmin: c.admin }),
       })),
       retry: safeNext(step3.candidates[0]?.context.retry ?? listCmd),
+      env: processEnv,
+      witness,
       ...(options.journalDir === undefined ? {} : { journalDir: options.journalDir }),
       ...(options.lockDir === undefined ? {} : { lockDir: options.lockDir }),
       ...(options.recoveryCommand === undefined ? {} : { configuredH: options.recoveryCommand }),
       ...(options.journalDirCheck === undefined ? {} : { dirCheck: options.journalDirCheck }),
+      ...(options.admissionProbe === undefined ? {} : { admissionProbe: options.admissionProbe }),
+      ...(options.journalLstat === undefined ? {} : { lstatBatch: options.journalLstat }),
     });
     for (const finding of orphanScan.findings) {
       if (finding.kind === "recovery-required") {
@@ -1013,8 +1066,8 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
           rows.push({
             id: displayIdForRecord(finding.record),
             path: finding.record.targetDisplay,
-            head: finding.record.headOid,
             branch: finding.record.branch,
+            head: finding.record.headOid,
             ownership: step3.ownership.mode,
             verdict: "keep",
             reason: "recovery-required",
@@ -1036,20 +1089,33 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
           rows.push({
             id: displayIdForRecord(finding.record),
             path: finding.record.targetDisplay,
-            head: finding.record.headOid,
             branch: finding.record.branch,
+            head: finding.record.headOid,
             ownership: step3.ownership.mode,
             verdict: "keep",
             reason: finding.reason,
             next: safeNext(finding.next),
           });
         }
-      } else if (finding.kind === "invalid-journal") {
+      } else if (finding.kind === "admin-unverified") {
+        const existing = rows[finding.registeredIndex];
+        if (existing !== undefined && existing.verdict === "retire") {
+          rows[finding.registeredIndex] = {
+            ...existing,
+            verdict: "keep",
+            reason: "inspection-incomplete",
+            next: safeNext(finding.next),
+          };
+        }
+      } else if (finding.kind === "branch-1-intact" || finding.kind === "superseded") {
+        // Intact Branch 1 and superseded checkouts are reconciled cleanly in Step 2.5
+        // and must not wedge as recovery-required.
+      } else {
         rows.push({
           id: "journal~" + finding.targetHash.slice(0, 12),
           path: finding.journalPath,
-          head: "",
           branch: null,
+          head: "",
           ownership: step3.ownership.mode,
           verdict: "keep",
           reason: "recovery-required",
@@ -1058,13 +1124,42 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
       }
     }
 
-    const eligibleDetached = step3.candidates
-      .filter(
-        (c, index) =>
-          rows[index]?.verdict === "retire" && c.entry.branch === null && c.target !== undefined,
-      )
-      .map((c) => utf8PathBytes(c.target as string));
-    publishAdvisoryIfUnfiltered(eligibleDetached);
+    const eligibleTargets = step3.candidates
+      .filter((c, index) => rows[index]?.verdict === "retire" && c.target !== undefined)
+      .map((c) => c.target as string);
+    const applyCmd = buildBulkApplyCommand(
+      options,
+      eligibleTargets,
+      parsed.userConfigPath,
+      commitBudgetMs,
+    );
+    for (let i = 0; i < step3.candidates.length; i++) {
+      const c = step3.candidates[i];
+      if (c === undefined || rows[i]?.verdict !== "retire") continue;
+      rows[i] = {
+        id: c.entry.id,
+        path: c.target ?? c.entry.path,
+        branch: c.entry.branch,
+        head: c.entry.head,
+        ownership: step3.ownership.mode,
+        verdict: "retire",
+        reason: "eligible",
+        next: applyCmd,
+        ...(c.context.containerInspection === undefined
+          ? {}
+          : { container_inspection: c.context.containerInspection }),
+      };
+    }
+
+    if (!orphanScanHasErrors(orphanScan) && !hasIncompleteRows(rows)) {
+      const eligibleDetached = step3.candidates
+        .filter(
+          (c, index) =>
+            rows[index]?.verdict === "retire" && c.entry.branch === null && c.target !== undefined,
+        )
+        .map((c) => utf8PathBytes(c.target as string));
+      publishAdvisoryIfUnfiltered(eligibleDetached);
+    }
     return { rows, warnings };
   }
 
@@ -1124,6 +1219,7 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
   const directKeepIndices: number[] = [];
 
   // Select candidates by --path, --branch, or unfiltered (--mode auto).
+  let activeOrphanScanIncomplete = false;
   if (parsed.paths.length > 0) {
     const seenIndices = new Set<number>();
     for (const reqPath of parsed.paths) {
@@ -1259,18 +1355,23 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
             : { canonicalAdmin: identities[index].candidate.admin }),
         })),
         retry: listCmd,
+        env: processEnv,
+        witness,
         ...(options.journalDir === undefined ? {} : { journalDir: options.journalDir }),
         ...(options.lockDir === undefined ? {} : { lockDir: options.lockDir }),
         ...(options.recoveryCommand === undefined ? {} : { configuredH: options.recoveryCommand }),
         ...(options.journalDirCheck === undefined ? {} : { dirCheck: options.journalDirCheck }),
+        ...(options.admissionProbe === undefined ? {} : { admissionProbe: options.admissionProbe }),
+        ...(options.journalLstat === undefined ? {} : { lstatBatch: options.journalLstat }),
       });
+      if (orphanScanHasErrors(orphanScan)) activeOrphanScanIncomplete = true;
       for (const finding of orphanScan.findings) {
         if (finding.kind === "recovery-required" && finding.registeredIndex === undefined) {
           finalRows.push({
             id: displayIdForRecord(finding.record),
             path: finding.record.targetDisplay,
-            head: finding.record.headOid,
             branch: finding.record.branch,
+            head: finding.record.headOid,
             verdict: "keep",
             reason: "recovery-required",
             next: safeNext(finding.next),
@@ -1279,8 +1380,8 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
           finalRows.push({
             id: "journal~" + finding.targetHash.slice(0, 12),
             path: finding.journalPath,
-            head: "",
             branch: null,
+            head: "",
             verdict: "keep",
             reason: "recovery-required",
             next: safeNext(finding.next),
@@ -1604,7 +1705,10 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
         });
       }
 
-      if (step4Candidates.length === 0) return;
+      if (step4Candidates.length === 0) {
+        if (haltState.halted) throw new BatchHaltedSignal();
+        return;
+      }
 
       // --- Step 4: Live preference recheck, validation children, resource release ---
       const step5Candidates: typeof step4Candidates = [];
@@ -1645,20 +1749,37 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
           });
           continue;
         }
-        if (isAutomatic && step4Pref.autoRetireEnabled === false) {
-          await admission.release(hold);
-          finalRows.push({
-            id: item.id,
-            path: item.target,
-            branch: item.entry?.branch ?? null,
-            head: item.entry?.head ?? "",
-            ownership: step3.ownership.mode,
-            verdict: "keep",
-            reason: "automatic-retirement-opt-out",
-            next: singlePathRetry(item.target),
-            mutated: entry.mutated,
-          });
-          continue;
+        if (isAutomatic) {
+          if (step4Pref.autoRetireEnabled === false) {
+            await admission.release(hold);
+            finalRows.push({
+              id: item.id,
+              path: item.target,
+              branch: item.entry?.branch ?? null,
+              head: item.entry?.head ?? "",
+              ownership: step3.ownership.mode,
+              verdict: "keep",
+              reason: "automatic-retirement-opt-out",
+              next: singlePathRetry(item.target),
+              mutated: entry.mutated,
+            });
+            continue;
+          }
+          if (step4Pref.autoRetireEnabled !== true) {
+            await admission.release(hold);
+            finalRows.push({
+              id: item.id,
+              path: item.target,
+              branch: item.entry?.branch ?? null,
+              head: item.entry?.head ?? "",
+              ownership: step3.ownership.mode,
+              verdict: "keep",
+              reason: "unverified-policy",
+              next: "swarmready help worktree",
+              mutated: entry.mutated,
+            });
+            continue;
+          }
         }
         if (!(await admission.verifyHeld(hold))) {
           await admission.release(hold);
@@ -1921,8 +2042,8 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
               verdict: "keep",
               reason: relRes.reason,
               ...(relRes.detail === undefined ? {} : { message: relRes.detail }),
-              ...(relRes.diagnostic === undefined ? {} : { diagnostic: relRes.diagnostic }),
               next: safeNext(relRes.next),
+              ...(relRes.diagnostic === undefined ? {} : { diagnostic: relRes.diagnostic }),
               mutated: entry.mutated,
             });
             if (relRes.batchHalted === true) haltState.halted = true;
@@ -2228,8 +2349,8 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
           head: item.entry?.head ?? item.orphanRecord?.headOid ?? "",
           verdict: "keep",
           reason: "admission-timeout",
-          diagnostic: timedOut.diagnostic,
           next: singlePathRetry(item.target),
+          diagnostic: timedOut.diagnostic,
         });
       }
     } catch (error) {
@@ -2267,8 +2388,8 @@ async function retireSelectedBody(ctx: RetireSelectionContext): Promise<RetireRe
     }
   }
 
-  // Step 7.4: Publish advisory cache ONLY on complete unfiltered runs without batch halt.
-  if (!haltState.halted) {
+  // Step 7.4: Publish advisory cache ONLY on complete unfiltered runs without batch halt or incomplete rows.
+  if (!haltState.halted && !activeOrphanScanIncomplete && !hasIncompleteRows(finalRows)) {
     publishAdvisoryIfUnfiltered(retainedEligibleDetached);
   }
 
@@ -2328,14 +2449,14 @@ async function buildCandidateItem(
     commonBytes,
     witness,
   });
-  if (!pinRes.ok && pinRes.reason === "inspection-timeout") {
+  if (!pinRes.ok) {
     const earlyRow: RetireRow = {
       id: entry.id,
       path: target,
       branch: entry.branch,
       head: entry.head,
       verdict: "keep",
-      reason: "inspection-timeout",
+      reason: pinRes.reason === "missing-admin" ? "recovery-required" : pinRes.reason,
       next: retryNext,
     };
     return { earlyRow };
@@ -2361,13 +2482,25 @@ async function buildCandidateItem(
         utf8PathBytes(childAdmin),
         { commonBytes, witness },
       );
+      if (!childPins.ok) {
+        const earlyRow: RetireRow = {
+          id: entry.id,
+          path: target,
+          branch: entry.branch,
+          head: entry.head,
+          verdict: "keep",
+          reason: childPins.reason === "missing-admin" ? "recovery-required" : childPins.reason,
+          next: retryNext,
+        };
+        return { earlyRow };
+      }
       children.push({
         id: childEntry.id,
         entry: childEntry,
         target: childTarget,
         admin: childAdmin,
         registered: true,
-        ...(childPins.ok ? { step1Pins: childPins.pins } : {}),
+        step1Pins: childPins.pins,
         children: [],
       });
     }
@@ -2380,7 +2513,7 @@ async function buildCandidateItem(
       target,
       admin,
       registered: true,
-      ...(pinRes.ok ? { step1Pins: pinRes.pins } : {}),
+      step1Pins: pinRes.pins,
       children,
     },
   };

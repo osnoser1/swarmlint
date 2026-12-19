@@ -125,6 +125,10 @@ export function pinnedGitEnvironment(ceiling?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = environment(false, ceiling);
   delete env.LD_PRELOAD;
   delete env.LD_LIBRARY_PATH;
+  delete env.LD_AUDIT;
+  delete env.GCONV_PATH;
+  delete env.LD_DEBUG_OUTPUT;
+  delete env.HOSTALIASES;
   return env;
 }
 

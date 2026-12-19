@@ -199,7 +199,8 @@ function checkNoSymlinkDirPath(
 
 // Allowlist for `-c <entry>` overrides emitted by readTreeConfig() (F-r2-3):
 // only exact tree-config.ts keys (.clean=, .process=, .required=false) with
-// printable non-control driver names (no ANSI/ESC/C1/control bytes or '=').
+// printable non-control driver names (allowing 0x20 space, rejecting < 0x20,
+// 0x7f, C1/non-ASCII, whitespace-only, and '=').
 function isAllowedStep7ConfigOverride(entry: string): boolean {
   if (entry.includes("\0") || entry.includes("\n") || entry.includes("\r")) return false;
   const eq = entry.indexOf("=");
@@ -210,7 +211,7 @@ function isAllowedStep7ConfigOverride(entry: string): boolean {
   const lastDot = key.lastIndexOf(".");
   if (lastDot <= "filter.".length) return false;
   const driver = key.slice("filter.".length, lastDot);
-  if (driver === "" || !/^[\x21-\x7e]+$/u.test(driver) || driver.includes("=")) return false;
+  if (driver.trim() === "" || !/^[\x20-\x7e]+$/u.test(driver) || driver.includes("=")) return false;
   const varName = key.slice(lastDot + 1);
   if (varName === "clean" || varName === "process") return val === "";
   if (varName === "required") return val === "false";
@@ -264,7 +265,14 @@ function sanitizeStderrTail(raw: string): string {
   return cleaned.length > 512 ? cleaned.slice(0, 512) + "..." : cleaned;
 }
 
-const blockedLoaderEnvKeys = new Set(["LD_PRELOAD", "LD_LIBRARY_PATH"]);
+const blockedLoaderEnvKeys = new Set([
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "GCONV_PATH",
+  "LD_DEBUG_OUTPUT",
+  "HOSTALIASES",
+]);
 
 // F-r2-1: take a single flat snapshot of payload (primitive strings for argv,
 // own enumerable string entries into a null-prototype object for env, flat
