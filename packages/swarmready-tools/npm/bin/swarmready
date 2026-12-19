@@ -72,6 +72,9 @@ if [ -n "$retire" ]; then
         esac
         found="$found at $node"
         ;;
+      *)
+        found='a node with no path'
+        ;;
     esac
   fi
   # Never fall back to Bun. The native build reports runtime-unsupported

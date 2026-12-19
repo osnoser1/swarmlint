@@ -253,6 +253,31 @@ for runner in dash busybox bash; do
     env "BASH_FUNC_node%%=$func" PATH=$tmp/node "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err"
     test ! -s "$tmp/err"
     printf '%s\0' node "$root/dist/cli.js" worktree retire | cmp - "$tmp/out"
+    # Exported bun function must not break fallback runtime lookup (no native package).
+    bun_func='() { printf swarmready-bun-fn; }'
+    mv "$native" "$native.bak"
+    rc=0
+    env "BASH_FUNC_bun%%=$bun_func" PATH=$tmp/empty "${shell[@]}" "$bin" x > "$tmp/out" 2> "$tmp/err" || rc=$?
+    test "$rc" = 127
+    grep -q 'install Node or Bun' "$tmp/err"
+    env "BASH_FUNC_bun%%=$bun_func" PATH=$tmp/bun "${shell[@]}" "$bin" x > "$tmp/out" 2> "$tmp/err"
+    printf '%s\0' bun "$root/dist/cli.js" x | cmp - "$tmp/out"
+    grep -q 'using bun dist/cli.js' "$tmp/err"
+    # Exported node function must not break fallback lookup when no native package exists (kills M08).
+    rc=0
+    env "BASH_FUNC_node%%=$func" PATH=$tmp/empty "${shell[@]}" "$bin" x > "$tmp/out" 2> "$tmp/err" || rc=$?
+    test "$rc" = 127
+    grep -q 'install Node or Bun' "$tmp/err"
+    mv "$native.bak" "$native"
+  fi
+  # An empty PATH element resolving to a bare 'node' name falls back safely instead of exec'ing cwd.
+  mkdir -p "$tmp/cwdnode"
+  cp "$tmp/node/node" "$tmp/cwdnode/node"
+  if [[ $runner == dash || $runner == busybox ]]; then
+    (cd "$tmp/cwdnode" && PATH=: "${shell[@]}" "$bin" worktree retire > "$tmp/out" 2> "$tmp/err")
+    test ! -s "$tmp/err"
+    printf '%s\0' swarmready worktree retire | cmp - "$tmp/out"
+    test "$(cat "$ENV_FILE")" = "$root|a node with no path"
   fi
   # Other commands never get the retire variables.
   PATH=$tmp/node "${shell[@]}" "$bin" worktree inventory > "$tmp/out"
