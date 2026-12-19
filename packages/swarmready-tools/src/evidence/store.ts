@@ -366,6 +366,7 @@ async function write<T>(
   const command =
     imported !== undefined ? "import" : paths === undefined ? "withDurableRun" : "put";
   // An import is the same request whenever its source digest matches.
+  // Actor is provenance recorded in the manifest, not part of the request fingerprint.
   const request = fingerprint(
     JSON.stringify(
       imported !== undefined
@@ -373,7 +374,7 @@ async function write<T>(
         : canonical([
             command,
             repo,
-            metadata,
+            metadata.source,
             producer,
             requestedPin
               ? {
