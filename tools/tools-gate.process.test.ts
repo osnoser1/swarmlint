@@ -85,6 +85,14 @@ await test("tag pushes and dispatch dry-runs have a successful changes ancestor 
   assert.equal(release.needs, "matrix");
   assert.equal(release.if, "github.event_name == 'push'");
   assert.equal(buildWorkflow.env.SHARED_SHA, workflow.env.SHARED_SHA);
+  const releaseDocs = readFileSync(new URL("../docs/tools-release.md", import.meta.url), "utf8");
+  assert.match(
+    releaseDocs,
+    new RegExp(
+      `https://github\\.com/swarm-ax/agent-orchestration/blob/${workflow.env.SHARED_SHA}/docs/npm-bootstrap\\.md`,
+      "u",
+    ),
+  );
   assert.equal(buildWorkflow.env.TOOLS_VALIDATION, workflow.env.TOOLS_VALIDATION);
   for (const job of [buildWorkflow.jobs.build, matrixWorkflow.jobs.smoke]) {
     assert.ok(job !== undefined);
