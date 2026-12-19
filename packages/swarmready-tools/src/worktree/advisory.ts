@@ -109,7 +109,7 @@ function validOwnedFile(stat: BigIntStats, uid: number): boolean {
     stat.isFile() &&
     stat.nlink === 1n &&
     stat.uid === BigInt(uid) &&
-    (stat.mode & 0o077n) === 0n &&
+    (stat.mode & 0o777n) === 0o600n &&
     stat.size >= 0n &&
     stat.size <= BigInt(advisoryMaxBytes)
   );
@@ -293,7 +293,7 @@ export function publishAdvisoryCache(options: PublishAdvisoryOptions): PublishAd
   try {
     fileFd = openSync(tempPath, openFlags, 0o600);
     const stat = fstatSync(fileFd, { bigint: true });
-    if (!stat.isFile() || stat.uid !== BigInt(uid) || (stat.mode & 0o077n) !== 0n)
+    if (!stat.isFile() || stat.uid !== BigInt(uid) || (stat.mode & 0o777n) !== 0o600n)
       throw new Error("Created advisory cache file does not have owner-only mode 0600.");
     writeFileSync(fileFd, bytes);
     fsyncSync(fileFd);
@@ -343,18 +343,13 @@ export interface ReadAdvisoryOptions {
 
 // Safe non-blocking reader matching AO#1102 / schema v1 contract:
 // O_RDONLY | O_NOFOLLOW | O_NONBLOCK, lstat === fstat (regular file, nlink === 1,
-// uid === euid, (mode & 0o077) === 0, size <= 65536). Invalid/expired/unknown
-// caches silently return undefined (never throw, never hang, never spawn).
+// uid === euid, (mode & 0o777) === 0o600, size <= 65536). When filePath is not
+// externally overridden, verifies the parent directory with openVerifiedAdvisoryDir
+// (owned 0700 directory, no symlink). Invalid/expired/unknown caches silently
+// return undefined (never throw, never hang, never spawn).
 export function readAdvisoryCache(options: ReadAdvisoryOptions): AdvisoryCacheV1 | undefined {
   if (options.commonBytes.length === 0) return undefined;
   const expectedRepo = advisoryRepoId(options.commonBytes);
-  let targetPath = options.filePath;
-  if (targetPath === undefined) {
-    const dir = options.stateDir ?? defaultAdvisoryDir(options.env);
-    if (dir === undefined) return undefined;
-    targetPath = advisoryCachePath(dir, options.commonBytes);
-  }
-  if (!isAbsolute(targetPath) || targetPath.includes("\0")) return undefined;
 
   let uid: number | undefined;
   try {
@@ -363,6 +358,21 @@ export function readAdvisoryCache(options: ReadAdvisoryOptions): AdvisoryCacheV1
     return undefined;
   }
   if (uid === undefined) return undefined;
+
+  let targetPath = options.filePath;
+  if (targetPath === undefined) {
+    const dir = options.stateDir ?? defaultAdvisoryDir(options.env);
+    if (dir === undefined) return undefined;
+    const dirCheck = openVerifiedAdvisoryDir(dir, uid, false);
+    if (!dirCheck.ok) return undefined;
+    try {
+      closeSync(dirCheck.fd);
+    } catch {
+      // Ignore close error.
+    }
+    targetPath = advisoryCachePath(dir, options.commonBytes);
+  }
+  if (!isAbsolute(targetPath) || targetPath.includes("\0")) return undefined;
 
   let listed: BigIntStats;
   try {
@@ -465,7 +475,7 @@ export function readAdvisoryCache(options: ReadAdvisoryOptions): AdvisoryCacheV1
     const item: unknown = raw.eligible[i];
     if (typeof item !== "string" || !pathKeyPattern.test(item)) return undefined;
     const prev = eligible[i - 1];
-    if (prev !== undefined && prev > item) return undefined;
+    if (prev !== undefined && prev >= item) return undefined;
     eligible.push(item);
   }
 

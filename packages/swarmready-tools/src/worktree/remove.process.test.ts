@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -357,6 +358,64 @@ void test("F31 groupHasLiveMembers ignores Z/X members, detects live non-Z membe
     }),
     true,
   );
+
+  // F3: Z leader visible in /proc while hidepid hides peers or /proc/self/mountinfo is unreadable -> fail closed (live = true).
+  for (const mountinfo of [
+    "21 20 0:4 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw,hidepid=2",
+    "21 20 0:4 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw,hidepid=1",
+    "21 20 0:4 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw,hidepid=invisible",
+  ]) {
+    assert.equal(
+      groupHasLiveMembers(pgid, {
+        platform: "linux",
+        kill: () => true,
+        readdir: () => ["42424", "99999"],
+        readFile: (path) =>
+          path === "/proc/42424/stat"
+            ? "42424 (git) Z 1 42424 42424 0 -1 0"
+            : "99999 (other) S 1 99999 99999 0 -1 0",
+        readMountinfo: () => mountinfo,
+      }),
+      true,
+      "hidepid mount must fail closed even when Z leader is visible: " + mountinfo,
+    );
+  }
+  assert.equal(
+    groupHasLiveMembers(pgid, {
+      platform: "linux",
+      kill: () => true,
+      readdir: () => ["42424"],
+      readFile: () => "42424 (git) Z 1 42424 42424 0 -1 0",
+      readMountinfo: () => {
+        throw new Error("EACCES");
+      },
+    }),
+    true,
+    "unreadable /proc/self/mountinfo must fail closed when Z leader is visible",
+  );
+  // Control: hidepid=off and hidepid=0 allow trusting Z-only scan.
+  for (const opt of ["hidepid=off", "hidepid=0"]) {
+    assert.equal(
+      groupHasLiveMembers(pgid, {
+        platform: "linux",
+        kill: () => true,
+        readdir: () => ["42424"],
+        readFile: () => "42424 (git) Z 1 42424 42424 0 -1 0",
+        readMountinfo: () => `21 20 0:4 / /proc rw,nosuid,nodev,noexec - proc proc rw,${opt}`,
+      }),
+      false,
+      opt + " should allow trusting Z-only scan",
+    );
+  }
+
+  // F5 (kills M5): non-Linux platform with live kill(-pgid, 0) fails closed (live = true).
+  assert.equal(
+    groupHasLiveMembers(pgid, {
+      platform: "darwin",
+      kill: () => true,
+    }),
+    true,
+  );
 });
 
 void test("F31 superviseMutator does not report groupSurvived on real zombie/un-reaped child after SIGKILL, and reports groupSurvived on live survivor", async (t) => {
@@ -450,6 +509,16 @@ void test("Step 7 clean unforced removal & B14 row 1: unrelated foreign overlay 
   ].join("\n");
 
   const events: string[] = [];
+  const expectedCompletedPath = terminalRecordPath(
+    journalDir,
+    utf8PathBytes(common),
+    utf8PathBytes(target),
+    "completed",
+  );
+  let lockStateAtCommitTerminal: string | undefined;
+  let completedExistsAtCommitTerminal: boolean | undefined;
+  let lockStateAtReleaseLocks: string | undefined;
+  let completedExistsAtReleaseLocks: boolean | undefined;
   const processMount = createLinuxProcessMountProvider({
     readMountinfo: () => afterOverlayMountinfo,
   });
@@ -470,7 +539,16 @@ void test("Step 7 clean unforced removal & B14 row 1: unrelated foreign overlay 
       processMount,
       journalDir,
       retryCommand: "R",
-      onEvent: (ev) => events.push(ev),
+      onEvent: async (ev) => {
+        events.push(ev);
+        if (ev === "post:commit-terminal") {
+          lockStateAtCommitTerminal = await probeAdmissionHeld(keys, { lockDir });
+          completedExistsAtCommitTerminal = existsSync(expectedCompletedPath);
+        } else if (ev === "post:release-locks") {
+          lockStateAtReleaseLocks = await probeAdmissionHeld(keys, { lockDir });
+          completedExistsAtReleaseLocks = existsSync(expectedCompletedPath);
+        }
+      },
     }),
   );
 
@@ -507,6 +585,12 @@ void test("Step 7 clean unforced removal & B14 row 1: unrelated foreign overlay 
     "post:commit-terminal",
     "post:release-locks",
   ]);
+  // F5 (kills M17): real kernel flock(2) is still held during commitTerminalRecord,
+  // and completed-*.json is durably present before admission locks are released.
+  assert.equal(lockStateAtCommitTerminal, "busy");
+  assert.equal(completedExistsAtCommitTerminal, false);
+  assert.equal(lockStateAtReleaseLocks, "busy");
+  assert.equal(completedExistsAtReleaseLocks, true);
   // Locks were released strictly after completed sync.
   assert.equal(await admission.verifyHeld(hold), false);
   assert.equal(await probeAdmissionHeld(keys, { lockDir }), "free");
@@ -1491,4 +1575,842 @@ void test("Step 7 unusable-environment matrix (unreadable mountinfo, stalled Git
     assert.equal(res.mutated, false);
     assert.equal(existsSync(target), true);
   }
+});
+
+// =========================================================================
+// 10. B1: validateStep7Payload strict allowlist blocks every argv/env/path bypass with 0 Git spawns
+// =========================================================================
+void test("B1 validateStep7Payload rejects every argv, env, and path/symlink bypass with mutated: false and zero Git spawns", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, git } = makeFixture(t);
+  const otherRepo = join(root, "other-repo");
+  mkdirSync(otherRepo, { mode: 0o700 });
+  git(otherRepo, "init", "-b", "main");
+  writeFileSync(join(otherRepo, "o.txt"), "o\n");
+  git(otherRepo, "add", "o.txt");
+  git(
+    otherRepo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=fixture@localhost",
+    "commit",
+    "-m",
+    "init",
+  );
+  const otherCommon = realpathSync(
+    git(otherRepo, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+  );
+  const evilBin = join(root, "evil-bin");
+  mkdirSync(evilBin, { mode: 0o700 });
+
+  const spawnMarker = join(root, "git-spawned.marker");
+  makeRealGitWrapper(
+    t,
+    root,
+    `echo "SPAWNED $*" >> ${JSON.stringify(spawnMarker)}\nexec "$REAL_GIT" "$@"`,
+  );
+
+  const wt = join(root, "wt-b1");
+  git(repo, "worktree", "add", "--detach", wt, "HEAD");
+  const target = realpathSync(wt);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  writeFileSync(join(target, "tracked.txt"), "DIRTY\n");
+  const pinRes = await captureCheckoutPins(utf8PathBytes(target), utf8PathBytes(admin));
+  assert.equal(pinRes.ok, true);
+
+  const processMount = createLinuxProcessMountProvider({ readMountinfo: () => baseMountinfo });
+  const baseline = processMount.readMountSnapshot();
+
+  const runRejectedCase = async (
+    label: string,
+    build: (base: Step7LaunchPayload) => {
+      payload: Step7LaunchPayload;
+      effectiveCommon?: string;
+      effectiveTarget?: string;
+      effectiveAdmin?: string;
+    },
+  ) => {
+    rmSync(spawnMarker, { force: true });
+    const admission = createLinuxAdmissionProvider({ lockDir });
+    const hold = await admission.acquire(
+      [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+      "exclusive",
+      performance.now() + 2000,
+    );
+    assert.ok(hold, label);
+    try {
+      const makeBasePayload = (): Step7LaunchPayload => ({
+        cwd: common,
+        argv: [
+          ...pinnedGitSettings,
+          "-C",
+          common,
+          "--git-dir=" + common,
+          "worktree",
+          "remove",
+          "--",
+          target,
+        ],
+        env: pinnedGitEnvironment(),
+        lockFds: admission.mutatorFds(hold),
+        canonicalTarget: target,
+        canonicalAdmin: admin,
+        headOid: head,
+        branch: null,
+        attemptId: "b1-" + label,
+      });
+      const built = build(makeBasePayload());
+      const effCommon = built.effectiveCommon ?? common;
+      const effTarget = built.effectiveTarget ?? built.payload.canonicalTarget;
+      const effAdmin = built.effectiveAdmin ?? built.payload.canonicalAdmin;
+      const dispatch = createDispatchRecord({
+        commonBytes: utf8PathBytes(effCommon),
+        canonicalTargetBytes: utf8PathBytes(effTarget),
+        rawTargetBytes: utf8PathBytes(effTarget),
+        canonicalAdminBytes: utf8PathBytes(effAdmin),
+        branch: null,
+        headOid: head,
+        pins: pinRes.pins,
+        lockFiles: admission.lockPaths(hold),
+      });
+      assert.equal(writeDispatchRecord(journalDir, dispatch).ok, true, label);
+      const payload: Step7LaunchPayload = { ...built.payload, attemptId: dispatch.attemptId };
+      const res = await withGitSelection(async () =>
+        removeCandidate({
+          repo,
+          common: effCommon,
+          program: requireProgram(gitProgram()),
+          payload,
+          dispatchRecord: dispatch,
+          baselineMountTable: baseline,
+          admission,
+          hold,
+          processMount,
+          journalDir,
+          retryCommand: "R-B1",
+        }),
+      );
+      assert.equal(res.ok, false, label);
+      assert.equal(res.reason, "remove-failed", label);
+      assert.equal(res.mutated, false, label + " must fail before spawning Git");
+      assert.equal(
+        existsSync(spawnMarker),
+        false,
+        label + " must make ZERO Git spawns (marker was created)",
+      );
+      assert.equal(existsSync(target), true, label + " must preserve target");
+    } finally {
+      await admission.release(hold);
+    }
+  };
+
+  const bypassArgvs: [string, string[]][] = [
+    [
+      "--force=true",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--force=true",
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "--for",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--for",
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-ff",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "-ff",
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-C_target",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        target,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "dup_--git-dir_other",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--git-dir=" + otherCommon,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "dup_--git-dir_same",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "space_--git-dir",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--git-dir",
+        otherCommon,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "--work-tree",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--work-tree=" + target,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "--exec-path",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--exec-path=" + evilBin,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "--config-env",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--config-env=core.fsmonitor=FOO",
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "--bare",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "--bare",
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-c_core.fsmonitor",
+      [
+        ...pinnedGitSettings,
+        "-c",
+        "core.fsmonitor=sh -c true",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-c_core.worktree",
+      [
+        ...pinnedGitSettings,
+        "-c",
+        "core.worktree=" + target,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-c_core.hooksPath",
+      [
+        ...pinnedGitSettings,
+        "-c",
+        "core.hooksPath=" + evilBin,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-c_core.attributesFile",
+      [
+        ...pinnedGitSettings,
+        "-c",
+        "core.attributesFile=/tmp/a",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-c_core.excludesFile",
+      [
+        ...pinnedGitSettings,
+        "-c",
+        "core.excludesFile=/tmp/e",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-c_alias",
+      [
+        ...pinnedGitSettings,
+        "-c",
+        "alias.worktree=!true",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-c_filter_nonempty",
+      [
+        ...pinnedGitSettings,
+        "-c",
+        "filter.evil.clean=sh -c 'echo ok'",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "-c_filter_required_true",
+      [
+        ...pinnedGitSettings,
+        "-c",
+        "filter.evil.required=true",
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+    [
+      "no_pinned_settings",
+      ["-C", common, "--git-dir=" + common, "worktree", "remove", "--", target],
+    ],
+    [
+      "missing_-C",
+      [...pinnedGitSettings, "--git-dir=" + common, "worktree", "remove", "--", target],
+    ],
+    [
+      "dup_-C",
+      [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    ],
+  ];
+
+  for (const [label, argv] of bypassArgvs) {
+    await runRejectedCase(label, (base) => ({ payload: { ...base, argv } }));
+  }
+
+  // Env bypasses: extra GIT_* keys and tampered pinned GIT_* keys.
+  for (const [label, extraEnv] of [
+    ["env_GIT_EXEC_PATH", { GIT_EXEC_PATH: evilBin }],
+    ["env_GIT_DIR", { GIT_DIR: otherCommon }],
+    ["env_GIT_WORK_TREE", { GIT_WORK_TREE: target }],
+    ["env_GIT_CONFIG_PARAMETERS", { GIT_CONFIG_PARAMETERS: "'core.fsmonitor=true'" }],
+    ["env_GIT_CONFIG_COUNT", { GIT_CONFIG_COUNT: "1" }],
+    ["env_tampered_GIT_CONFIG_GLOBAL", { GIT_CONFIG_GLOBAL: "/tmp/evil.gitconfig" }],
+  ] as [string, Record<string, string>][]) {
+    await runRejectedCase(label, (base) => ({
+      payload: { ...base, env: { ...base.env, ...extraEnv } },
+    }));
+  }
+
+  // Path canonicalization & symlink bypasses.
+  await runRejectedCase("trailing_slash_target", (base) => {
+    const bad = target + "/";
+    return {
+      payload: {
+        ...base,
+        canonicalTarget: bad,
+        argv: [
+          ...pinnedGitSettings,
+          "-C",
+          common,
+          "--git-dir=" + common,
+          "worktree",
+          "remove",
+          "--",
+          bad,
+        ],
+      },
+    };
+  });
+  await runRejectedCase("dotdot_target", (base) => {
+    const bad = target + "/../wt-b1";
+    return {
+      payload: {
+        ...base,
+        canonicalTarget: bad,
+        argv: [
+          ...pinnedGitSettings,
+          "-C",
+          common,
+          "--git-dir=" + common,
+          "worktree",
+          "remove",
+          "--",
+          bad,
+        ],
+      },
+    };
+  });
+  const symlinkAlias = join(root, "wt-b1-alias");
+  symlinkSync(target, symlinkAlias);
+  await runRejectedCase("symlink_target", (base) => ({
+    payload: {
+      ...base,
+      canonicalTarget: symlinkAlias,
+      argv: [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        symlinkAlias,
+      ],
+    },
+  }));
+  const symlinkAdmin = join(root, "admin-b1-alias");
+  symlinkSync(admin, symlinkAdmin);
+  await runRejectedCase("symlink_admin", (base) => ({
+    payload: { ...base, canonicalAdmin: symlinkAdmin },
+  }));
+  const symlinkCommon = join(root, "common-b1-alias");
+  symlinkSync(common, symlinkCommon);
+  await runRejectedCase("symlink_common", (base) => ({
+    effectiveCommon: symlinkCommon,
+    payload: {
+      ...base,
+      cwd: symlinkCommon,
+      argv: [
+        ...pinnedGitSettings,
+        "-C",
+        symlinkCommon,
+        "--git-dir=" + symlinkCommon,
+        "worktree",
+        "remove",
+        "--",
+        target,
+      ],
+    },
+  }));
+  await runRejectedCase("relative_target", (base) => ({
+    effectiveTarget: target,
+    payload: {
+      ...base,
+      canonicalTarget: "relative/wt",
+      argv: [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        "relative/wt",
+      ],
+    },
+  }));
+  await runRejectedCase("nul_in_target", (base) => ({
+    effectiveTarget: target,
+    payload: {
+      ...base,
+      canonicalTarget: target + "\0x",
+      argv: [
+        ...pinnedGitSettings,
+        "-C",
+        common,
+        "--git-dir=" + common,
+        "worktree",
+        "remove",
+        "--",
+        target + "\0x",
+      ],
+    },
+  }));
+
+  // Positive control: allowed treeConfig filter disable overrides pass validation and reach Git.
+  rmSync(spawnMarker, { force: true });
+  const okAdmission = createLinuxAdmissionProvider({ lockDir });
+  const okHold = await okAdmission.acquire(
+    [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(okHold);
+  try {
+    const { payload: okPayload, dispatch: okDispatch } = makePayloadAndDispatch({
+      common,
+      target,
+      admin,
+      head,
+      branch: null,
+      pins: pinRes.pins,
+      lockFds: okAdmission.mutatorFds(okHold),
+      lockFiles: okAdmission.lockPaths(okHold),
+      journalDir,
+      overrides: [
+        "-c",
+        "filter.evil.clean=",
+        "-c",
+        "filter.evil.process=",
+        "-c",
+        "filter.evil.required=false",
+      ],
+    });
+    const okRes = await withGitSelection(async () =>
+      removeCandidate({
+        repo,
+        common,
+        program: requireProgram(gitProgram()),
+        payload: okPayload,
+        dispatchRecord: okDispatch,
+        baselineMountTable: baseline,
+        admission: okAdmission,
+        hold: okHold,
+        processMount,
+        journalDir,
+        retryCommand: "R-B1-OK",
+      }),
+    );
+    // Worktree is dirty so unforced Git refuses (Branch 1), proving payload passed validation and spawned Git.
+    assert.equal(okRes.ok, false);
+    assert.equal(okRes.mutated, true);
+    assert.equal(okRes.branch, 1);
+    assert.equal(existsSync(spawnMarker), true);
+    assert.equal(existsSync(target), true);
+  } finally {
+    await okAdmission.release(okHold);
+  }
+});
+
+// =========================================================================
+// 11. F2: pre-spawn guards return record-failed -> H and batchHalted: true on unwritable journal dir
+// =========================================================================
+void test("F2 pre-spawn guards fail closed with record-failed -> H and batchHalted: true when journal dir is unwritable (0500)", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, git } = makeFixture(t);
+  const wt = join(root, "wt-f2");
+  git(repo, "worktree", "add", "--detach", wt, "HEAD");
+  const target = realpathSync(wt);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  const pinRes = await captureCheckoutPins(utf8PathBytes(target), utf8PathBytes(admin));
+  assert.equal(pinRes.ok, true);
+
+  let revokedGit: ReturnType<typeof gitProgram>;
+  await withGitSelection(() => {
+    revokedGit = gitProgram();
+  });
+  assert.ok(revokedGit);
+  const revokedHandle = revokedGit;
+
+  const processMount = createLinuxProcessMountProvider({ readMountinfo: () => baseMountinfo });
+  const baseline = processMount.readMountSnapshot();
+
+  for (const mode of ["revoked-handle", "bad-payload"] as const) {
+    const admission = createLinuxAdmissionProvider({ lockDir });
+    const keys = [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)];
+    const hold = await admission.acquire(keys, "exclusive", performance.now() + 2000);
+    assert.ok(hold, mode);
+    const { payload, dispatch } = makePayloadAndDispatch({
+      common,
+      target,
+      admin,
+      head,
+      branch: null,
+      pins: pinRes.pins,
+      lockFds: admission.mutatorFds(hold),
+      lockFiles: admission.lockPaths(hold),
+      journalDir,
+    });
+    const repoJournalEntry = readdirSync(journalDir)[0];
+    assert.ok(repoJournalEntry !== undefined && repoJournalEntry !== "", mode);
+    const repoJournalDir = join(journalDir, repoJournalEntry);
+    chmodSync(repoJournalDir, 0o500);
+    try {
+      const badPayload: Step7LaunchPayload =
+        mode === "bad-payload"
+          ? {
+              ...payload,
+              argv: [
+                ...pinnedGitSettings,
+                "-C",
+                common,
+                "--git-dir=" + common,
+                "--force",
+                "worktree",
+                "remove",
+                "--",
+                target,
+              ],
+            }
+          : payload;
+      const res = await withGitSelection(async () =>
+        removeCandidate({
+          repo,
+          common,
+          program: mode === "revoked-handle" ? revokedHandle : requireProgram(gitProgram()),
+          payload: badPayload,
+          dispatchRecord: dispatch,
+          baselineMountTable: baseline,
+          admission,
+          hold,
+          processMount,
+          journalDir,
+          retryCommand: "R-F2",
+          recoveryCommand: "H-F2",
+        }),
+      );
+      assert.equal(res.ok, false, mode);
+      assert.equal(res.reason, "record-failed", mode);
+      assert.equal(res.next, "H-F2", mode);
+      assert.equal(res.exitCode, 1, mode);
+      assert.equal(res.mutated, false, mode);
+      assert.equal(res.batchHalted, true, mode);
+      assert.equal(await probeAdmissionHeld(keys, { lockDir }), "free", mode);
+    } finally {
+      chmodSync(repoJournalDir, 0o700);
+      await admission.release(hold);
+    }
+  }
+});
+
+// =========================================================================
+// 12. O1 & O2: stderrTail sanitization and NaN post-budget fail-closed
+// =========================================================================
+void test("O1 & O2: stderrTail redacts URL userinfo and control chars; NaN postBudgetMs fails closed before post-list", async (t) => {
+  const { root, repo, common, head, lockDir, journalDir, git } = makeFixture(t);
+  const wt = join(root, "wt-o1");
+  git(repo, "worktree", "add", "--detach", wt, "HEAD");
+  const target = realpathSync(wt);
+  const admin = realpathSync(git(wt, "rev-parse", "--absolute-git-dir"));
+  const pinRes = await captureCheckoutPins(utf8PathBytes(target), utf8PathBytes(admin));
+  assert.equal(pinRes.ok, true);
+
+  makeRealGitWrapper(
+    t,
+    root,
+    `case "$*" in
+      *"worktree remove"*)
+        printf '\\033[31mfatal: https://secret-token@localhost/repo.git\\nline2\\033[0m\\n' >&2
+        exit 128
+        ;;
+      *)
+        exec "$REAL_GIT" "$@"
+        ;;
+    esac`,
+  );
+
+  const admission = createLinuxAdmissionProvider({ lockDir });
+  const hold = await admission.acquire(
+    [pathAdmissionKey(common, target), adminAdmissionKey(common, admin)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold);
+  t.after(() => admission.release(hold));
+
+  const { payload, dispatch } = makePayloadAndDispatch({
+    common,
+    target,
+    admin,
+    head,
+    branch: null,
+    pins: pinRes.pins,
+    lockFds: admission.mutatorFds(hold),
+    lockFiles: admission.lockPaths(hold),
+    journalDir,
+  });
+  const processMount = createLinuxProcessMountProvider({ readMountinfo: () => baseMountinfo });
+  const baseline = processMount.readMountSnapshot();
+
+  const res = await withGitSelection(async () =>
+    removeCandidate({
+      repo,
+      common,
+      program: requireProgram(gitProgram()),
+      payload,
+      dispatchRecord: dispatch,
+      baselineMountTable: baseline,
+      admission,
+      hold,
+      processMount,
+      journalDir,
+      retryCommand: "R-O1",
+    }),
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.branch, 1);
+  assert.doesNotMatch(res.detail, /secret-token/u);
+  let hasControlChar = false;
+  for (let i = 0; i < res.detail.length; i++) {
+    const code = res.detail.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) hasControlChar = true;
+  }
+  assert.equal(hasControlChar, false, "detail must not contain ASCII control characters");
+  const abortedPath = terminalRecordPath(
+    journalDir,
+    utf8PathBytes(common),
+    utf8PathBytes(target),
+    "aborted",
+  );
+  const abortedRaw = readFileSync(abortedPath, "utf8");
+  assert.doesNotMatch(abortedRaw, /secret-token/u);
+
+  // O2: NaN postBudgetMs fails closed BEFORE spawning post:worktree-list.
+  const wt2 = join(root, "wt-o2");
+  git(repo, "worktree", "add", "--detach", wt2, "HEAD");
+  const target2 = realpathSync(wt2);
+  const admin2 = realpathSync(git(wt2, "rev-parse", "--absolute-git-dir"));
+  const pinRes2 = await captureCheckoutPins(utf8PathBytes(target2), utf8PathBytes(admin2));
+  assert.equal(pinRes2.ok, true);
+  const hold2 = await admission.acquire(
+    [pathAdmissionKey(common, target2), adminAdmissionKey(common, admin2)],
+    "exclusive",
+    performance.now() + 2000,
+  );
+  assert.ok(hold2);
+  t.after(() => admission.release(hold2));
+  const { payload: payload2, dispatch: dispatch2 } = makePayloadAndDispatch({
+    common,
+    target: target2,
+    admin: admin2,
+    head,
+    branch: null,
+    pins: pinRes2.pins,
+    lockFds: admission.mutatorFds(hold2),
+    lockFiles: admission.lockPaths(hold2),
+    journalDir,
+  });
+  const events2: string[] = [];
+  const res2 = await withGitSelection(async () =>
+    removeCandidate({
+      repo,
+      common,
+      program: requireProgram(gitProgram()),
+      payload: payload2,
+      dispatchRecord: dispatch2,
+      baselineMountTable: baseline,
+      admission,
+      hold: hold2,
+      processMount,
+      journalDir,
+      postBudgetMs: Number.NaN,
+      retryCommand: "R-O2",
+      onEvent: (ev) => {
+        events2.push(ev);
+      },
+    }),
+  );
+  assert.equal(res2.ok, false);
+  assert.equal(res2.reason, "remove-failed");
+  assert.equal(events2.includes("post:worktree-list"), false);
 });

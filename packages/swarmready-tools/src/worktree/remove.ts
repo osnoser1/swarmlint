@@ -12,7 +12,13 @@ import { isAbsolute, join, resolve } from "node:path";
 import { shellQuote } from "../shared/output.ts";
 import type { LinuxAdmissionLockProvider } from "./admission.ts";
 import { gitProgramPath, type GitProgram } from "./git-program.ts";
-import { inspectGit, superviseMutator, type PathStatResult } from "./git.ts";
+import {
+  inspectGit,
+  pinnedGitEnvDefaults,
+  pinnedGitSettings,
+  superviseMutator,
+  type PathStatResult,
+} from "./git.ts";
 import {
   builtInRecoveryCommand,
   commitTerminalRecord,
@@ -37,7 +43,6 @@ import type { Step7LaunchPayload } from "./seal.ts";
 export const defaultPostBudgetMs = 2000;
 
 const utf8Fatal = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const forbiddenRemoveTokens = new Set(["--force", "-f", "prune", "branch", "-D", "-d", "rm"]);
 
 export interface RemoveCandidateOptions {
   readonly repo: string;
@@ -61,7 +66,7 @@ export interface RemoveCandidateOptions {
   readonly groupAlive?: (pgid: number) => boolean;
   readonly graceMs?: number;
   readonly lstatPath?: (path: string) => PathStatResult;
-  readonly onEvent?: (event: string) => void;
+  readonly onEvent?: (event: string) => void | Promise<void>;
 }
 
 export type RemoveCandidateResult =
@@ -154,14 +159,103 @@ function readGitPointerMatchesAdmin(target: string, expectedAdmin: string): bool
   }
 }
 
+function isCanonicalAbsolutePath(p: string): boolean {
+  if (!isAbsolute(p) || p.includes("\0")) return false;
+  if (p.length > 1 && p.endsWith("/")) return false;
+  if (p === "/") return true;
+  for (const seg of p.slice(1).split("/")) {
+    if (seg === "" || seg === "." || seg === "..") return false;
+  }
+  return true;
+}
+
+// Verify that no existing component of `p` is a symlink or non-directory (no-follow lstat).
+// ENOENT stops the walk so unregistered/missing targets still reach the normal post-check path.
+function checkNoSymlinkDirPath(p: string, label: string): string | undefined {
+  if (p === "/") return undefined;
+  let cur = "";
+  for (const seg of p.slice(1).split("/")) {
+    cur += "/" + seg;
+    let st: BigIntStats;
+    try {
+      st = lstatSync(cur, { bigint: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return undefined;
+      return "Step 7 " + label + " cannot be lstat'd (" + (code ?? "UNKNOWN") + "): " + cur;
+    }
+    if (st.isSymbolicLink())
+      return "Step 7 " + label + " must not be or traverse a symlink: " + cur;
+    if (!st.isDirectory()) return "Step 7 " + label + " must be a directory: " + cur;
+  }
+  return undefined;
+}
+
+// Allowlist for `-c <entry>` overrides emitted by readTreeConfig():
+// only empty filter.*.clean/smudge/process disables and filter.*.required=false.
+function isAllowedStep7ConfigOverride(entry: string): boolean {
+  if (entry.includes("\0") || entry.includes("\n") || entry.includes("\r")) return false;
+  const eq = entry.indexOf("=");
+  if (eq <= 0) return false;
+  const key = entry.slice(0, eq);
+  const val = entry.slice(eq + 1);
+  if (!key.startsWith("filter.")) return false;
+  const lastDot = key.lastIndexOf(".");
+  if (lastDot <= "filter.".length) return false;
+  const varName = key.slice(lastDot + 1);
+  if (varName === "clean" || varName === "smudge" || varName === "process") return val === "";
+  if (varName === "required") return val === "false";
+  return false;
+}
+
+function sanitizeStderrTail(raw: string): string {
+  if (raw === "") return "";
+  if (hasUserinfo(raw)) return "[redacted: contains URL userinfo]";
+  let out = "";
+  let inSpace = true;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    // Strip ANSI CSI escape sequences (ESC '[' ... final byte 0x40..0x7e).
+    if (code === 0x1b && raw.charCodeAt(i + 1) === 0x5b) {
+      i += 2;
+      while (i < raw.length) {
+        const b = raw.charCodeAt(i);
+        if (b >= 0x40 && b <= 0x7e) break;
+        i++;
+      }
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) {
+      if (!inSpace) {
+        out += " ";
+        inSpace = true;
+      }
+      continue;
+    }
+    out += raw[i] ?? "";
+    inSpace = false;
+  }
+  const cleaned = out.trim();
+  if (cleaned === "") return "";
+  if (hasUserinfo(cleaned)) return "[redacted: contains URL userinfo]";
+  return cleaned.length > 512 ? cleaned.slice(0, 512) + "..." : cleaned;
+}
+
 function validateStep7Payload(
   payload: Step7LaunchPayload,
   common: string,
   dispatch: DispatchRecord,
 ): string | undefined {
+  if (!isCanonicalAbsolutePath(common))
+    return "Step 7 canonical common dir must be a normalized absolute path.";
+  if (!isCanonicalAbsolutePath(payload.canonicalTarget))
+    return "Step 7 canonical target must be a normalized absolute path.";
+  if (!isCanonicalAbsolutePath(payload.canonicalAdmin))
+    return "Step 7 canonical admin dir must be a normalized absolute path.";
   if (payload.cwd !== common) return "Step 7 payload cwd does not match canonical common dir.";
   if (payload.lockFds.length < 2)
     return "Step 7 payload must carry candidate [pathLockFd, adminLockFd].";
+
   const targetBytes = hexToPathBytes(dispatch.canonicalTargetHex);
   const adminBytes = hexToPathBytes(dispatch.canonicalAdminHex);
   if (
@@ -171,25 +265,75 @@ function validateStep7Payload(
     !adminBytes.equals(utf8PathBytes(payload.canonicalAdmin))
   )
     return "Step 7 payload paths do not match dispatch record.";
-  const dashDash = payload.argv.indexOf("--");
+
+  const commonPathErr = checkNoSymlinkDirPath(common, "common dir");
+  if (commonPathErr !== undefined) return commonPathErr;
+  const targetPathErr = checkNoSymlinkDirPath(payload.canonicalTarget, "canonicalTarget");
+  if (targetPathErr !== undefined) return targetPathErr;
+  const adminPathErr = checkNoSymlinkDirPath(payload.canonicalAdmin, "canonicalAdmin");
+  if (adminPathErr !== undefined) return adminPathErr;
+
+  // Require exact suffix: `worktree remove -- <canonicalTarget>`.
+  const cmdStart = payload.argv.length - 4;
   if (
-    dashDash < 2 ||
-    payload.argv.length !== dashDash + 2 ||
-    payload.argv[dashDash + 1] !== payload.canonicalTarget ||
-    payload.argv[dashDash - 2] !== "worktree" ||
-    payload.argv[dashDash - 1] !== "remove"
+    cmdStart < pinnedGitSettings.length ||
+    payload.argv[cmdStart] !== "worktree" ||
+    payload.argv[cmdStart + 1] !== "remove" ||
+    payload.argv[cmdStart + 2] !== "--" ||
+    payload.argv[cmdStart + 3] !== payload.canonicalTarget
   )
     return "Step 7 argv must invoke unforced 'worktree remove -- <canonical-target>'.";
-  const gitDirFlag = "--git-dir=" + common;
-  let sawGitDir = false;
-  for (let i = 0; i < dashDash - 2; i++) {
-    const token = payload.argv[i];
-    if (token === undefined) continue;
-    if (token === gitDirFlag) sawGitDir = true;
-    if (forbiddenRemoveTokens.has(token))
-      return "Step 7 argv contains forbidden removal flag/subcommand: " + token;
+
+  // Require exact pinnedGitSettings prefix in exact order.
+  for (let i = 0; i < pinnedGitSettings.length; i++) {
+    if (payload.argv[i] !== pinnedGitSettings[i])
+      return "Step 7 argv must start with exact pinnedGitSettings.";
   }
-  if (!sawGitDir) return "Step 7 argv must pass --git-dir=<canonical-common>.";
+
+  // Strict allowlist between pinnedGitSettings and `worktree remove -- <target>`:
+  // only allowed treeConfig `-c filter.*` overrides, exactly one `-C <common>`,
+  // and exactly one `--git-dir=<common>`.
+  const gitDirFlag = "--git-dir=" + common;
+  let dashCCount = 0;
+  let gitDirCount = 0;
+  for (let i = pinnedGitSettings.length; i < cmdStart;) {
+    const token = payload.argv[i];
+    if (token === "-c") {
+      if (i + 1 >= cmdStart) return "Step 7 argv has dangling -c flag.";
+      const entry = payload.argv[i + 1];
+      if (entry === undefined || !isAllowedStep7ConfigOverride(entry))
+        return "Step 7 argv contains disallowed -c override: " + String(entry);
+      i += 2;
+      continue;
+    }
+    if (token === "-C") {
+      if (i + 1 >= cmdStart || payload.argv[i + 1] !== common)
+        return "Step 7 argv -C target must match canonical common dir.";
+      dashCCount++;
+      i += 2;
+      continue;
+    }
+    if (token === gitDirFlag) {
+      gitDirCount++;
+      i += 1;
+      continue;
+    }
+    return "Step 7 argv contains disallowed token: " + String(token);
+  }
+  if (dashCCount !== 1) return "Step 7 argv must pass exactly one -C <canonical-common>.";
+  if (gitDirCount !== 1) return "Step 7 argv must pass exactly one --git-dir=<canonical-common>.";
+
+  // Strict env allowlist: reject any GIT_* key outside pinnedGitEnvironment(),
+  // and verify all pinned environment defaults remain intact.
+  for (const [key, value] of Object.entries(payload.env)) {
+    if (value !== undefined && key.startsWith("GIT_") && !(key in pinnedGitEnvDefaults))
+      return "Step 7 env contains disallowed GIT_* variable: " + key;
+  }
+  for (const [key, expected] of Object.entries(pinnedGitEnvDefaults)) {
+    if (payload.env[key] !== expected)
+      return "Step 7 env missing or modified pinned variable: " + key;
+  }
+
   return undefined;
 }
 
@@ -252,18 +396,39 @@ export async function removeCandidate(
     ],
   };
 
-  // Pure in-memory pre-spawn guards (zero I/O between Step 6.5 diff #5 and Step 7 spawn).
-  try {
-    gitProgramPath(options.program);
-  } catch (error) {
-    if (journalBase !== undefined) {
-      commitTerminalRecord(
-        journalBase,
-        dispatchRecord,
-        "aborted",
-        "Rejected inactive or non-Git handle before Step 7 spawn.",
-        { resolvedAt: new Date(now()).toISOString(), dirCheck: journalDirCheck },
-      );
+  const abortPreSpawn = async (
+    recordReason: string,
+    failureDetail: string,
+  ): Promise<RemoveCandidateResult> => {
+    if (journalBase === undefined) {
+      await options.admission.release(options.hold);
+      return {
+        ok: false,
+        verdict: "keep",
+        reason: "record-failed",
+        next: recoveryNext("branch1"),
+        exitCode: 1,
+        mutated: false,
+        batchHalted: true,
+        detail: "Journal directory unavailable to record aborted dispatch.",
+      };
+    }
+    const committed = commitTerminalRecord(journalBase, dispatchRecord, "aborted", recordReason, {
+      resolvedAt: new Date(now()).toISOString(),
+      dirCheck: journalDirCheck,
+    });
+    if (!committed.ok) {
+      await options.admission.release(options.hold);
+      return {
+        ok: false,
+        verdict: "keep",
+        reason: "record-failed",
+        next: recoveryNext("branch1"),
+        exitCode: 1,
+        mutated: false,
+        batchHalted: true,
+        detail: committed.detail,
+      };
     }
     await options.admission.release(options.hold);
     return {
@@ -273,33 +438,29 @@ export async function removeCandidate(
       next: safeRetryNext,
       exitCode: 1,
       mutated: false,
-      detail: error instanceof Error ? error.message : String(error),
+      detail: failureDetail,
     };
+  };
+
+  // Pre-spawn guards: verify active Git handle and strict Step 7 payload allowlist
+  // (including no-follow symlink checks on common/target/admin) before spawning Git.
+  try {
+    gitProgramPath(options.program);
+  } catch (error) {
+    return abortPreSpawn(
+      "Rejected inactive or non-Git handle before Step 7 spawn.",
+      error instanceof Error ? error.message : String(error),
+    );
   }
 
   const payloadProblem = validateStep7Payload(payload, options.common, dispatchRecord);
   if (payloadProblem !== undefined) {
-    if (journalBase !== undefined) {
-      commitTerminalRecord(journalBase, dispatchRecord, "aborted", payloadProblem, {
-        resolvedAt: new Date(now()).toISOString(),
-        dirCheck: journalDirCheck,
-      });
-    }
-    await options.admission.release(options.hold);
-    return {
-      ok: false,
-      verdict: "keep",
-      reason: "remove-failed",
-      next: safeRetryNext,
-      exitCode: 1,
-      mutated: false,
-      detail: payloadProblem,
-    };
+    return abortPreSpawn(payloadProblem, payloadProblem);
   }
 
   // Step 7.1: Launch unforced `git worktree remove` under superviseMutator.
   const commitDeadline = monotonic() + commitBudgetMs;
-  options.onEvent?.("mutator:spawn");
+  await options.onEvent?.("mutator:spawn");
   const mutResult = await superviseMutator(options.program, [...payload.argv], {
     cwd: payload.cwd,
     env: payload.env,
@@ -338,8 +499,8 @@ export async function removeCandidate(
     | { readonly ok: false; readonly detail: string }
   > => {
     const cap = remainingPost();
-    if (cap <= 0) return { ok: false, detail: "D_post expired before worktree list" };
-    options.onEvent?.("post:worktree-list");
+    if (!(cap > 0)) return { ok: false, detail: "D_post expired before worktree list" };
+    await options.onEvent?.("post:worktree-list");
     try {
       const rawList = await inspectGit(
         options.program,
@@ -348,7 +509,7 @@ export async function removeCandidate(
         undefined,
         cap,
       );
-      if (monotonic() >= postDeadline)
+      if (!(monotonic() < postDeadline))
         return { ok: false, detail: "D_post expired during worktree list" };
       const entries = registrations(rawList);
       const registered = entries.some(
@@ -367,11 +528,12 @@ export async function removeCandidate(
 
   // B14 + F29 7.3: post-Git mountinfo diff #6 runs AFTER worktree list and
   // IMMEDIATELY BEFORE any in-process lstat.
-  const runPostDiff6 = ():
-    | { readonly ok: true }
-    | { readonly ok: false; readonly detail: string } => {
-    if (monotonic() >= postDeadline) return { ok: false, detail: "D_post expired before diff #6" };
-    options.onEvent?.("post:diff6");
+  const runPostDiff6 = async (): Promise<
+    { readonly ok: true } | { readonly ok: false; readonly detail: string }
+  > => {
+    if (!(monotonic() < postDeadline))
+      return { ok: false, detail: "D_post expired before diff #6" };
+    await options.onEvent?.("post:diff6");
     let afterTable: Table;
     try {
       afterTable = options.processMount.readMountSnapshot();
@@ -405,7 +567,7 @@ export async function removeCandidate(
     registered: boolean,
     failDetail: string,
   ): Promise<RemoveCandidateResult> => {
-    const diffRes = runPostDiff6();
+    const diffRes = await runPostDiff6();
     if (!diffRes.ok) {
       await options.admission.release(options.hold);
       return {
@@ -419,7 +581,7 @@ export async function removeCandidate(
         detail: diffRes.detail + " (" + failDetail + ")",
       };
     }
-    if (monotonic() >= postDeadline) {
+    if (!(monotonic() < postDeadline)) {
       await options.admission.release(options.hold);
       return {
         ok: false,
@@ -432,7 +594,7 @@ export async function removeCandidate(
         detail: "D_post expired before post-failure lstat (" + failDetail + ")",
       };
     }
-    options.onEvent?.("post:lstat");
+    await options.onEvent?.("post:lstat");
     const targetStat = lstatPath(payload.canonicalTarget);
     const gitFileStat = lstatPath(join(payload.canonicalTarget, ".git"));
     const adminStat = lstatPath(payload.canonicalAdmin);
@@ -469,7 +631,7 @@ export async function removeCandidate(
           detail: "Journal directory unavailable to record aborted dispatch.",
         };
       }
-      if (monotonic() >= postDeadline) {
+      if (!(monotonic() < postDeadline)) {
         await options.admission.release(options.hold);
         return {
           ok: false,
@@ -482,7 +644,7 @@ export async function removeCandidate(
           detail: "D_post expired before aborted dispatch commit (" + failDetail + ")",
         };
       }
-      options.onEvent?.("post:commit-terminal");
+      await options.onEvent?.("post:commit-terminal");
       const committed = commitTerminalRecord(
         journalBase,
         dispatchRecord,
@@ -504,7 +666,7 @@ export async function removeCandidate(
           detail: committed.detail,
         };
       }
-      options.onEvent?.("post:release-locks");
+      await options.onEvent?.("post:release-locks");
       await options.admission.release(options.hold);
       return {
         ok: false,
@@ -555,6 +717,7 @@ export async function removeCandidate(
   }
 
   if (!cleanGitExit) {
+    const safeStderr = sanitizeStderrTail(mutResult.stderrTail);
     const failDetail = mutResult.timedOut
       ? "git worktree remove exceeded D_commit"
       : !exitedBeforeCommitDeadline
@@ -563,7 +726,7 @@ export async function removeCandidate(
           String(mutResult.exitCode) +
           ", signal=" +
           String(mutResult.signal) +
-          (mutResult.stderrTail !== "" ? ", stderr=" + mutResult.stderrTail.trim() : "") +
+          (safeStderr !== "" ? ", stderr=" + safeStderr : "") +
           ")";
     return classifyPostFailure(listRes.registered, failDetail);
   }
@@ -574,7 +737,7 @@ export async function removeCandidate(
   }
 
   // Step 7.3.2: diff #6 (post-Git variant, B14) AFTER worktree list and IMMEDIATELY BEFORE lstat (F29 7.3).
-  const diff6 = runPostDiff6();
+  const diff6 = await runPostDiff6();
   if (!diff6.ok) {
     await options.admission.release(options.hold);
     return {
@@ -589,7 +752,7 @@ export async function removeCandidate(
     };
   }
 
-  if (monotonic() >= postDeadline) {
+  if (!(monotonic() < postDeadline)) {
     await options.admission.release(options.hold);
     return {
       ok: false,
@@ -603,7 +766,7 @@ export async function removeCandidate(
     };
   }
 
-  options.onEvent?.("post:lstat");
+  await options.onEvent?.("post:lstat");
   const adminStat = lstatPath(payload.canonicalAdmin);
   const targetStat = lstatPath(payload.canonicalTarget);
   if (adminStat.status !== "missing" || targetStat.status !== "missing") {
@@ -629,7 +792,7 @@ export async function removeCandidate(
   // If attached (branch !== null), prove local branch still exists.
   if (payload.branch !== null) {
     const refCap = remainingPost();
-    if (refCap <= 0) {
+    if (!(refCap > 0)) {
       await options.admission.release(options.hold);
       return {
         ok: false,
@@ -642,7 +805,7 @@ export async function removeCandidate(
         detail: "D_post expired before branch verification.",
       };
     }
-    options.onEvent?.("post:show-ref");
+    await options.onEvent?.("post:show-ref");
     try {
       await inspectGit(
         options.program,
@@ -674,7 +837,7 @@ export async function removeCandidate(
           (error instanceof Error ? error.message : String(error)),
       };
     }
-    if (monotonic() >= postDeadline) {
+    if (!(monotonic() < postDeadline)) {
       await options.admission.release(options.hold);
       return {
         ok: false,
@@ -703,7 +866,7 @@ export async function removeCandidate(
       detail: "Journal directory unavailable to commit completed record.",
     };
   }
-  if (monotonic() >= postDeadline) {
+  if (!(monotonic() < postDeadline)) {
     await options.admission.release(options.hold);
     return {
       ok: false,
@@ -717,7 +880,7 @@ export async function removeCandidate(
     };
   }
 
-  options.onEvent?.("post:commit-terminal");
+  await options.onEvent?.("post:commit-terminal");
   const committed = commitTerminalRecord(
     journalBase,
     dispatchRecord,
@@ -740,7 +903,7 @@ export async function removeCandidate(
   }
 
   // Only AFTER durable `completed` sync and dispatch removal, release locks in reverse order.
-  options.onEvent?.("post:release-locks");
+  await options.onEvent?.("post:release-locks");
   await options.admission.release(options.hold);
 
   return {

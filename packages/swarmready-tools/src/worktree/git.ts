@@ -107,6 +107,20 @@ export type DiscoveryQuery = "registrations" | "common-dir";
 
 export const pinnedGitSettings: readonly string[] = [...settings, ...checkoutSettings];
 
+// Exact pinned environment entries emitted by pinnedGitEnvironment() (without ceiling).
+export const pinnedGitEnvDefaults: Readonly<Record<string, string>> = {
+  XDG_CONFIG_HOME: "/dev/null",
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  LC_ALL: "C",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: "/dev/null",
+  ...promptless,
+};
+
 export function pinnedGitEnvironment(ceiling?: string): NodeJS.ProcessEnv {
   return environment(false, ceiling);
 }
@@ -1351,6 +1365,7 @@ export interface GroupProbeDeps {
   readonly kill?: (pid: number, signal: 0) => boolean;
   readonly readdir?: (path: string) => string[];
   readonly readFile?: (path: string, encoding: "latin1") => string;
+  readonly readMountinfo?: () => string;
   readonly platform?: NodeJS.Platform;
 }
 
@@ -1368,10 +1383,41 @@ function parseProcStatStateAndPgrp(raw: string): { state: string; pgrp: number }
   return { state, pgrp };
 }
 
+// Check /proc/self/mountinfo to determine whether /proc hides peer processes
+// (e.g. hidepid=1, hidepid=2, hidepid=invisible, hidepid=noaccess, or unreadable
+// /proc/self/mountinfo). Fails closed (returns true) on any unreadable, missing,
+// or ambiguous /proc mount entry.
+function procHidesPeers(readMountinfo: () => string): boolean {
+  let info: string;
+  try {
+    info = readMountinfo();
+  } catch {
+    return true;
+  }
+  const mounts = info.split("\n").filter((line) => line.split(" ")[4] === "/proc");
+  if (mounts.length !== 1) return true;
+  const line = mounts[0] ?? "";
+  const sep = line.indexOf(" - ");
+  if (sep < 0) return true;
+  const after = line.slice(sep + 3).split(" ");
+  if (after[0] !== "proc") return true;
+  const mountOpts = (line.slice(0, sep).split(" ")[5] ?? "").split(",");
+  const superOpts = (after[2] ?? "").split(",");
+  for (const option of [...mountOpts, ...superOpts]) {
+    if (option.startsWith("hidepid=") && option !== "hidepid=off" && option !== "hidepid=0")
+      return true;
+  }
+  return false;
+}
+
 // F31: probe whether process group `pgid` has any genuinely live (non-Z/X)
-// members. Ignores un-reaped zombie leaders/descendants via /proc/<pid>/stat
-// on Linux while failing closed (true) on EPERM, unreadable /proc entries,
-// parse errors, or invisible members (hidepid).
+// members. On Linux, ignores un-reaped zombie leaders/descendants via
+// /proc/<pid>/stat ONLY when /proc/self/mountinfo confirms a single proc mount
+// with full peer visibility (no active hidepid). Fails closed (returns true) on
+// non-Linux platforms, EPERM, unreadable /proc entries, parse errors, active
+// hidepid / unreadable mountinfo, or invisible members still reported alive by
+// kill(-pgid, 0). Precondition: callers (superviseMutator) have already sent
+// SIGKILL to -pgid before polling across graceMs.
 export function groupHasLiveMembers(pgid: number, deps: GroupProbeDeps = {}): boolean {
   if (!Number.isInteger(pgid) || pgid <= 1) return false;
   const probeKill = deps.kill ?? ((target: number, sig: 0) => process.kill(target, sig));
@@ -1392,6 +1438,8 @@ export function groupHasLiveMembers(pgid: number, deps: GroupProbeDeps = {}): bo
 
   const readDir = deps.readdir ?? ((p: string) => readdirSync(p));
   const readText = deps.readFile ?? ((p: string, enc: "latin1") => readFileSync(p, enc));
+  const readMountinfo =
+    deps.readMountinfo ?? (() => readFileSync("/proc/self/mountinfo", "latin1"));
   let entries: string[];
   try {
     entries = readDir("/proc");
@@ -1420,7 +1468,12 @@ export function groupHasLiveMembers(pgid: number, deps: GroupProbeDeps = {}): bo
     return true;
   }
 
-  if (sawDeadMember) return false;
+  if (sawDeadMember) {
+    // Only trust a Z/X-only scan when /proc does not hide peer processes via hidepid;
+    // if hidepid is non-zero or unreadable, a live hidden peer can coexist with a visible Z leader.
+    if (procHidesPeers(readMountinfo)) return checkPgrp() !== "esrch";
+    return false;
+  }
   return checkPgrp() !== "esrch";
 }
 

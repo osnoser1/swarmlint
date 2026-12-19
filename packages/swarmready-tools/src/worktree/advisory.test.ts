@@ -216,6 +216,7 @@ void test("WL-invalid-advisory-cache ignores unknown schema, expired/future TTL,
       "unsorted eligible",
       { ...basePayload, count: 2, eligible: ["ffffffffffffffff", "0000000000000000"] },
     ],
+    ["duplicate eligible hashes", { ...basePayload, count: 2, eligible: [wtKey, wtKey] }],
     ["observed_at mismatch with at", { ...basePayload, observed_at: "2025-10-09T09:53:20.000Z" }],
     ["invalid JSON", Buffer.from("{not-json", "utf8")],
     ["non-UTF-8 bytes", Buffer.from([0x7b, 0xff, 0xfe, 0x7d])],
@@ -253,17 +254,20 @@ void test("WL-invalid-advisory-cache rejects symlink, FIFO, hardlink, wrong owne
   assert.equal(pub.skipped, false);
   const validBytes = readFileSync(filePath);
 
-  // 1. Mode 0644 rejected.
-  chmodSync(filePath, 0o644);
-  assert.equal(
-    readAdvisoryCache({
-      commonBytes,
-      expectedMinIdleHours: 24,
-      stateDir,
-      nowEpochSec: 1_760_000_010,
-    }),
-    undefined,
-  );
+  // 1. Non-0600 modes (0644, 0700, 0400) rejected; exact 0600 accepted.
+  for (const badMode of [0o644, 0o700, 0o400]) {
+    chmodSync(filePath, badMode);
+    assert.equal(
+      readAdvisoryCache({
+        commonBytes,
+        expectedMinIdleHours: 24,
+        stateDir,
+        nowEpochSec: 1_760_000_010,
+      }),
+      undefined,
+      "expected mode 0" + badMode.toString(8) + " to be rejected",
+    );
+  }
   chmodSync(filePath, 0o600);
   assert.ok(
     readAdvisoryCache({
@@ -272,6 +276,37 @@ void test("WL-invalid-advisory-cache rejects symlink, FIFO, hardlink, wrong owne
       stateDir,
       nowEpochSec: 1_760_000_010,
     }),
+  );
+
+  // 1b. Parent directory mode 0777 and symlinked parent directory rejected when using stateDir.
+  const worldDir = join(root, "world-dir");
+  mkdirSync(worldDir, { mode: 0o777 });
+  chmodSync(worldDir, 0o777);
+  const worldFile = advisoryCachePath(worldDir, commonBytes);
+  writeFileSync(worldFile, validBytes, { mode: 0o600 });
+  chmodSync(worldFile, 0o600);
+  assert.equal(
+    readAdvisoryCache({
+      commonBytes,
+      expectedMinIdleHours: 24,
+      stateDir: worldDir,
+      nowEpochSec: 1_760_000_010,
+    }),
+    undefined,
+    "expected parent dir 0777 to be rejected",
+  );
+
+  const symParent = join(root, "sym-parent");
+  symlinkSync(stateDir, symParent);
+  assert.equal(
+    readAdvisoryCache({
+      commonBytes,
+      expectedMinIdleHours: 24,
+      stateDir: symParent,
+      nowEpochSec: 1_760_000_010,
+    }),
+    undefined,
+    "expected symlinked parent dir to be rejected",
   );
 
   // 2. Wrong owner (simulated via injected euid) rejected.
