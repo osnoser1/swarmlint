@@ -379,9 +379,7 @@ void test(
     assert.ok(Number.isInteger(leaf) && leaf > 1);
     const leafStat = stat(leaf);
     const leader =
-      leafStat !== undefined &&
-      leafStat.parent > 1 &&
-      stat(leafStat.parent)?.parent === process.pid
+      leafStat !== undefined && leafStat.parent > 1 && stat(leafStat.parent)?.parent === process.pid
         ? leafStat.parent
         : undefined;
     assert.ok(leader !== undefined && leader > 1);
