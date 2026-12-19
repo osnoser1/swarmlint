@@ -144,9 +144,12 @@ else if (mode === "observer-fds") {
   }
   function procStat(pid: number): { parent: number; group: number } | undefined {
     try {
-      const fields = readFileSync("/proc/" + String(pid) + "/stat", "utf8").split(" ");
-      if (fields[2] !== "Z" && fields[2] !== "X")
-        return { parent: Number(fields[3]), group: Number(fields[4]) };
+      const raw = readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+      const end = raw.lastIndexOf(") ");
+      if (end === -1) return undefined;
+      const fields = raw.slice(end + 2).split(" ");
+      if (fields[0] !== "Z" && fields[0] !== "X")
+        return { parent: Number(fields[1]), group: Number(fields[2]) };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ESRCH") throw error;
@@ -162,6 +165,7 @@ else if (mode === "observer-fds") {
       for (const pid of survivors) killTracked(pid);
       throw new Error(label + ": " + survivors.join(","));
     }
+    for (const pid of pids) trackedPids.delete(pid);
   }
   const work = mkdtempSync(join(lock, "group-"));
   try {
@@ -183,9 +187,17 @@ else if (mode === "observer-fds") {
       throw new Error("Native deadline fixture did not publish grandchild PID.");
     const leaf = Number(readFileSync(deadlineReady, "utf8").trim());
     if (Number.isInteger(leaf) && leaf > 1) trackedPids.add(leaf);
-    const leader = procStat(leaf)?.parent;
-    if (leader !== undefined && leader > 1) trackedPids.add(leader);
-    if (!Number.isInteger(leaf) || leaf <= 1 || leader === undefined || leader <= 1)
+    // Guard against reparenting to a user subreaper (e.g. systemd --user):
+    // only track and signal leader when it is a direct child of this process.
+    const leafStat = procStat(leaf);
+    const leader =
+      leafStat !== undefined &&
+      leafStat.parent > 1 &&
+      procStat(leafStat.parent)?.parent === process.pid
+        ? leafStat.parent
+        : undefined;
+    if (leader !== undefined) trackedPids.add(leader);
+    if (!Number.isInteger(leaf) || leaf <= 1 || leader === undefined)
       throw new Error("Native deadline fixture recorded invalid PIDs.");
     if ((await pending) !== undefined) throw new Error("Native deadline must return undefined.");
     await waitGone([leaf, leader], "Native deadline left process group member alive");
@@ -203,11 +215,14 @@ else if (mode === "observer-fds") {
       5000,
       true,
     );
+    const exitLeaf = existsSync(exitReady)
+      ? Number(readFileSync(exitReady, "utf8").trim())
+      : undefined;
+    if (exitLeaf !== undefined && Number.isInteger(exitLeaf) && exitLeaf > 1)
+      trackedPids.add(exitLeaf);
     if (exitResult !== undefined) throw new Error("Native nonzero exit must return undefined.");
-    if (!existsSync(exitReady))
+    if (exitLeaf === undefined)
       throw new Error("Native nonzero exit fixture did not publish grandchild PID.");
-    const exitLeaf = Number(readFileSync(exitReady, "utf8").trim());
-    if (Number.isInteger(exitLeaf) && exitLeaf > 1) trackedPids.add(exitLeaf);
     if (!Number.isInteger(exitLeaf) || exitLeaf <= 1)
       throw new Error("Native nonzero exit fixture recorded invalid PID.");
     await waitGone([exitLeaf], "Native nonzero leader exit left grandchild alive");

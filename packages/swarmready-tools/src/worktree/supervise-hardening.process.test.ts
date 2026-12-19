@@ -144,9 +144,12 @@ void test("WL-git-removal-failed remove-failed exits 1 without --json", () => {
 
 function stat(pid: number) {
   try {
-    const fields = fs.readFileSync("/proc/" + String(pid) + "/stat", "utf8").split(" ");
-    if (fields[2] !== "Z" && fields[2] !== "X")
-      return { parent: Number(fields[3]), group: Number(fields[4]) };
+    const raw = fs.readFileSync("/proc/" + String(pid) + "/stat", "utf8");
+    const end = raw.lastIndexOf(") ");
+    if (end === -1) return undefined;
+    const fields = raw.slice(end + 2).split(" ");
+    if (fields[0] !== "Z" && fields[0] !== "X")
+      return { parent: Number(fields[1]), group: Number(fields[2]) };
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     if (code !== "ENOENT" && code !== "ESRCH") throw error;
@@ -368,13 +371,19 @@ void test(
     const pending = superviseProcess(
       shellProgram(),
       ["-c", '"$1" & wait', "test", script],
-      500,
+      1500,
       true,
     );
     await Promise.race([published, pending]);
     const leaf = Number(fs.readFileSync(ready, "utf8"));
     assert.ok(Number.isInteger(leaf) && leaf > 1);
-    const leader = stat(leaf)?.parent;
+    const leafStat = stat(leaf);
+    const leader =
+      leafStat !== undefined &&
+      leafStat.parent > 1 &&
+      stat(leafStat.parent)?.parent === process.pid
+        ? leafStat.parent
+        : undefined;
     assert.ok(leader !== undefined && leader > 1);
     const pids = [leaf, leader];
     t.after(() => {
