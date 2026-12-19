@@ -4,13 +4,12 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readdirSync,
   readFileSync,
   readlinkSync,
   readSync,
   type BigIntStats,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { shellQuote } from "../shared/output.ts";
 import { discoverGit, type GitInspection } from "./git.ts";
@@ -23,8 +22,10 @@ import {
 } from "./setup-config.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const linuxCloseOnExec = process.platform === "linux" ? closeOnExec : 0;
 const controlChars = /[\p{Cc}]/u;
 const maxSymlinkHops = 40;
+const maxIndexBufferBytes = 16 * 1024 * 1024;
 const tmpFilesystems = new Set(["tmpfs", "ramfs"]);
 
 export type SetupPreflightReason =
@@ -179,7 +180,7 @@ function findMountType(mountinfo: string, mntId: string): string | undefined {
     const parts = line.split(" ");
     if (parts[0] !== mntId) continue;
     const dash = parts.indexOf("-", 6);
-    if (dash < 6 || parts.length !== dash + 4) return undefined;
+    if (dash < 6 || parts.length < dash + 4) return undefined;
     return parts[dash + 1];
   }
   return undefined;
@@ -188,6 +189,7 @@ function findMountType(mountinfo: string, mntId: string): string | undefined {
 function verifyDirectoryFd(
   dir: string,
   readFdPath?: (fd: number) => string,
+  platform: NodeJS.Platform = process.platform,
 ):
   | {
       readonly ok: true;
@@ -199,10 +201,7 @@ function verifyDirectoryFd(
   let fd: number;
   try {
     const flags =
-      constants.O_RDONLY |
-      constants.O_DIRECTORY |
-      constants.O_NOFOLLOW |
-      (process.platform === "linux" ? closeOnExec : 0);
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | linuxCloseOnExec;
     fd = openSync(dir, flags);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "unknown";
@@ -221,7 +220,7 @@ function verifyDirectoryFd(
       return { ok: false, detail: "directory changed during verification" };
     }
     let canonical = dir;
-    if (process.platform === "linux" || readFdPath !== undefined) {
+    if (platform === "linux" || readFdPath !== undefined) {
       try {
         canonical = (readFdPath ?? ((id) => readlinkSync("/proc/self/fd/" + String(id))))(fd);
       } catch {
@@ -245,41 +244,50 @@ function verifyDirectoryFd(
   }
 }
 
-interface FirstWorktreeEntry {
+interface WorktreeRegistration {
   readonly path: string;
   readonly bare: boolean;
 }
 
-function parseFirstWorktree(raw: Buffer): FirstWorktreeEntry | undefined {
+function parseWorktreeRegistrations(raw: Buffer): WorktreeRegistration[] | undefined {
   let decoded: string;
   try {
     decoded = utf8.decode(raw);
   } catch {
     return undefined;
   }
-  const fields = decoded.split("\0");
-  let firstPath: string | undefined;
+  const entries: WorktreeRegistration[] = [];
+  let currentPath: string | undefined;
   let bare = false;
-  for (const field of fields) {
+  for (const field of decoded.split("\0")) {
     if (field === "") {
-      if (firstPath !== undefined) return { path: firstPath, bare };
+      if (currentPath !== undefined) {
+        entries.push({ path: currentPath, bare });
+        currentPath = undefined;
+        bare = false;
+      }
       continue;
     }
-    if (firstPath === undefined) {
+    if (currentPath === undefined) {
       if (field.startsWith("worktree ")) {
-        firstPath = field.slice("worktree ".length);
+        currentPath = field.slice("worktree ".length);
       }
       continue;
     }
     if (field === "bare") bare = true;
   }
-  return firstPath === undefined ? undefined : { path: firstPath, bare };
+  if (currentPath !== undefined) {
+    entries.push({ path: currentPath, bare });
+  }
+  return entries.length === 0 ? undefined : entries;
 }
 
-function checkTmpMount(
-  fd: number,
-  options: SetupPreflightOptions,
-): { readonly ok: true } | { readonly ok: false; readonly fsType: string } {
+type TmpMountResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: "setup-target-tmp"; readonly fsType: string }
+  | { readonly ok: false; readonly reason: "setup-target-invalid"; readonly detail: string };
+
+function checkTmpMount(fd: number, options: SetupPreflightOptions): TmpMountResult {
   const platform = options.platform ?? process.platform;
   if (
     platform !== "linux" &&
@@ -294,20 +302,43 @@ function checkTmpMount(
       options.readFdinfo ?? ((id) => readFileSync("/proc/self/fdinfo/" + String(id), "latin1"))
     )(fd);
     mntId = /^mnt_id:\s+(\d+)$/mu.exec(fdinfo)?.[1];
-  } catch {
-    return { ok: true };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown";
+    return {
+      ok: false,
+      reason: "setup-target-invalid",
+      detail: "cannot read /proc/self/fdinfo to verify target mount (" + code + ")",
+    };
   }
-  if (mntId === undefined) return { ok: true };
+  if (mntId === undefined) {
+    return {
+      ok: false,
+      reason: "setup-target-invalid",
+      detail: "missing mnt_id in /proc/self/fdinfo; cannot verify target mount",
+    };
+  }
   let fsType: string | undefined;
   try {
     const table = (
       options.readMountinfo ?? (() => readFileSync("/proc/self/mountinfo", "latin1"))
     )();
     fsType = findMountType(table, mntId);
-  } catch {
-    return { ok: true };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown";
+    return {
+      ok: false,
+      reason: "setup-target-invalid",
+      detail: "cannot read /proc/self/mountinfo to verify target mount (" + code + ")",
+    };
   }
-  if (fsType !== undefined && tmpFilesystems.has(fsType)) return { ok: false, fsType };
+  if (fsType === undefined || fsType === "") {
+    return {
+      ok: false,
+      reason: "setup-target-invalid",
+      detail: "cannot determine filesystem type for mnt_id " + mntId + " in /proc/self/mountinfo",
+    };
+  }
+  if (tmpFilesystems.has(fsType)) return { ok: false, reason: "setup-target-tmp", fsType };
   return { ok: true };
 }
 
@@ -324,6 +355,8 @@ function resolveInsidePrimary(
   canonicalPrimary: string,
   relPath: string,
   expectedKind: "file" | "dir",
+  readFdPath?: (fd: number) => string,
+  platform: NodeJS.Platform = process.platform,
 ): InsideResolveResult {
   let cur = canonicalPrimary;
   const queue = relPath.split("/");
@@ -392,7 +425,7 @@ function resolveInsidePrimary(
     try {
       fd = openSync(
         cur,
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | linuxCloseOnExec,
       );
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? "unknown";
@@ -424,7 +457,7 @@ function resolveInsidePrimary(
       }
     }
   }
-  const dirCheck = verifyDirectoryFd(cur);
+  const dirCheck = verifyDirectoryFd(cur, readFdPath, platform);
   if (!dirCheck.ok)
     return { status: "error", detail: "source directory invalid: " + dirCheck.detail };
   try {
@@ -435,29 +468,290 @@ function resolveInsidePrimary(
   return { status: "ok", canonical: dirCheck.canonical, isSymlink: sawSymlink };
 }
 
-function commonIndexHasEntries(commonDir: string): boolean {
+function readSmallRegularFile(filePath: string, maxBytes: number): Buffer | undefined {
+  let fd: number;
+  try {
+    fd = openSync(
+      filePath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | linuxCloseOnExec,
+    );
+  } catch {
+    return undefined;
+  }
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    const listed = lstatSync(filePath, { bigint: true });
+    if (
+      !opened.isFile() ||
+      !listed.isFile() ||
+      opened.dev !== listed.dev ||
+      opened.ino !== listed.ino ||
+      opened.size > BigInt(maxBytes)
+    ) {
+      return undefined;
+    }
+    const buf = Buffer.alloc(Number(opened.size) + 1);
+    let len = 0;
+    for (;;) {
+      const n = readSync(fd, buf, len, buf.length - len, null);
+      if (n === 0) break;
+      len += n;
+      if (len > maxBytes) return undefined;
+    }
+    return buf.subarray(0, len);
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // Ignore close errors during read cleanup.
+    }
+  }
+}
+
+function isOwnLinkedWorktree(
+  canonicalTarget: string,
+  canonicalPrimary: string,
+  readFdPath?: (fd: number) => string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const targetDotGit = join(canonicalTarget, ".git");
+  const rawDotGit = readSmallRegularFile(targetDotGit, 4096);
+  if (rawDotGit === undefined) return false;
+  let dotGitText: string;
+  try {
+    dotGitText = utf8.decode(rawDotGit);
+  } catch {
+    return false;
+  }
+  const match = /^gitdir: (.+)\r?\n?$/u.exec(dotGitText);
+  if (match === null) return false;
+  const rawAdminPath = match[1] as string;
+  const resolvedAdmin = isAbsolute(rawAdminPath)
+    ? normalizeDirPath(rawAdminPath)
+    : normalizeDirPath(resolve(canonicalTarget, rawAdminPath));
+  if (!isValidAbsPath(resolvedAdmin)) return false;
+  const adminCanon = canonicalizePath(resolvedAdmin);
+  if (!adminCanon.ok) return false;
+  if (adminCanon.canonical === join(canonicalPrimary, ".git")) return false;
+  if (basename(dirname(adminCanon.canonical)) !== "worktrees") return false;
+  const adminCheck = verifyDirectoryFd(adminCanon.canonical, readFdPath, platform);
+  if (!adminCheck.ok) return false;
+  const canonicalAdmin = adminCheck.canonical;
+  try {
+    closeSync(adminCheck.fd);
+  } catch {
+    // Ignore close errors.
+  }
+  const backRaw = readSmallRegularFile(join(canonicalAdmin, "gitdir"), 4096);
+  if (backRaw === undefined) return false;
+  let backText: string;
+  try {
+    backText = utf8.decode(backRaw).replace(/\r?\n$/u, "");
+  } catch {
+    return false;
+  }
+  if (backText === "" || backText.includes("\0") || controlChars.test(backText)) return false;
+  const backResolved = isAbsolute(backText)
+    ? normalizeDirPath(backText)
+    : normalizeDirPath(resolve(canonicalAdmin, backText));
+  const backCanon = canonicalizePath(backResolved);
+  return backCanon.ok && backCanon.canonical === targetDotGit;
+}
+
+function indexHashLength(commonDir: string): 20 | 32 {
+  const rawConfig = readSmallRegularFile(join(commonDir, "config"), 65536);
+  if (rawConfig === undefined) return 20;
+  const text = rawConfig.toString("latin1");
+  let inExtensions = false;
+  for (const line of text.split(/\r?\n/u)) {
+    const section = /^\s*\[([^\]]+)\]\s*$/u.exec(line);
+    if (section !== null) {
+      inExtensions = (section[1] as string).trim().toLowerCase() === "extensions";
+      continue;
+    }
+    if (inExtensions && /^\s*objectformat\s*=\s*sha256\s*(?:[#;].*)?$/iu.test(line)) {
+      return 32;
+    }
+  }
+  return 20;
+}
+
+function isSafeIndexPath(name: Buffer): boolean {
+  if (name.length === 0 || name[0] === 0x2f || name.includes(0x00)) return false;
+  let start = 0;
+  while (start <= name.length) {
+    let end = name.indexOf(0x2f, start);
+    if (end < 0) end = name.length;
+    if (end - start === 2 && name[start] === 0x2e && name[start + 1] === 0x2e) return false;
+    if (end === name.length) break;
+    start = end + 1;
+  }
+  return true;
+}
+
+function indexEntryExistsInPrimary(primaryBuf: Buffer, slashBuf: Buffer, name: Buffer): boolean {
+  if (!isSafeIndexPath(name)) return false;
+  try {
+    lstatSync(Buffer.concat([primaryBuf, slashBuf, name]), { bigint: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+type IndexPresenceStatus = "no-entries" | "has-tracked-file" | "all-missing" | "error";
+
+// Verify read-only (zero writes, zero subprocesses) that at least one tracked
+// entry in commonDir/index exists in canonicalPrimary. Catches a
+// --separate-git-dir named ".git" even when its holder directory is non-empty.
+function verifyPrimaryMatchesCommonIndex(
+  commonDir: string,
+  canonicalPrimary: string,
+): IndexPresenceStatus {
+  const hashLen = indexHashLength(commonDir);
   let fd: number;
   try {
     fd = openSync(
       join(commonDir, "index"),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | linuxCloseOnExec,
     );
-  } catch {
-    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? "no-entries" : "error";
   }
   try {
     const st = fstatSync(fd, { bigint: true });
-    if (!st.isFile() || st.size < 12n) return false;
+    if (!st.isFile()) return "error";
+    if (st.size === 0n) return "no-entries";
+    if (st.size < 12n) return "error";
+
     const header = Buffer.alloc(12);
-    const n = readSync(fd, header, 0, 12, 0);
-    if (n < 12) return false;
+    let headerRead = 0;
+    while (headerRead < 12) {
+      const n = readSync(fd, header, headerRead, 12 - headerRead, null);
+      if (n === 0) return "error";
+      headerRead += n;
+    }
     if (header[0] !== 0x44 || header[1] !== 0x49 || header[2] !== 0x52 || header[3] !== 0x43)
-      return false;
+      return "error";
     const version = header.readUInt32BE(4);
-    if (version !== 2 && version !== 3 && version !== 4) return false;
-    return header.readUInt32BE(8) > 0;
+    if (version !== 2 && version !== 3 && version !== 4) return "error";
+    const entryCount = header.readUInt32BE(8);
+    if (entryCount === 0) return "no-entries";
+
+    let buf = Buffer.alloc(65536);
+    let pos = 0;
+    let end = 0;
+    let eof = false;
+
+    const ensure = (needed: number): boolean => {
+      if (end - pos >= needed) return true;
+      if (eof) return false;
+      const available = end - pos;
+      if (pos > 0) {
+        buf.copy(buf, 0, pos, end);
+        pos = 0;
+        end = available;
+      }
+      if (needed > buf.length) {
+        if (needed > maxIndexBufferBytes) return false;
+        const grown = Buffer.alloc(Math.min(maxIndexBufferBytes, Math.max(needed, buf.length * 2)));
+        buf.copy(grown, 0, 0, end);
+        buf = grown;
+      }
+      while (end - pos < needed) {
+        const space = buf.length - end;
+        if (space === 0) return false;
+        const n = readSync(fd, buf, end, space, null);
+        if (n === 0) {
+          eof = true;
+          return end - pos >= needed;
+        }
+        end += n;
+      }
+      return true;
+    };
+
+    const readUntilNul = (): Buffer | undefined => {
+      let searchFrom = pos;
+      for (;;) {
+        const nul = buf.indexOf(0x00, searchFrom);
+        if (nul >= 0 && nul < end) {
+          const slice = Buffer.from(buf.subarray(pos, nul));
+          pos = nul + 1;
+          return slice;
+        }
+        searchFrom = end;
+        if (eof) return undefined;
+        const currentLen = end - pos;
+        if (!ensure(currentLen + 1)) return undefined;
+      }
+    };
+
+    const primaryBuf = Buffer.from(canonicalPrimary, "utf8");
+    const slashBuf = Buffer.from("/", "utf8");
+    const fixedLen = 40 + hashLen + 2;
+    let prevName: Buffer = Buffer.alloc(0);
+
+    for (let i = 0; i < entryCount; i++) {
+      if (!ensure(fixedLen)) return "error";
+      const flags = buf.readUInt16BE(pos + 40 + hashLen);
+      const extended = (version === 3 || version === 4) && (flags & 0x4000) !== 0;
+      const headerBytes = fixedLen + (extended ? 2 : 0);
+      if (extended && !ensure(headerBytes)) return "error";
+      pos += headerBytes;
+
+      let nameBuf: Buffer;
+      if (version === 2 || version === 3) {
+        const nameLen = flags & 0x0fff;
+        let actualNameLen: number;
+        if (nameLen < 0x0fff) {
+          if (!ensure(nameLen + 1)) return "error";
+          nameBuf = Buffer.from(buf.subarray(pos, pos + nameLen));
+          pos += nameLen;
+          actualNameLen = nameLen;
+        } else {
+          const scanned = readUntilNul();
+          if (scanned === undefined) return "error";
+          nameBuf = scanned;
+          actualNameLen = scanned.length;
+          pos -= 1; // Include the NUL terminator in padding calculation below.
+        }
+        const entryBodyLen = headerBytes + actualNameLen;
+        const totalEntryLen = ((entryBodyLen >> 3) + 1) << 3;
+        let remainingPad = totalEntryLen - entryBodyLen;
+        while (remainingPad > 0) {
+          const chunk = Math.min(remainingPad, 65536);
+          if (!ensure(chunk)) return "error";
+          pos += chunk;
+          remainingPad -= chunk;
+        }
+      } else {
+        if (!ensure(1)) return "error";
+        let c = buf[pos++] as number;
+        let stripLen = c & 0x7f;
+        while ((c & 0x80) !== 0) {
+          if (!ensure(1)) return "error";
+          c = buf[pos++] as number;
+          stripLen = (stripLen + 1) * 128 + (c & 0x7f);
+          if (!Number.isSafeInteger(stripLen)) return "error";
+        }
+        if (stripLen > prevName.length) return "error";
+        const suffix = readUntilNul();
+        if (suffix === undefined) return "error";
+        nameBuf = Buffer.concat([prevName.subarray(0, prevName.length - stripLen), suffix]);
+        prevName = nameBuf;
+      }
+
+      if (indexEntryExistsInPrimary(primaryBuf, slashBuf, nameBuf)) {
+        return "has-tracked-file";
+      }
+    }
+    return "all-missing";
   } catch {
-    return false;
+    return "error";
   } finally {
     try {
       closeSync(fd);
@@ -518,7 +812,8 @@ export async function preflightSetup(
     );
   }
 
-  const targetDir = verifyDirectoryFd(targetCanon.canonical, options.readFdPath);
+  const platform = options.platform ?? process.platform;
+  const targetDir = verifyDirectoryFd(targetCanon.canonical, options.readFdPath, platform);
   if (!targetDir.ok) {
     return fail(
       "setup-target-invalid",
@@ -543,14 +838,28 @@ export async function preflightSetup(
       }
       const mountCheck = checkTmpMount(targetDir.fd, options);
       if (!mountCheck.ok) {
+        if (mountCheck.reason === "setup-target-tmp") {
+          return fail(
+            "setup-target-tmp",
+            "Target worktree path " +
+              canonicalTarget +
+              " is on " +
+              mountCheck.fsType +
+              " which is forbidden for worktrees.",
+            "Move the worktree to a local persistent filesystem outside tmpfs and re-run " +
+              repair +
+              ".",
+            { path: canonicalTarget },
+          );
+        }
         return fail(
-          "setup-target-tmp",
+          "setup-target-invalid",
           "Target worktree path " +
             canonicalTarget +
-            " is on " +
-            mountCheck.fsType +
-            " which is forbidden for worktrees.",
-          "Move the worktree to a local persistent filesystem outside tmpfs and re-run " +
+            " mount check failed: " +
+            mountCheck.detail +
+            ".",
+          "Ensure /proc/self/fdinfo and /proc/self/mountinfo are readable on a persistent local filesystem and re-run " +
             repair +
             ".",
           { path: canonicalTarget },
@@ -592,7 +901,7 @@ export async function preflightSetup(
         { path: explicitSource },
       );
     }
-    const sourceDir = verifyDirectoryFd(sourceCanon.canonical, options.readFdPath);
+    const sourceDir = verifyDirectoryFd(sourceCanon.canonical, options.readFdPath, platform);
     if (!sourceDir.ok) {
       return fail(
         "setup-source-invalid",
@@ -660,7 +969,7 @@ export async function preflightSetup(
         { path: commonDirStr },
       );
     }
-    const commonDirCheck = verifyDirectoryFd(commonCanon.canonical, options.readFdPath);
+    const commonDirCheck = verifyDirectoryFd(commonCanon.canonical, options.readFdPath, platform);
     if (!commonDirCheck.ok) {
       return fail(
         "setup-source-invalid",
@@ -677,8 +986,8 @@ export async function preflightSetup(
       // Ignore close errors.
     }
 
-    const first = parseFirstWorktree(registrationsRaw);
-    if (first === undefined) {
+    const registrations = parseWorktreeRegistrations(registrationsRaw);
+    if (registrations === undefined) {
       return fail(
         "setup-source-invalid",
         "Cannot determine primary checkout from Git worktree list.",
@@ -686,6 +995,7 @@ export async function preflightSetup(
         { path: canonicalCommonDir },
       );
     }
+    const first = registrations[0] as WorktreeRegistration;
     if (first.bare) {
       return fail(
         "setup-source-invalid",
@@ -718,7 +1028,7 @@ export async function preflightSetup(
       );
     }
 
-    const primaryCheck = verifyDirectoryFd(candidatePrimary, options.readFdPath);
+    const primaryCheck = verifyDirectoryFd(candidatePrimary, options.readFdPath, platform);
     if (!primaryCheck.ok) {
       return fail(
         "setup-source-invalid",
@@ -738,7 +1048,11 @@ export async function preflightSetup(
       // Ignore close errors.
     }
 
-    const dotGitCheck = verifyDirectoryFd(join(canonicalPrimary, ".git"), options.readFdPath);
+    const dotGitCheck = verifyDirectoryFd(
+      join(canonicalPrimary, ".git"),
+      options.readFdPath,
+      platform,
+    );
     if (!dotGitCheck.ok) {
       return fail(
         "setup-source-invalid",
@@ -764,27 +1078,94 @@ export async function preflightSetup(
         { path: canonicalPrimary },
       );
     }
-    let onlyDotGit = false;
-    try {
-      onlyDotGit = readdirSync(canonicalPrimary).every((entry) => entry === ".git");
-    } catch {
-      return fail(
-        "setup-source-invalid",
-        "Cannot list derived primary checkout " + canonicalPrimary + ".",
-        explicitSourceNext,
-        { path: canonicalPrimary },
-      );
-    }
     // Git reports the parent of a --separate-git-dir named ".git" as the main
-    // worktree even though that holder directory has no checked-out files.
-    if (onlyDotGit && commonIndexHasEntries(canonicalCommonDir)) {
+    // worktree even though that holder directory has no tracked checkout files.
+    const indexCheck = verifyPrimaryMatchesCommonIndex(canonicalCommonDir, canonicalPrimary);
+    if (indexCheck === "all-missing") {
       return fail(
         "setup-source-invalid",
         "Parent of Git common directory " +
           canonicalCommonDir +
-          " has no checkout files (possible --separate-git-dir); pass --source explicitly.",
+          " has no tracked checkout files (possible --separate-git-dir); pass --source explicitly.",
         explicitSourceNext,
         { path: canonicalCommonDir },
+      );
+    }
+    if (indexCheck === "error") {
+      return fail(
+        "setup-source-invalid",
+        "Cannot verify Git index entries against derived primary checkout " +
+          canonicalPrimary +
+          "; pass --source explicitly.",
+        explicitSourceNext,
+        { path: canonicalCommonDir },
+      );
+    }
+    if (canonicalTarget === canonicalPrimary) {
+      return fail(
+        "setup-target-is-primary",
+        "Target worktree " +
+          canonicalTarget +
+          " is the primary checkout; refusing copy, merge, and resource setup.",
+        repair,
+        { path: canonicalTarget },
+      );
+    }
+    if (insideRoot(canonicalPrimary, canonicalTarget)) {
+      return fail(
+        "setup-target-invalid",
+        "Target worktree " +
+          canonicalTarget +
+          " is an ancestor of primary checkout " +
+          canonicalPrimary +
+          ".",
+        repair,
+        { path: canonicalTarget },
+      );
+    }
+    const linkedRoots: string[] = [];
+    for (let i = 1; i < registrations.length; i++) {
+      const entry = registrations[i] as WorktreeRegistration;
+      const entryCanon = canonicalizePath(entry.path);
+      if (entryCanon.ok && entryCanon.canonical !== canonicalPrimary) {
+        linkedRoots.push(entryCanon.canonical);
+      }
+    }
+    if (!linkedRoots.includes(canonicalTarget)) {
+      if (insideRoot(canonicalTarget, canonicalPrimary)) {
+        return fail(
+          "setup-target-is-primary",
+          "Target worktree " +
+            canonicalTarget +
+            " is inside primary checkout " +
+            canonicalPrimary +
+            " and is not a registered linked worktree root.",
+          repair,
+          { path: canonicalTarget },
+        );
+      }
+      const enclosingRoot = linkedRoots.find((root) => insideRoot(canonicalTarget, root));
+      if (enclosingRoot !== undefined) {
+        return fail(
+          "setup-target-invalid",
+          "Target worktree " +
+            canonicalTarget +
+            " is nested inside linked worktree root " +
+            enclosingRoot +
+            "; pass the exact registered worktree root.",
+          config.commands.setup + " --target " + shellQuote(sanitizeDiagnostic(enclosingRoot)),
+          { path: canonicalTarget },
+        );
+      }
+      return fail(
+        "setup-target-invalid",
+        "Target worktree " +
+          canonicalTarget +
+          " is not a registered linked worktree root for " +
+          canonicalPrimary +
+          ".",
+        repair,
+        { path: canonicalTarget },
       );
     }
     sourceMode = "common-dir";
@@ -799,6 +1180,35 @@ export async function preflightSetup(
       repair,
       { path: canonicalTarget },
     );
+  }
+  if (sourceMode === "explicit") {
+    if (insideRoot(canonicalPrimary, canonicalTarget)) {
+      return fail(
+        "setup-target-invalid",
+        "Target worktree " +
+          canonicalTarget +
+          " is an ancestor of primary checkout " +
+          canonicalPrimary +
+          ".",
+        repair,
+        { path: canonicalTarget },
+      );
+    }
+    if (
+      insideRoot(canonicalTarget, canonicalPrimary) &&
+      !isOwnLinkedWorktree(canonicalTarget, canonicalPrimary, options.readFdPath, platform)
+    ) {
+      return fail(
+        "setup-target-is-primary",
+        "Target worktree " +
+          canonicalTarget +
+          " is inside primary checkout " +
+          canonicalPrimary +
+          " and is not its own linked worktree.",
+        repair,
+        { path: canonicalTarget },
+      );
+    }
   }
 
   const requiredSources: VerifiedSource[] = [];
@@ -827,7 +1237,13 @@ export async function preflightSetup(
             { stepId: step.id, path: relPath },
           );
         }
-        const resolved = resolveInsidePrimary(canonicalPrimary, relPath, "file");
+        const resolved = resolveInsidePrimary(
+          canonicalPrimary,
+          relPath,
+          "file",
+          options.readFdPath,
+          platform,
+        );
         if (resolved.status === "escape") {
           return fail(
             "setup-symlink-escape",
@@ -926,7 +1342,13 @@ export async function preflightSetup(
       }
     }
 
-    const resolvedDir = resolveInsidePrimary(canonicalPrimary, step.sourceDir, "dir");
+    const resolvedDir = resolveInsidePrimary(
+      canonicalPrimary,
+      step.sourceDir,
+      "dir",
+      options.readFdPath,
+      platform,
+    );
     if (resolvedDir.status === "escape") {
       return fail(
         "setup-symlink-escape",

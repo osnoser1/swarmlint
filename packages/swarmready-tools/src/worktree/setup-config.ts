@@ -19,6 +19,7 @@ export const setupConfigVersion = 1 as const;
 export const setupConfigMaxBytes = 65536;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const linuxCloseOnExec = process.platform === "linux" ? closeOnExec : 0;
 
 export type ExistingPolicy = "preserve" | "overwrite";
 export type MissingPolicy = "fail" | "skip";
@@ -298,7 +299,8 @@ function requireNonNegativeInt(value: unknown, where: string): number {
 }
 
 export function validateSafeRelativePath(path: string, allowDot = false): boolean {
-  if (path === "" || path.includes("\0") || controlChars.test(path)) return false;
+  if (path === "" || path.includes("\0") || path.includes("\\") || controlChars.test(path))
+    return false;
   if (allowDot && path === ".") return true;
   if (path.startsWith("/") || path.endsWith("/")) return false;
   const segments = path.split("/");
@@ -355,7 +357,7 @@ export function excludeOverlapsPath(
         if (matches(ex, prefix)) return ex;
       }
     }
-    if (mode === "copy" && !ex.includes("*") && ex.startsWith(relPath + "/")) return ex;
+    if (mode === "copy" && ex.startsWith(relPath + "/")) return ex;
   }
   return undefined;
 }
@@ -623,7 +625,7 @@ function parseStep(
   throw new ValidationError(where + '.kind must be "command", "copy", or "merge".');
 }
 
-function parseProfile(value: unknown, where: string): ProfileConfig {
+function parseProfile(value: unknown, where: string, configProjectId: string): ProfileConfig {
   const obj = checkPlainObject(value, where);
   checkAllowedKeys(obj, profileKeys, where);
   if (ownProp(obj, "allocate") !== "on-demand")
@@ -631,12 +633,22 @@ function parseProfile(value: unknown, where: string): ProfileConfig {
   const projectId = ownProp(obj, "projectId");
   if (typeof projectId !== "string" || !safeIdPattern.test(projectId))
     throw new ValidationError(where + ".projectId must match /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.");
+  if (projectId !== configProjectId)
+    throw new ValidationError(
+      where +
+        ".projectId (" +
+        projectId +
+        ") must match config.projectId (" +
+        configProjectId +
+        ").",
+    );
   const slotCount = requirePositiveInt(ownProp(obj, "slotCount"), where + ".slotCount");
   const rawPorts = ownProp(obj, "ports");
   if (!Array.isArray(rawPorts) || rawPorts.length === 0)
     throw new ValidationError(where + ".ports must be a non-empty array.");
   const ports: ProfilePortSpec[] = [];
   const seenPortNames = new Set<string>();
+  const portRanges: { name: string; start: number; end: number }[] = [];
   for (let i = 0; i < rawPorts.length; i++) {
     const pWhere = where + ".ports[" + String(i) + "]";
     const pObj = checkPlainObject(rawPorts[i], pWhere);
@@ -648,8 +660,28 @@ function parseProfile(value: unknown, where: string): ProfileConfig {
       throw new ValidationError(pWhere + ".name duplicates port " + name + ".");
     seenPortNames.add(name);
     const base = requirePositiveInt(ownProp(pObj, "base"), pWhere + ".base");
-    if (base > 65535 || base + slotCount - 1 > 65535)
+    const end = base + slotCount - 1;
+    if (base > 65535 || end > 65535)
       throw new ValidationError(pWhere + ".base + slotCount - 1 must not exceed 65535.");
+    for (const prev of portRanges) {
+      if (base <= prev.end && prev.start <= end) {
+        throw new ValidationError(
+          pWhere +
+            ".base range [" +
+            String(base) +
+            ", " +
+            String(end) +
+            "] overlaps port " +
+            prev.name +
+            " range [" +
+            String(prev.start) +
+            ", " +
+            String(prev.end) +
+            "].",
+        );
+      }
+    }
+    portRanges.push({ name, start: base, end });
     ports.push({ name, base });
   }
   const rawReserved = ownProp(obj, "sharedReservedSlots");
@@ -787,7 +819,7 @@ export function parseSetupConfig(
     }
     const rawProfile = ownProp(obj, "profile");
     const profile =
-      rawProfile === undefined ? undefined : parseProfile(rawProfile, "config.profile");
+      rawProfile === undefined ? undefined : parseProfile(rawProfile, "config.profile", projectId);
     const rawRetire = ownProp(obj, "retire");
     const retire = rawRetire === undefined ? undefined : parseRetire(rawRetire, "config.retire");
     const commands = parseCommands(ownProp(obj, "commands"), "config.commands");
@@ -860,7 +892,7 @@ export function loadSetupConfig(
   try {
     fd = openSync(
       configPath,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | linuxCloseOnExec,
     );
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "unknown";

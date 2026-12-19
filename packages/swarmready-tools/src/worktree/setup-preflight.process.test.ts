@@ -228,6 +228,51 @@ void test("WL-setup-source rejects bare common repo and --separate-git-dir befor
   assert.equal(rSep2.ok, false);
   assert.equal(rSep2.reason, "setup-source-invalid");
   assert.match(rSep2.next, /--source <primary-checkout>/u);
+
+  // B2: Separate git dir literally named ".git" whose holder also contains sibling repo work/
+  const holderNonEmpty = join(dir, "holder-nonempty");
+  mkdirSync(holderNonEmpty);
+  const sepDotGit3 = join(holderNonEmpty, ".git");
+  const sepWork3 = join(holderNonEmpty, "work");
+  const sepWt3 = join(dir, "sep-wt-3");
+  git(["init", "-q", sepWork3, "--separate-git-dir", sepDotGit3]);
+  writeFileSync(join(sepWork3, "tracked.txt"), "hello\n");
+  git(["add", "tracked.txt"], sepWork3);
+  git(["commit", "-qm", "init"], sepWork3);
+  git(["worktree", "add", "-q", "-b", "wt3", sepWt3], sepWork3);
+
+  const rSep3 = await preflightSetup({ config, target: sepWt3 });
+  assert.equal(rSep3.ok, false);
+  assert.equal(rSep3.reason, "setup-source-invalid");
+  assert.match(rSep3.detail, /separate-git-dir/iu);
+  assert.match(rSep3.next, /--source <primary-checkout>/u);
+
+  // F4 (R11): Reject when derived primary/.git dev/ino does not match common-dir fd
+  const realRepo = join(dir, "real-repo");
+  const fakeRepo = join(dir, "fake-repo");
+  const r11Wt = join(dir, "r11-wt");
+  git(["init", "-q", realRepo]);
+  writeFileSync(join(realRepo, "a.txt"), "1\n");
+  git(["add", "a.txt"], realRepo);
+  git(["commit", "-qm", "init"], realRepo);
+  git(["worktree", "add", "-q", "-b", "r11", r11Wt], realRepo);
+  mkdirSync(join(fakeRepo, ".git"), { recursive: true });
+  const rDotGitMismatch = await preflightSetup({
+    config,
+    target: r11Wt,
+    git: (_cwd, args) => {
+      if (args.includes("--git-common-dir")) return Buffer.from(join(realRepo, ".git") + "\n");
+      return Buffer.from("worktree " + fakeRepo + "\0\0worktree " + r11Wt + "\0\0");
+    },
+    readFdPath: (fd) => {
+      const actual = readlinkSync("/proc/self/fd/" + String(fd));
+      if (actual === join(realRepo, ".git")) return join(fakeRepo, ".git");
+      return actual;
+    },
+  });
+  assert.equal(rDotGitMismatch.ok, false);
+  assert.equal(rDotGitMismatch.reason, "setup-source-invalid");
+  assert.match(rDotGitMismatch.detail, /\.git directory does not match/iu);
 });
 
 void test("WL-setup-primary refuses target equal to primary including via symlink", async (t) => {
@@ -252,6 +297,49 @@ void test("WL-setup-primary refuses target equal to primary including via symlin
   assert.equal(omittedSource.reason, "setup-target-is-primary");
 
   assert.deepEqual(snapshotTree(primary), beforePrimary);
+});
+
+void test("B1 rejects primary subdirs, linked-wt subdirs, and primary ancestors while allowing linked worktrees under primary", async (t) => {
+  const dir = makeTempDir(t, "preflight-b1-");
+  const { primary, target } = createRepoWithWorktree(dir);
+  const config = makeConfig({ steps: [] });
+
+  // Subdirectory inside primary checkout
+  const primarySub = join(primary, "packages", "sub");
+  mkdirSync(primarySub, { recursive: true });
+  const rSubFallback = await preflightSetup({ config, target: primarySub });
+  assert.equal(rSubFallback.ok, false);
+  assert.equal(rSubFallback.reason, "setup-target-is-primary");
+
+  const rSubExplicit = await preflightSetup({ config, source: primary, target: primarySub });
+  assert.equal(rSubExplicit.ok, false);
+  assert.equal(rSubExplicit.reason, "setup-target-is-primary");
+
+  // Subdirectory inside linked worktree
+  const wtSub = join(target, "nested");
+  mkdirSync(wtSub, { recursive: true });
+  const rWtSub = await preflightSetup({ config, target: wtSub });
+  assert.equal(rWtSub.ok, false);
+  assert.equal(rWtSub.reason, "setup-target-invalid");
+  assert.match(rWtSub.detail, new RegExp(target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
+
+  // Ancestor of primary checkout
+  const rAncestorExplicit = await preflightSetup({ config, source: primary, target: dir });
+  assert.equal(rAncestorExplicit.ok, false);
+  assert.equal(rAncestorExplicit.reason, "setup-target-invalid");
+  assert.match(rAncestorExplicit.detail, /ancestor/iu);
+
+  // Legitimate linked worktree inside <primary>/.worktrees/wt-1
+  const nestedWt = join(primary, ".worktrees", "wt-1");
+  mkdirSync(join(primary, ".worktrees"), { recursive: true });
+  git(["worktree", "add", "-q", "-b", "nested-wt", nestedWt], primary);
+  const rNestedFallback = await preflightSetup({ config, target: nestedWt });
+  assert.equal(rNestedFallback.ok, true);
+  assert.equal(rNestedFallback.canonicalTarget, nestedWt);
+
+  const rNestedExplicit = await preflightSetup({ config, source: primary, target: nestedWt });
+  assert.equal(rNestedExplicit.ok, true);
+  assert.equal(rNestedExplicit.canonicalTarget, nestedWt);
 });
 
 void test("WL-setup-required-files fails before any write on missing source or escaping symlink", async (t) => {
@@ -352,6 +440,29 @@ void test("WL-setup-exclusions blocks source symlink resolving to excluded recor
   assert.equal(res.reason, "setup-exclusion-violation");
   assert.match(res.detail, /\.worktree\/records\/lease\.json/u);
   assert.deepEqual(snapshotTree(target), beforeTarget);
+
+  // F4 (R16): merge.sourceDir symlink resolving to excluded directory
+  symlinkSync(join(primary, ".worktree/records"), join(primary, "merge-excl-alias"));
+  const mergeConfig = makeConfig({
+    steps: [
+      {
+        kind: "merge",
+        id: "merge-alias",
+        from: "primary",
+        sourceDir: "merge-excl-alias",
+        targetDir: "out",
+        missing: "fail",
+        fileMode: 0o600,
+        dirMode: 0o700,
+        symlinks: "preserve",
+      },
+    ],
+  });
+  const rMergeExcl = await preflightSetup({ config: mergeConfig, source: primary, target });
+  assert.equal(rMergeExcl.ok, false);
+  assert.equal(rMergeExcl.reason, "setup-exclusion-violation");
+  assert.match(rMergeExcl.detail, /\.worktree\/records/u);
+  assert.deepEqual(snapshotTree(target), beforeTarget);
 });
 
 void test("rejects /tmp and tmpfs worktree targets unless explicitly allowed", async (t) => {
@@ -401,6 +512,68 @@ void test("rejects /tmp and tmpfs worktree targets unless explicitly allowed", a
     readMountinfo: () => "99 1 8:1 / /home rw,relatime - ext4 /dev/sda1 rw\n",
   });
   assert.equal(rExt4.ok, true);
+
+  // B3: fail closed when fdinfo throws or mnt_id is absent in mountinfo on Linux
+  const rFdinfoThrow = await preflightSetup({
+    config,
+    source: primary,
+    target,
+    platform: "linux",
+    readFdinfo: () => {
+      throw new Error("EACCES");
+    },
+  });
+  assert.equal(rFdinfoThrow.ok, false);
+  assert.equal(rFdinfoThrow.reason, "setup-target-invalid");
+  assert.match(rFdinfoThrow.detail, /fdinfo/iu);
+
+  const rMissingMntId = await preflightSetup({
+    config,
+    source: primary,
+    target,
+    platform: "linux",
+    readFdinfo: () => "pos:\t0\nmnt_id:\t999999\n",
+    readMountinfo: () => "1 1 8:1 / / rw - ext4 /dev/sda1 rw\n",
+  });
+  assert.equal(rMissingMntId.ok, false);
+  assert.equal(rMissingMntId.reason, "setup-target-invalid");
+  assert.match(rMissingMntId.detail, /999999/u);
+});
+
+void test("F3 forwards readFdPath and platform into merge sourceDir verification", async (t) => {
+  const dir = makeTempDir(t, "preflight-f3-");
+  const { primary, target } = createRepoWithWorktree(dir);
+  mkdirSync(join(primary, ".state"), { recursive: true });
+  const config = makeConfig({
+    steps: [
+      {
+        kind: "merge",
+        id: "m",
+        from: "primary",
+        sourceDir: ".state",
+        targetDir: ".state",
+        missing: "fail",
+        fileMode: 0o600,
+        dirMode: 0o700,
+        symlinks: "preserve",
+      },
+    ],
+  });
+  let calls = 0;
+  const res = await preflightSetup({
+    config,
+    source: primary,
+    target,
+    platform: "linux",
+    readFdinfo: () => "mnt_id:\t99\n",
+    readMountinfo: () => "99 1 8:1 / /home rw - ext4 /dev/sda1 rw\n",
+    readFdPath: (fd) => {
+      calls++;
+      return readlinkSync("/proc/self/fd/" + String(fd));
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(calls, 3);
 });
 
 void test("loadSetupConfig rejects FIFO config file without hanging", (t) => {

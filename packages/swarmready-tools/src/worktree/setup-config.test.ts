@@ -275,6 +275,31 @@ void test("WL-setup-exclusions rejects overlapping exclude vs copy and merge pat
   assert.equal(matchesExclude("other/file", [".state/records"]), false);
   assert.equal(excludeOverlapsPath(".state", [".state/records"], "merge"), undefined);
   assert.equal(excludeOverlapsPath(".state", [".state/records"], "copy"), ".state/records");
+
+  // F1: glob exclude strictly nested under a copy path
+  assert.equal(
+    excludeOverlapsPath(".worktree", [".worktree/*.lease"], "copy"),
+    ".worktree/*.lease",
+  );
+  const globUnderCopy = siblingAConfig();
+  globUnderCopy.exclude = [".worktree/*.lease"];
+  ((globUnderCopy.steps as Record<string, unknown>[])[1] as Record<string, unknown>).paths = [
+    ".worktree",
+  ];
+  const rGlobUnderCopy = parseSetupConfig(globUnderCopy);
+  assert.equal(rGlobUnderCopy.ok, false);
+  assert.match(rGlobUnderCopy.detail, /overlaps excluded pattern/iu);
+
+  // F4 (R4): glob exclude matching a parent directory prefix of a copy path
+  assert.equal(excludeOverlapsPath("foo.records/lease.json", ["*.records"], "copy"), "*.records");
+  const globPrefixCopy = siblingAConfig();
+  globPrefixCopy.exclude = ["*.records"];
+  ((globPrefixCopy.steps as Record<string, unknown>[])[1] as Record<string, unknown>).paths = [
+    "foo.records/lease.json",
+  ];
+  const rGlobPrefix = parseSetupConfig(globPrefixCopy);
+  assert.equal(rGlobPrefix.ok, false);
+  assert.match(rGlobPrefix.detail, /overlaps excluded pattern/iu);
 });
 
 void test("rejects unknown keys, invalid paths, invalid retry/profile/retire fields, and prototype keys", () => {
@@ -330,6 +355,7 @@ void test("rejects unknown keys, invalid paths, invalid retry/profile/retire fie
     "sub/.git/HEAD",
     "a\0b",
     "a\nb",
+    "a\\b",
   ]) {
     assert.equal(validateSafeRelativePath(badPath), false, JSON.stringify(badPath));
   }
@@ -349,6 +375,40 @@ void test("rejects unknown keys, invalid paths, invalid retry/profile/retire fie
   const badSlot = siblingAConfig();
   (badSlot.profile as Record<string, unknown>).sharedReservedSlots = [800];
   assert.equal(parseSetupConfig(badSlot).ok, false);
+
+  // F2: profile.projectId must match config.projectId
+  const mismatchProject = siblingAConfig();
+  (mismatchProject.profile as Record<string, unknown>).projectId = "other-project";
+  const rMismatch = parseSetupConfig(mismatchProject);
+  assert.equal(rMismatch.ok, false);
+  assert.match(rMismatch.detail, /projectId.*match/iu);
+
+  // F2: profile.ports ranges [base, base + slotCount - 1] must be pairwise disjoint
+  const overlapPorts = siblingAConfig();
+  (overlapPorts.profile as Record<string, unknown>).slotCount = 100;
+  (overlapPorts.profile as Record<string, unknown>).ports = [
+    { name: "app", base: 3000 },
+    { name: "api", base: 3050 },
+  ];
+  const rOverlap = parseSetupConfig(overlapPorts);
+  assert.equal(rOverlap.ok, false);
+  assert.match(rOverlap.detail, /overlap/iu);
+
+  const touchPorts = siblingAConfig();
+  (touchPorts.profile as Record<string, unknown>).slotCount = 100;
+  (touchPorts.profile as Record<string, unknown>).ports = [
+    { name: "app", base: 3000 },
+    { name: "api", base: 3099 },
+  ];
+  assert.equal(parseSetupConfig(touchPorts).ok, false);
+
+  const adjacentPorts = siblingAConfig();
+  (adjacentPorts.profile as Record<string, unknown>).slotCount = 100;
+  (adjacentPorts.profile as Record<string, unknown>).ports = [
+    { name: "app", base: 3000 },
+    { name: "api", base: 3100 },
+  ];
+  assert.equal(parseSetupConfig(adjacentPorts).ok, true);
 
   // Merge mode restrictions
   const badMode = siblingBConfig();
