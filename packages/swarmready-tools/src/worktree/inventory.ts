@@ -4,7 +4,7 @@ import { shellQuote, ToolError } from "../shared/output.ts";
 import type { Options, Context, Failure, Pass, ProcessMountSnapshotter } from "./gate.ts";
 import { gates, gateFiles } from "./gates.generated.ts";
 import { validPolicy, policyRetry } from "./gates/protected-branch.ts";
-import { gitProgram, requireProgram, withGitSelection } from "./git-program.ts";
+import { gitProgram, gitSelectionActive, requireProgram, withGitSelection } from "./git-program.ts";
 import {
   checkoutCeiling,
   discoverGit,
@@ -84,7 +84,16 @@ export async function gateVerdicts(contexts: Context[]): Promise<Map<Context, Ga
     }
     remaining = remaining.filter((c) => !decisions.has(c));
   }
-  for (const context of remaining) decisions.set(context, { verdict: "pass" });
+  const selectionActive = gitSelectionActive();
+  for (const context of remaining) {
+    if (!selectionActive)
+      decisions.set(context, {
+        verdict: "keep",
+        reason: "inspection-incomplete",
+        next: hasUserinfo(context.retry) ? "swarmready help worktree" : context.retry,
+      });
+    else decisions.set(context, { verdict: "pass" });
+  }
   return decisions;
 }
 

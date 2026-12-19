@@ -504,13 +504,14 @@ for (const [name, source, file = probe] of [
   });
 }
 
-void test("#586 allows scanTool in scanners and superviseMutator in release/retire", () => {
+void test("#586 allows scanTool in scanners and superviseMutator in release/remove/retire", () => {
   assert.deepEqual(
     checkProgramImports(
       new Map([
         ["worktree/linux-process.ts", 'import { scanTool } from "./git.ts";'],
         ["worktree/observation.ts", 'import { scanTool } from "./git.ts";'],
         ["worktree/release.ts", 'import { superviseMutator } from "./git.ts";'],
+        ["worktree/remove.ts", 'import { superviseMutator } from "./git.ts";'],
         ["worktree/retire.ts", 'import { superviseMutator } from "./git.ts";'],
       ]),
     ),
