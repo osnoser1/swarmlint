@@ -302,6 +302,41 @@ void test("other resolver-issued programs outlive the pass", async () => {
   assert.match(programPath(tool), /\/env$/u);
 });
 
+void test("gateVerdicts fails closed outside an active Git selection even with a custom runner (#424)", async (t) => {
+  const f = fixture(t);
+  const { context } = await capture(t, f);
+  const head = execFileSync("git", ["-C", f.repo, "rev-parse", "HEAD"], { env }).toString().trim();
+  const admin = realpathSync(
+    execFileSync("git", ["-C", f.topic, "rev-parse", "--absolute-git-dir"], { env })
+      .toString()
+      .trim(),
+  );
+  // Synthetic Context with a custom runner that never calls inspectGit so both
+  // isolated gates (identity + edits) would return undefined without a Git pass.
+  const synthetic: Context = {
+    ...context,
+    program: undefined,
+    git: (_cwd, args) => {
+      if (args[0] === "rev-parse")
+        return Buffer.from(
+          [f.topic, admin, context.common, head, "refs/heads/topic", ""].join("\n"),
+        );
+      if (args[0] === "config") return Buffer.from("");
+      if (args[0] === "status" || args[0] === "diff-files" || args[0] === "diff-index")
+        return Buffer.from("");
+      if (args[0] === "ls-files") return Buffer.from("");
+      return Buffer.from("");
+    },
+  };
+  // Outside withGitSelection, gateVerdicts must NEVER return { verdict: "pass" }.
+  assert.deepEqual((await gateVerdicts([synthetic])).get(synthetic), kept(synthetic));
+  // Inside withGitSelection, the same synthetic Context passes.
+  const inside = await withGitSelection(async () =>
+    (await gateVerdicts([synthetic])).get(synthetic),
+  );
+  assert.deepEqual(inside, { verdict: "pass" });
+});
+
 void test("a healthy repository keeps its inventory rows", async (t) => {
   const f = fixture(t);
   const head = execFileSync("git", ["-C", f.repo, "rev-parse", "HEAD"], { env }).toString().trim();

@@ -1,5 +1,13 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 import { readOptional } from "../shared/files.ts";
@@ -98,6 +106,20 @@ export type RemoteLookup = (cwd: string, args: string[], timeout: number) => Pro
 export type DiscoveryQuery = "registrations" | "common-dir";
 
 export const pinnedGitSettings: readonly string[] = [...settings, ...checkoutSettings];
+
+// Exact pinned environment entries emitted by pinnedGitEnvironment() (without ceiling).
+export const pinnedGitEnvDefaults: Readonly<Record<string, string>> = {
+  XDG_CONFIG_HOME: "/dev/null",
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  LC_ALL: "C",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: "/dev/null",
+  ...promptless,
+};
 
 export function pinnedGitEnvironment(ceiling?: string): NodeJS.ProcessEnv {
   return environment(false, ceiling);
@@ -269,7 +291,7 @@ function killGroups() {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
       console.error(
-        "Process group " + pid + " survived (" + code + "). Stop it with: kill -KILL -- -" + pid,
+        "Process group " + pid + " survived (" + code + "). Stop it with: kill -s KILL -- -" + pid,
       );
     }
   }
@@ -1327,6 +1349,7 @@ export interface MutatorOptions {
   readonly lockFds?: readonly number[];
   readonly timeoutMs: number;
   readonly groupAlive?: (pgid: number) => boolean;
+  readonly graceMs?: number;
 }
 
 export interface MutatorResult {
@@ -1338,13 +1361,120 @@ export interface MutatorResult {
   readonly stderrTail: string;
 }
 
-function groupHasLiveMembers(pgid: number): boolean {
+export interface GroupProbeDeps {
+  readonly kill?: (pid: number, signal: 0) => boolean;
+  readonly readdir?: (path: string) => string[];
+  readonly readFile?: (path: string, encoding: "latin1") => string;
+  readonly readMountinfo?: () => string;
+  readonly platform?: NodeJS.Platform;
+}
+
+function parseProcStatStateAndPgrp(raw: string): { state: string; pgrp: number } | undefined {
+  const closeParen = raw.lastIndexOf(")");
+  if (closeParen < 0) return undefined;
+  const rest = raw.slice(closeParen + 1).trim();
+  const fields = rest.split(/\s+/u);
+  const state = fields[0];
+  const pgrpStr = fields[2];
+  if (state === undefined || state.length !== 1 || pgrpStr === undefined || !/^\d+$/u.test(pgrpStr))
+    return undefined;
+  const pgrp = Number(pgrpStr);
+  if (!Number.isSafeInteger(pgrp) || pgrp <= 0) return undefined;
+  return { state, pgrp };
+}
+
+// Check /proc/self/mountinfo to determine whether /proc hides peer processes
+// (e.g. hidepid=1, hidepid=2, hidepid=invisible, hidepid=noaccess, or unreadable
+// /proc/self/mountinfo). Fails closed (returns true) on any unreadable, missing,
+// or ambiguous /proc mount entry.
+function procHidesPeers(readMountinfo: () => string): boolean {
+  let info: string;
   try {
-    process.kill(-pgid, 0);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    info = readMountinfo();
+  } catch {
+    return true;
   }
-  return true;
+  const mounts = info.split("\n").filter((line) => line.split(" ")[4] === "/proc");
+  if (mounts.length !== 1) return true;
+  const line = mounts[0] ?? "";
+  const sep = line.indexOf(" - ");
+  if (sep < 0) return true;
+  const after = line.slice(sep + 3).split(" ");
+  if (after[0] !== "proc") return true;
+  const mountOpts = (line.slice(0, sep).split(" ")[5] ?? "").split(",");
+  const superOpts = (after[2] ?? "").split(",");
+  for (const option of [...mountOpts, ...superOpts]) {
+    if (option.startsWith("hidepid=") && option !== "hidepid=off" && option !== "hidepid=0")
+      return true;
+  }
+  return false;
+}
+
+// F31: probe whether process group `pgid` has any genuinely live (non-Z/X)
+// members. On Linux, ignores un-reaped zombie leaders/descendants via
+// /proc/<pid>/stat ONLY when /proc/self/mountinfo confirms a single proc mount
+// with full peer visibility (no active hidepid). Fails closed (returns true) on
+// non-Linux platforms, EPERM, unreadable /proc entries, parse errors, active
+// hidepid / unreadable mountinfo, or invisible members still reported alive by
+// kill(-pgid, 0). Precondition: callers (superviseMutator) have already sent
+// SIGKILL to -pgid before polling across graceMs.
+export function groupHasLiveMembers(pgid: number, deps: GroupProbeDeps = {}): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 1) return false;
+  const probeKill = deps.kill ?? ((target: number, sig: 0) => process.kill(target, sig));
+  const checkPgrp = (): "esrch" | "alive" | "error" => {
+    try {
+      probeKill(-pgid, 0);
+      return "alive";
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH" ? "esrch" : "error";
+    }
+  };
+  const initial = checkPgrp();
+  if (initial === "esrch") return false;
+  if (initial === "error") return true;
+
+  const plat = deps.platform ?? process.platform;
+  if (plat !== "linux") return true;
+
+  const readDir = deps.readdir ?? ((p: string) => readdirSync(p));
+  const readText = deps.readFile ?? ((p: string, enc: "latin1") => readFileSync(p, enc));
+  const readMountinfo =
+    deps.readMountinfo ?? (() => readFileSync("/proc/self/mountinfo", "latin1"));
+  let entries: string[];
+  try {
+    entries = readDir("/proc");
+  } catch {
+    return true;
+  }
+
+  let sawDeadMember = false;
+  for (const entry of entries) {
+    if (!/^\d+$/u.test(entry)) continue;
+    let raw: string;
+    try {
+      raw = readText("/proc/" + entry + "/stat", "latin1");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ESRCH") continue;
+      return true;
+    }
+    const parsed = parseProcStatStateAndPgrp(raw);
+    if (parsed === undefined) return true;
+    if (parsed.pgrp !== pgid) continue;
+    if (parsed.state === "Z" || parsed.state === "X" || parsed.state === "x") {
+      sawDeadMember = true;
+      continue;
+    }
+    return true;
+  }
+
+  if (sawDeadMember) {
+    // Only trust a Z/X-only scan when /proc does not hide peer processes via hidepid;
+    // if hidepid is non-zero or unreadable, a live hidden peer can coexist with a visible Z leader.
+    if (procHidesPeers(readMountinfo)) return checkPgrp() !== "esrch";
+    return false;
+  }
+  return checkPgrp() !== "esrch";
 }
 
 function signalGroupSigkill(pgid: number): boolean {
@@ -1357,16 +1487,20 @@ function signalGroupSigkill(pgid: number): boolean {
 }
 
 // Node-only mutator supervisor (Step 4 release hooks & Step 7 removal).
-// Lint-restricted to release.ts and retire.ts (#586). Inherits only the
-// candidate's admission lock FDs on stdio[3], stdio[4] and kills -pgid on
-// timeout or parent termination without waiting for a D-state child (F19).
+// Lint-restricted to release.ts, remove.ts and retire.ts (#586). Inherits only
+// the candidate's admission lock FDs on stdio[3], stdio[4] and kills -pgid on
+// timeout or parent termination without waiting for a D-state child (F19, F31).
 export async function superviseMutator(
   executable: ResolvedProgram,
   args: string[],
   options: MutatorOptions,
 ): Promise<MutatorResult> {
   const path = programPath(executable);
-  const probeAlive = options.groupAlive ?? groupHasLiveMembers;
+  const probeAlive = options.groupAlive ?? ((pgid: number) => groupHasLiveMembers(pgid));
+  const graceMs =
+    options.graceMs !== undefined && Number.isFinite(options.graceMs) && options.graceMs >= 0
+      ? options.graceMs
+      : 200;
   const fail = (stderrTail: string, groupSurvived = false): MutatorResult => ({
     ok: false,
     exitCode: null,
@@ -1414,6 +1548,7 @@ export async function superviseMutator(
     let exited = false;
     let timedOut = false;
     let pollTimer: NodeJS.Timeout | undefined;
+    let checkGrace: (() => void) | undefined;
     let stderrTail = "";
     const stderrLimit = 65536;
 
@@ -1432,6 +1567,7 @@ export async function superviseMutator(
     ) => {
       if (settled) return;
       settled = true;
+      checkGrace = undefined;
       clearTimeout(timer);
       if (pollTimer !== undefined) {
         clearTimeout(pollTimer);
@@ -1470,21 +1606,27 @@ export async function superviseMutator(
         finalize(exitCode === 0 && signal === null, exitCode, signal, false);
         return;
       }
-      // Bounded grace to let the kernel reap killed group members before reporting survival.
+      // Bounded grace to let the kernel reap killed group members (including awaiting
+      // leader exit without blocking on D-state) and never treating Z-only zombies as live (F31).
       const waitStart = performance.now();
       const poll = () => {
-        pollTimer = undefined;
         if (settled) return;
-        if (!probeAlive(pid)) {
+        if (pollTimer !== undefined) {
+          clearTimeout(pollTimer);
+          pollTimer = undefined;
+        }
+        const alive = probeAlive(pid);
+        if (!alive && exited) {
           finalize(false, exitCode, signal, false);
           return;
         }
-        if (performance.now() - waitStart >= 150) {
-          finalize(false, exitCode, signal, true);
+        if (performance.now() - waitStart >= graceMs) {
+          finalize(false, exitCode, signal, alive);
           return;
         }
-        pollTimer = setTimeout(poll, 15);
+        pollTimer = setTimeout(poll, 10);
       };
+      checkGrace = poll;
       poll();
     };
 
@@ -1504,6 +1646,10 @@ export async function superviseMutator(
 
     child.once("exit", (code, signal) => {
       exited = true;
+      if (killing) {
+        checkGrace?.();
+        return;
+      }
       killAndVerify(false, code, signal);
     });
   });
