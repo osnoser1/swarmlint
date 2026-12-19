@@ -498,3 +498,27 @@ export interface EvidenceCliResult {
   };
   exitCode: 0 | 1 | 2;
 }
+
+export interface IsolateEvidenceEnvOptions {
+  /** Existing directory to isolate into. When omitted, a fresh temp directory is created and removed by `cleanup()`. */
+  dir?: string;
+  /** Apply the variables to `process.env` immediately (default `true`). `cleanup()` restores prior values. */
+  apply?: boolean;
+}
+
+export interface IsolatedEvidenceEnv {
+  /** Base temporary directory containing the isolated store, state, and config directories. */
+  dir: string;
+  /** Isolated store root inside `dir`. */
+  root: string;
+  /** Environment variables confining store root, boundary, XDG state, and XDG config to `dir`. */
+  env: {
+    AGENT_EVIDENCE_ROOT: string;
+    AGENT_EVIDENCE_ROOT_WITHIN: string;
+    XDG_STATE_HOME: string;
+    XDG_CONFIG_HOME: string;
+    AGENT_EVIDENCE_CONFIG: string;
+  };
+  /** Restore prior `process.env` values (if applied) and remove the temp dir (if created by this helper). */
+  cleanup(): void;
+}

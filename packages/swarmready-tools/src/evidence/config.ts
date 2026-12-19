@@ -461,7 +461,17 @@ function nonempty(value: string | undefined) {
   return value === "" ? undefined : value;
 }
 
-export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
+const CONFIG_ROOT_ORIGIN = Symbol("agent-evidence.config-root-origin");
+
+function configRootValue(options: StoreConfig): string | undefined {
+  const value = (options as Record<symbol, unknown>)[CONFIG_ROOT_ORIGIN];
+  return typeof value === "string" ? value : undefined;
+}
+
+export function loadEvidenceConfigResult(options: StoreConfig = {}): {
+  config: StoreConfig;
+  rootFromConfig: boolean;
+} {
   const explicit = nonempty(process.env.AGENT_EVIDENCE_CONFIG);
   const home = nonempty(process.env.HOME);
   const configHome =
@@ -495,8 +505,15 @@ export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
     merge(result, input, file === OPTIONS ? optionSchema : schema, { file, sources, host }, "", "");
   if (typeof changeRequestResolver === "function")
     result.changeRequestResolver = changeRequestResolver;
-  const root = process.env.AGENT_EVIDENCE_ROOT;
+  const root = nonempty(process.env.AGENT_EVIDENCE_ROOT);
   if (root !== undefined) result.root = root;
+  const rootSource = sources.get("root");
+  const rootFromConfig =
+    root === undefined &&
+    typeof result.root === "string" &&
+    rootSource !== undefined &&
+    (rootSource.file !== OPTIONS || configRootValue(options) === result.root);
+  if (rootFromConfig) (result as Record<symbol, unknown>)[CONFIG_ROOT_ORIGIN] = result.root;
   const shared = result.sensitivity as Partial<SensitivityConfig> | undefined;
   const guard = createCoreSensitivityPolicy();
   const core = adapt(guard);
@@ -517,5 +534,9 @@ export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
       "repos." + key + ".",
     );
   }
-  return config;
+  return { config, rootFromConfig };
+}
+
+export function loadEvidenceConfig(options: StoreConfig = {}): StoreConfig {
+  return loadEvidenceConfigResult(options).config;
 }

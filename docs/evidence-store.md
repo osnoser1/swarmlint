@@ -28,6 +28,17 @@ Resolve the root from `AGENT_EVIDENCE_ROOT`, then the configured `root`, then th
 
 Set `AGENT_EVIDENCE_ROOT_WITHIN` to an existing directory to restrict the library and CLI to store roots beneath it. The check compares directory identities after resolving symlinks and can validate a root that still needs to be created. It rejects an outside or unresolvable root with `EVIDENCE_ROOT_OUTSIDE_BOUNDARY` before any write, including when opening the store for a read. Set `AGENT_EVIDENCE_ROOT` to a path inside the boundary or adjust the configured root.
 
+Setting `XDG_STATE_HOME` alone does not isolate a store when a user config sets `root`: the configured `root` takes precedence over `XDG_STATE_HOME`, so writes and reads still target the configured store. When running under a test runner (`NODE_TEST_CONTEXT`, `NODE_TEST_WORKER_ID`, `VITEST`, `JEST_WORKER_ID`, `NODE_ENV=test` as set by `bun test`, `BUN_ENV=test`, or `BUN_TEST`) with `AGENT_EVIDENCE_ROOT_WITHIN` unset, the library and CLI refuse any root resolved from a config file or from the OS `HOME` default with `EVIDENCE_ROOT_OUTSIDE_BOUNDARY` before any write or read, including read-only commands such as `list --source-digest`. Set `AGENT_EVIDENCE_ROOT_WITHIN` and `AGENT_EVIDENCE_ROOT` to a temporary directory, or use `isolateEvidenceEnv()` from `@swarm-ax/swarmready-tools/evidence` to confine `AGENT_EVIDENCE_ROOT`, `AGENT_EVIDENCE_ROOT_WITHIN`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME` to one temporary directory and clear `AGENT_EVIDENCE_CONFIG`:
+
+```ts
+import { isolateEvidenceEnv } from "@swarm-ax/swarmready-tools/evidence";
+
+const isolated = isolateEvidenceEnv();
+// Call isolated.cleanup() in t.after / afterEach to restore process.env and remove the temp dir.
+```
+
+Pass `{ apply: false }` to get `isolated.env` for child processes without mutating `process.env`, or `{ dir }` to isolate inside a caller-owned directory that `cleanup()` leaves in place. For tests that genuinely target an unbounded configured or default root, set `AGENT_EVIDENCE_ALLOW_UNBOUNDED_IN_TESTS=1`.
+
 When both `HOME` and `XDG_STATE_HOME` are absent, supply an explicit store root in the environment or config. When both `HOME` and `XDG_CONFIG_HOME` are absent, use `AGENT_EVIDENCE_CONFIG` to load a config file. A fresh environment such as `env -i` drops the boundary. Pass it explicitly, including in scheduler environments. With only `HOME` set, the store can open its default root under that home.
 
 Use `git rev-parse --show-toplevel`, `git rev-parse --git-common-dir`, and `git worktree list` to discover the checkout root, common directory, and worktrees. By default, derive the repository key from `remote.origin.url`. Accept HTTPS, HTTP, SSH URLs and SCP-style SSH remotes. Drop user info, port, URL query and fragment, leading and trailing path slashes, and a trailing `.git` suffix. Normalize the host and every path segment to lowercase. The canonical key is `<host>/<path...>`. Preserve all remote path segments, including subgroup and `_git` segments. Each nonempty segment matches `[a-z0-9._-]+` and differs from `.` and `..`. Reject unrepresentable remote URLs and direct callers to pass an explicit key. When the origin is absent, use `local-<sha12>`, with the first 12 lowercase hex digits of SHA-256 of `realpath(git-common-dir)`.
@@ -738,7 +749,28 @@ export interface EvidenceStore {
   reconcile(options: ReconcileOptions & { all: true }): Promise<{ repos: ReconcileReport[] }>;
 }
 
+export interface IsolateEvidenceEnvOptions {
+  dir?: string;
+  apply?: boolean;
+}
+
+export interface IsolatedEvidenceEnv {
+  dir: string;
+  root: string;
+  env: {
+    AGENT_EVIDENCE_ROOT: string;
+    AGENT_EVIDENCE_ROOT_WITHIN: string;
+    XDG_STATE_HOME: string;
+    XDG_CONFIG_HOME: string;
+    AGENT_EVIDENCE_CONFIG: string;
+  };
+  cleanup(): void;
+}
+
 export declare function createEvidenceStore(config?: StoreConfig): EvidenceStore;
+export declare function isolateEvidenceEnv(
+  options?: IsolateEvidenceEnvOptions,
+): IsolatedEvidenceEnv;
 export declare function ephemeralEvidenceDir(options: {
   worktree: string;
   ephemeralRoot: string;
@@ -806,7 +838,7 @@ Pass the arguments after the command prefix, such as `["put", "report.txt", "--p
 
 Pass either `{ config: StoreConfig }` or `{ store: EvidenceStore }`. The config option goes through `createEvidenceStore`, so programmatic sensitivity rules compose with the core and file-configured rules. An existing store is used as supplied, with policy owned by its caller. Build it with `createEvidenceStore` to retain the core policy.
 
-Set `commandName` to the invocation the wrapper exposes, including any prefix words. It replaces the schema name, the envelope's command prefix, and references to the built-in invocation in the init snippet and the envelope's error recovery action. Support `--help` on that invocation to serve the same discovery schema as `schema`. The schedule templates target the built-in executable. They use the default store root or the explicit `AGENT_EVIDENCE_ROOT`. With `AGENT_EVIDENCE_ROOT_WITHIN` set, they also consider the configured root and verify containment before printing.
+Set `commandName` to the invocation the wrapper exposes, including any prefix words. It replaces the schema name, the envelope's command prefix, and references to the built-in invocation in the init snippet and the envelope's error recovery action. Support `--help` on that invocation to serve the same discovery schema as `schema`. The schedule templates target the built-in executable. They use the default store root or the explicit `AGENT_EVIDENCE_ROOT`. With `AGENT_EVIDENCE_ROOT_WITHIN` set or under a test runner, they also consider the configured root and verify containment before printing.
 
 ### Results and errors
 
@@ -869,31 +901,31 @@ At the CLI boundary map `LOCK_BUSY` to `EVIDENCE_LOCK_TIMEOUT`, `UNSUPPORTED_PLA
 
 Set `command` to the canonical invocation name, such as `swarmready evidence put`, regardless of alias. Set `nextAction` to an exact runnable recovery command where one exists. Otherwise name the admissible alternative, such as unpacking an archive for `EVIDENCE_RESTRICTED`, running on Linux or macOS for `EVIDENCE_UNSUPPORTED_OS`, or rerunning without a cancelled signal for `EVIDENCE_CANCELLED`. Expose a producer failure as the cause of `EVIDENCE_PRODUCER_FAILED`. When `verify` returns an invalid result, use its report as `data` with `EVIDENCE_INVALID_RUN`.
 
-| Exit | Code                              | Trigger                                                                                 |
-| ---- | --------------------------------- | --------------------------------------------------------------------------------------- |
-| 0    | —                                 | Success, with optional warnings.                                                        |
-| 2    | `EVIDENCE_USAGE`                  | Unknown command, missing or conflicting flags, or invalid argument syntax.              |
-| 2    | `EVIDENCE_CONFIG`                 | Invalid config contents or incompatible configuration.                                  |
-| 1    | `EVIDENCE_UNSUPPORTED_OS`         | Platform outside Linux and macOS.                                                       |
-| 1    | `EVIDENCE_UNSAFE_ROOT`            | Unsafe ownership, mode, location, or path escape in the store.                          |
-| 1    | `EVIDENCE_ROOT_OUTSIDE_BOUNDARY`  | Store root outside the boundary or containment could not be verified.                   |
-| 1    | `EVIDENCE_DEVICE_MISMATCH`        | Store siblings are on different devices.                                                |
-| 1    | `EVIDENCE_UNSUPPORTED_FILESYSTEM` | Network filesystem or unavailable required local filesystem primitive.                  |
-| 1    | `EVIDENCE_RESTRICTED`             | Core or consumer guard refused a file.                                                  |
-| 1    | `EVIDENCE_INVALID_INPUT`          | Non-regular, changed, colliding, or out-of-base input.                                  |
-| 1    | `EVIDENCE_RUN_TOO_LARGE`          | Output exceeds the effective run byte cap.                                              |
-| 1    | `EVIDENCE_RUN_NOT_FOUND`          | Requested run is absent at the required validation point.                               |
-| 1    | `EVIDENCE_PIN_NOT_FOUND`          | Requested pin is absent.                                                                |
-| 1    | `EVIDENCE_INVALID_RUN`            | Manifest or stored payload fails validation.                                            |
-| 1    | `EVIDENCE_IDEMPOTENCY_MISMATCH`   | Key was reserved for a different request.                                               |
-| 1    | `EVIDENCE_IN_PROGRESS`            | An attempt already owns the key or a conflicting pending record.                        |
-| 1    | `EVIDENCE_RECOVERY_REQUIRED`      | A matching pending receipt belongs to a dead owner and requires a store reconciliation. |
-| 1    | `EVIDENCE_LOCK_TIMEOUT`           | A required lock could not be acquired within the operation's wait budget.               |
-| 0    | `EVIDENCE_RESOLVER_FAILED`        | Report an issue and set `hasMore`. Defer affected runs without usable cache.            |
-| 1    | `EVIDENCE_DISK_HEADROOM`          | Physical admission test still fails after emergency reclaim.                            |
-| 1    | `EVIDENCE_CANCELLED`              | Caller aborted the operation.                                                           |
-| 1    | `EVIDENCE_PRODUCER_FAILED`        | Producer callback failed, optionally after diagnostics were committed.                  |
-| 1    | `EVIDENCE_IO`                     | Other filesystem or storage failure.                                                    |
+| Exit | Code                              | Trigger                                                                                                                          |
+| ---- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | —                                 | Success, with optional warnings.                                                                                                 |
+| 2    | `EVIDENCE_USAGE`                  | Unknown command, missing or conflicting flags, or invalid argument syntax.                                                       |
+| 2    | `EVIDENCE_CONFIG`                 | Invalid config contents or incompatible configuration.                                                                           |
+| 1    | `EVIDENCE_UNSUPPORTED_OS`         | Platform outside Linux and macOS.                                                                                                |
+| 1    | `EVIDENCE_UNSAFE_ROOT`            | Unsafe ownership, mode, location, or path escape in the store.                                                                   |
+| 1    | `EVIDENCE_ROOT_OUTSIDE_BOUNDARY`  | Store root outside the boundary, containment could not be verified, or unbounded configured or default root under a test runner. |
+| 1    | `EVIDENCE_DEVICE_MISMATCH`        | Store siblings are on different devices.                                                                                         |
+| 1    | `EVIDENCE_UNSUPPORTED_FILESYSTEM` | Network filesystem or unavailable required local filesystem primitive.                                                           |
+| 1    | `EVIDENCE_RESTRICTED`             | Core or consumer guard refused a file.                                                                                           |
+| 1    | `EVIDENCE_INVALID_INPUT`          | Non-regular, changed, colliding, or out-of-base input.                                                                           |
+| 1    | `EVIDENCE_RUN_TOO_LARGE`          | Output exceeds the effective run byte cap.                                                                                       |
+| 1    | `EVIDENCE_RUN_NOT_FOUND`          | Requested run is absent at the required validation point.                                                                        |
+| 1    | `EVIDENCE_PIN_NOT_FOUND`          | Requested pin is absent.                                                                                                         |
+| 1    | `EVIDENCE_INVALID_RUN`            | Manifest or stored payload fails validation.                                                                                     |
+| 1    | `EVIDENCE_IDEMPOTENCY_MISMATCH`   | Key was reserved for a different request.                                                                                        |
+| 1    | `EVIDENCE_IN_PROGRESS`            | An attempt already owns the key or a conflicting pending record.                                                                 |
+| 1    | `EVIDENCE_RECOVERY_REQUIRED`      | A matching pending receipt belongs to a dead owner and requires a store reconciliation.                                          |
+| 1    | `EVIDENCE_LOCK_TIMEOUT`           | A required lock could not be acquired within the operation's wait budget.                                                        |
+| 0    | `EVIDENCE_RESOLVER_FAILED`        | Report an issue and set `hasMore`. Defer affected runs without usable cache.                                                     |
+| 1    | `EVIDENCE_DISK_HEADROOM`          | Physical admission test still fails after emergency reclaim.                                                                     |
+| 1    | `EVIDENCE_CANCELLED`              | Caller aborted the operation.                                                                                                    |
+| 1    | `EVIDENCE_PRODUCER_FAILED`        | Producer callback failed, optionally after diagnostics were committed.                                                           |
+| 1    | `EVIDENCE_IO`                     | Other filesystem or storage failure.                                                                                             |
 
 ## Configuration
 

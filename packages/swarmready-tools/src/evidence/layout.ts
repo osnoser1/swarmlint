@@ -141,8 +141,12 @@ function filesystem(path: string, probes: Probes) {
   return stats;
 }
 
-export function storeRoot(config: StoreConfig, probes: Probes = {}): string {
-  const root = resolveStoreRoot(config.root);
+export function storeRoot(
+  config: StoreConfig,
+  probes: Probes = {},
+  rootFromConfig = false,
+): string {
+  const root = resolveStoreRoot(config.root, rootFromConfig);
   let ancestor = root;
   while (!present(ancestor)) ancestor = dirname(ancestor);
   for (let path = realpathSync(ancestor); ; path = dirname(path)) {

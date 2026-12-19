@@ -11,6 +11,7 @@ if (process.argv.includes("--clean")) {
     "dist/evidence/index.d.ts",
     types +
       "\nexport declare function createEvidenceStore(config?: StoreConfig): EvidenceStore;\n" +
+      "export declare function isolateEvidenceEnv(options?: IsolateEvidenceEnvOptions): IsolatedEvidenceEnv;\n" +
       "export declare function loadEvidenceConfig(options?: StoreConfig): StoreConfig;\n" +
       "export declare function runEvidenceCli(argv: readonly string[], options?: EvidenceCliOptions): Promise<EvidenceCliResult>;\n",
   );
